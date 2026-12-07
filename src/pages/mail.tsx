@@ -162,7 +162,7 @@ export default function MailPage() {
       </AlertDialog>
 
       {/* ---- reader ---- */}
-      <section className={cn("min-h-0 bg-muted/20", !selected && "hidden md:block")} aria-label="Message">
+      <section className={cn("min-h-0 min-w-0 bg-muted/20", !selected && "hidden md:block")} aria-label="Message">
         {selected
           ? <MessageReader key={selected} id={selected} inboxes={inboxes} onClose={() => open(null)} />
           : <div className="flex h-full flex-col items-center justify-center gap-2 p-6 text-center text-muted-foreground"><InboxIcon className="size-10 opacity-40" /><p className="text-sm">Select a message to read it.</p></div>}

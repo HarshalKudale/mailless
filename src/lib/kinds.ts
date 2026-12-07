@@ -19,7 +19,7 @@ export function kindPreset(kind: InboxKind): Partial<Draft> {
     case "form":
       return { kind, mode: "browser", rate_limit_max: "5", honeypot_field: "website", reply_to_field: "email", filters: { ...DEFAULT_FILTERS, requiredFields: ["email", "message"] } };
     case "webhook":
-      return { kind, mode: "server", rate_limit_max: "60", honeypot_field: "", reply_to_field: "", filters: { ...DEFAULT_FILTERS, requiredFields: [] } };
+      return { kind, mode: "server", rate_limit_max: "60", honeypot_field: "", reply_to_field: "", filters: { ...DEFAULT_FILTERS, requiredFields: [], maxLinks: null, maxFieldLength: 20000 } };
     default:
       return { kind, mode: "server", rate_limit_max: "60", honeypot_field: "", reply_to_field: "email", filters: { ...DEFAULT_FILTERS, requiredFields: [] } };
   }

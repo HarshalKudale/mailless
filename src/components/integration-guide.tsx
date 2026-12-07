@@ -2,7 +2,12 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { CodeBlock, CopyButton } from "@/components/copy-button";
 import type { Inbox } from "@shared/types";
 
-export function IntegrationGuide({ inbox, baseUrl, apiKey }: { inbox: Inbox; baseUrl: string; apiKey?: string | null }) {
+/** The address to POST to, with a copy button. */
+export function Endpoint({ url }: { url: string }) {
+  return <div className="flex items-center gap-2 rounded-md border bg-muted/40 px-3 py-2 font-mono text-sm"><span className="font-semibold text-primary">POST</span><span className="min-w-0 flex-1 truncate">{url}</span><CopyButton value={url} label="URL" /></div>;
+}
+
+export function IntegrationGuide({ inbox, baseUrl, apiKey, hideUrl }: { inbox: Inbox; baseUrl: string; apiKey?: string | null; hideUrl?: boolean }) {
   const url = `${baseUrl}/v1/send/${inbox.slug}`;
   const key = apiKey ?? "cmfr_YOUR_API_KEY";
   const hp = inbox.honeypot_field;
@@ -10,7 +15,7 @@ export function IntegrationGuide({ inbox, baseUrl, apiKey }: { inbox: Inbox; bas
   if (inbox.mode === "server") {
     return (
       <div className="space-y-3">
-        <div className="flex items-center gap-2 rounded-md border bg-muted/40 px-3 py-2 font-mono text-sm"><span className="font-semibold text-primary">POST</span><span className="min-w-0 flex-1 truncate">{url}</span><CopyButton value={url} label="URL" /></div>
+        {!hideUrl && <Endpoint url={url} />}
         <Tabs defaultValue="curl">
           <TabsList><TabsTrigger value="curl">curl</TabsTrigger><TabsTrigger value="node">Node / Workers</TabsTrigger><TabsTrigger value="python">Python</TabsTrigger></TabsList>
           <TabsContent value="curl"><CodeBlock title="shell" code={`curl -X POST '${url}' \\\n  -H 'Authorization: Bearer ${key}' \\\n  -H 'Content-Type: application/json' \\\n  -d '{"title":"Nightly report","message":"All 42 checks passed.","status":"ok"}'`} /></TabsContent>
@@ -48,7 +53,7 @@ form.addEventListener("submit", async (e) => {
   const sites = inbox.allowed_origins.map((o) => o.replace(/^https?:\/\//, ""));
   return (
     <div className="space-y-3">
-      <div className="flex items-center gap-2 rounded-md border bg-muted/40 px-3 py-2 font-mono text-sm"><span className="font-semibold text-primary">POST</span><span className="min-w-0 flex-1 truncate">{url}</span><CopyButton value={url} label="URL" /></div>
+      <Endpoint url={url} />
       {sites.length > 0 && (
         <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
           <span>Works on</span>

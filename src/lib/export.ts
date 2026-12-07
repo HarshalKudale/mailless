@@ -1,5 +1,5 @@
 import { api } from "@/lib/api";
-import { buildCsv, buildJson, type ExportRow } from "@/lib/csv";
+import { buildCsv, buildJson, unpackRow, type ExportRow } from "@/lib/csv";
 import type { Inbox } from "@shared/types";
 
 export type ExportFormat = "csv" | "json";
@@ -23,7 +23,7 @@ export async function exportMessages(o: {
     if (before) p.set("before", before);
     const page: Page = await api<Page>(`/export?${p}`);
     if (page.total !== undefined) total = page.total;
-    rows.push(...page.rows);
+    rows.push(...(await Promise.all(page.rows.map(unpackRow))));
     o.onProgress?.(rows.length, total);
     before = page.next_before;
     if (rows.length >= MAX_ROWS) throw new Error(`That's more than ${MAX_ROWS.toLocaleString()} messages. Export one inbox at a time.`);

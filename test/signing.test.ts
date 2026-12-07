@@ -7,6 +7,7 @@ import { seal } from "../worker/secret-box";
 import { generateSigningSecret, validSecret, verifySignature } from "../worker/signing";
 import { publicInbox, getInboxById } from "../worker/inboxes";
 import type { Env } from "../worker/env";
+import { fullPayload } from "../worker/storage";
 import { sqliteD1 } from "./helpers/d1";
 
 const ctx = { waitUntil: (p: Promise<unknown>) => void p.catch(() => {}), passThroughOnException() {} } as unknown as ExecutionContext;
@@ -233,5 +234,54 @@ describe("signing secret handling", () => {
     expect(json).not.toContain(GH_SECRET);
     expect(json).not.toContain("_signing_secret");
     expect(json).not.toContain("v2:");
+  });
+});
+
+describe("verified payloads aren't held to the limits meant for strangers", () => {
+  // Like a GitHub issues event: a nested object far past 20,000 characters, full of links.
+  const event = JSON.stringify({ action: "opened", issue: { title: "Crash", body: "trace ".repeat(5000), links: Array.from({ length: 30 }, (_, i) => `https://example.com/${i}`) } });
+  type Raw = { prepare(sql: string): { get(): unknown; all(): unknown[] } };
+  type Row = { payload: string; payload_gz: string | null };
+  const unpack = async (r: Row) => JSON.parse(await fullPayload(r.payload, r.payload_gz)) as [string, string][];
+  const stored = (raw: Raw) => unpack(raw.prepare("SELECT payload, payload_gz FROM messages WHERE status = 'received'").get() as Row);
+  /** The most text any one message holds, once unpacked. */
+  const longest = async (raw: Raw) => Math.max(...(await Promise.all((raw.prepare("SELECT payload, payload_gz FROM messages").all() as Row[]).map(async (r) => (await fullPayload(r.payload, r.payload_gz)).length))));
+
+  it("accepts a long, link-filled signed payload (stored cut short), but not the same thing sent with a key", async () => {
+    const { post, raw } = await setup("github", GH_SECRET);
+    expect((await post(event, { "x-hub-signature-256": gh(GH_SECRET, event) })).status).toBe(200);
+    const fields = await stored(raw);
+    expect(fields.map(([k]) => k)).toEqual(["action", "issue"]);
+    expect(fields[0][1]).toBe("opened"); // short fields are left alone
+    expect(fields[1][1].length).toBeLessThan(20_100);
+    expect(fields[1][1]).toMatch(/\[cut: \d+ more characters not stored\]$/);
+    expect((await post(event, { authorization: "Bearer send-key" })).status).toBe(413);
+  });
+
+  it("unwraps GitHub's form-encoded delivery, verified over the bytes it signed", async () => {
+    const { post, raw } = await setup("github", GH_SECRET);
+    const form = new URLSearchParams({ payload: event }).toString();
+    const r = await post(form, { "content-type": "application/x-www-form-urlencoded", "x-hub-signature-256": gh(GH_SECRET, form) });
+    expect(r.status).toBe(200);
+    expect((await stored(raw)).map(([k]) => k)).toEqual(["action", "issue"]);
+  });
+
+  it("keeps at most about 64 KB of one message, and still filters on all of it", async () => {
+    const { post, raw } = await setup("github", GH_SECRET);
+    const big = JSON.stringify({ action: "opened", ...Object.fromEntries(Array.from({ length: 20 }, (_, i) => [`f${i}`, "word ".repeat(3000)])), tail: "x ".repeat(20_000) + "casino" });
+    expect((await post(big, { "x-hub-signature-256": gh(GH_SECRET, big) })).status).toBe(200);
+    expect(await longest(raw)).toBeLessThan(70_000);
+    raw.prepare("UPDATE mappings SET filters = ?").run(JSON.stringify({ blockedKeywords: ["casino"] }));
+    expect((await post(big, { "x-hub-signature-256": gh(GH_SECRET, big) })).status).toBe(422); // the word is past the cut
+    // The rejected copy in Spam is bounded too.
+    expect(await longest(raw)).toBeLessThan(70_000);
+  });
+
+  it("says that signing is off when a signed request arrives at an inbox that doesn't check signatures", async () => {
+    const { post, raw } = await setup("github", GH_SECRET);
+    raw.prepare("UPDATE mappings SET signing_scheme = '', signing_secret = ''").run();
+    const r = await post(event, { "x-hub-signature-256": gh(GH_SECRET, event) });
+    expect(r.status).toBe(401);
+    expect(((await r.json()) as { error: { message: string } }).error.message).toMatch(/signed webhooks are off/);
   });
 });

@@ -1,3 +1,5 @@
+import { gunzipBase64 } from "../../shared/gzip";
+
 /** One message as the export endpoint returns it (the payload is still the stored JSON text). */
 export interface ExportRow {
   id: string;
@@ -8,10 +10,22 @@ export interface ExportRow {
   subject: string;
   reply_to: string | null;
   payload: string;
+  /** Set for a long message: the whole payload, compressed. `payload` is then only its preview. */
+  payload_gz?: string | null;
   forward_status: string | null;
   country: string | null;
   origin: string | null;
   created_at: number;
+}
+
+/** Puts a long message's whole text back in `payload`. Done here in the browser, so a big export costs the Worker nothing. */
+export async function unpackRow({ payload_gz, ...row }: ExportRow): Promise<ExportRow> {
+  if (!payload_gz) return row;
+  try {
+    return { ...row, payload: await gunzipBase64(payload_gz) };
+  } catch {
+    return row; // a damaged copy still exports its preview
+  }
 }
 
 export const FIXED_COLUMNS = ["received_at", "inbox", "folder", "read", "starred", "subject", "reply_to", "forwarded", "country", "origin", "id"] as const;

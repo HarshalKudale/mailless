@@ -3,12 +3,18 @@ import type { MessageRecord } from "@shared/types";
 
 const field = (m: MessageRecord, re: RegExp) => m.payload.find(([k, v]) => re.test(k) && v.trim())?.[1].trim() ?? "";
 
+/** A webhook often sends its sender as an object (GitHub's `sender`): show who it names, not the whole thing. */
+function nameIn(value: string): string {
+  if (!value.startsWith("{") && !/^(login|name|full_name): /.test(value)) return value;
+  return value.match(/^\s*"?(?:login|name|full_name)"?: "?([^"\n]+)/m)?.[1] ?? "";
+}
+
 /** Who a message is from, as far as the form told us: the name field, and the visitor's email (the reply-to). */
 export function senderOf(m: MessageRecord): { name: string; email: string; label: string } {
   const email = m.reply_to ?? field(m, /e-?mail/i);
   let name = field(m, /^(full[ _-]?)?name$/i) || [field(m, /^first[ _-]?name$/i), field(m, /^last[ _-]?name$/i)].filter(Boolean).join(" ");
   // A webhook has no visitor: the thing that sent it is the "sender" (a `source`/`service` field, else the inbox).
-  if (!name && !email && m.inbox_kind && m.inbox_kind !== "form") name = field(m, /^(source|service|app|bot|sender|from|host|system)$/i) || m.inbox_name || "";
+  if (!name && !email && m.inbox_kind && m.inbox_kind !== "form") name = nameIn(field(m, /^(source|service|app|bot|sender|from|host|system)$/i)) || m.inbox_name || "";
   return { name, email, label: name || email || "Anonymous" };
 }
 

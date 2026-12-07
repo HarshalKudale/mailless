@@ -50,7 +50,10 @@ Three ways in, for a server inbox (all under **Connect**):
 | **URL key** (`…/v1/send/ID?key=cmfr_…`) | Services that can only call a URL | A separate kind of key: it can post but not read, doesn't work in a header, and can be revoked on its own. Web addresses end up in logs and provider dashboards, so use it only when nothing else works. |
 
 - **Failed signatures are kept.** The sender gets a `401`, and the attempt is stored in **Spam** as "Signature failed" with the reason (mismatch, malformed header, stale timestamp), so you can see why a webhook isn't arriving. What's kept is unverified and never emailed; at most 30 per inbox per hour are stored. Requests with no credentials at all, or a wrong API key, are refused without being stored.
-- **GitHub:** Settings → Webhooks → Payload URL = the inbox address, content type **application/json**, Secret = the one MailLess generated. GitHub's signature has no timestamp, so a captured request could be replayed.
+- **GitHub:** turn on signed webhooks under **Connect → GitHub or similar**, then in GitHub: Settings → Webhooks → Payload URL = the inbox address, Secret = the one MailLess generated (not a send key). Either content type works. GitHub's signature has no timestamp, so a captured request could be replayed.
+- **Limits don't apply to verified payloads:** a request with a valid signature skips *max length per field* and *max links* (a GitHub payload carries dozens of links). The other filters and the rate limits still apply, and they see the whole payload.
+- **What's kept:** at most about 64 KB of text per message. Longer fields from a signed payload are cut short and marked, so a large delivery can't fill your database.
+- **Long messages are compressed.** The database keeps a gzipped copy plus a preview of about 2 KB. Opening, forwarding, reading and exporting give you the whole message; the list and **search** only look at the preview. (In a webhook's nested objects the preview picks out titles, names and text rather than ids and links.)
 - **Standard Webhooks:** the sender sends `webhook-id`, `webhook-timestamp` and `webhook-signature` (`v1,<base64>`); requests older than 5 minutes are refused. Paste the `whsec_…` secret your provider gave you, or let MailLess generate one.
 - Stripe's own signature format isn't supported yet.
 
@@ -61,7 +64,7 @@ When you create an inbox you say what it is for. The kind starts you off with se
 | Kind | Starts with | The list shows |
 | --- | --- | --- |
 | **Website form** | Posts from the browser, `email` + `message` required, honeypot, Reply-To from `email` | The visitor (name, email) and a Reply button |
-| **Webhook** | Secret keys, nothing required, no honeypot | The source (`source`, `service`, `app`…, else the inbox name) and a coloured badge from `status` / `level` / `severity` (error, warn, ok…) |
+| **Webhook** | Secret keys, nothing required, no honeypot, no link limit, long fields allowed | The source (`source`, `service`, `app`…, else the inbox name) and a coloured badge from `status` / `level` / `severity` (error, warn, ok…) |
 | **General** | Your choice of browser or key posting, nothing required | Plain messages |
 
 ## Chat and push destinations
@@ -86,6 +89,8 @@ Under an inbox's **Forward** tab, **Chat and push** can send each new message to
   curl -X PATCH 'https://YOUR-WORKER.workers.dev/v1/inbox/INBOX_ID/messages/MESSAGE_ID' \
     -H "Authorization: Bearer cmfr_…" -H "Content-Type: application/json" -d '{"read":true}'
   ```
+
+  A page can hold fewer messages than `limit` (long ones are unpacked a few at a time), so follow `next_before` until it is `null`.
 
   Keys have a scope: a **send** key posts, a **read** key reads, and neither does the other's job. Read keys are for servers (no CORS) and expose senders' contact details, so keep them private.
 

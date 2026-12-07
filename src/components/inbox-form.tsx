@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { CopyButton } from "@/components/copy-button";
-import { Globe, KeyRound, Loader2, ShieldCheck } from "lucide-react";
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { ChevronDown, Globe, KeyRound, Loader2 } from "lucide-react";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Switch } from "@/components/ui/switch";
@@ -74,7 +74,7 @@ type SectionProps = { d: Draft; set: (patch: Partial<Draft>) => void };
 
 // ---- sections -----------------------------------------------------------------------------
 
-export function ModeField({ d, set, locked }: SectionProps & { locked?: boolean }) {
+export function ModeField({ d, set }: SectionProps) {
   return (
       <Field>
         <FieldLabel>Where will messages come from?</FieldLabel>
@@ -82,23 +82,22 @@ export function ModeField({ d, set, locked }: SectionProps & { locked?: boolean 
           mode: v as InboxMode, rate_limit_max: v === "server" ? "60" : "5",
           // A form needs to be filled in properly; a webhook sends whatever shape it has.
           filters: { ...d.filters, requiredFields: v === "server" ? [] : ["email", "message"] },
-        })} className="grid gap-3 sm:grid-cols-2" disabled={locked}>
+        })} className="grid gap-3 sm:grid-cols-2">
           {([
             ["browser", Globe, "A form on my website", "Visitors fill it in on your site"],
             ["server", KeyRound, "A webhook or server", "Posts JSON with a secret key"],
           ] as const).map(([v, Icon, title, text]) => (
-            <label key={v} htmlFor={`mode-${v}`} className={cn("flex cursor-pointer gap-3 rounded-lg border p-3 transition-colors", d.mode === v ? "border-primary bg-primary/5" : "hover:bg-muted/50", locked && "cursor-not-allowed opacity-70")}>
+            <label key={v} htmlFor={`mode-${v}`} className={cn("flex cursor-pointer gap-3 rounded-lg border p-3 transition-colors", d.mode === v ? "border-primary bg-primary/5" : "hover:bg-muted/50")}>
               <RadioGroupItem value={v} id={`mode-${v}`} className="mt-1" />
               <div className="space-y-1"><div className="flex items-center gap-1.5 text-sm font-medium"><Icon className="size-4" />{title}</div><p className="text-xs text-muted-foreground">{text}</p></div>
             </label>
           ))}
         </RadioGroup>
-        {locked ? <FieldDescription>Can't be changed later. Create a new inbox instead.</FieldDescription> : null}
       </Field>
   );
 }
 
-export function BasicsSection({ d, set, modeLocked, formId }: SectionProps & { modeLocked?: boolean; formId?: string }) {
+export function BasicsSection({ d, set, formId }: SectionProps & { formId?: string }) {
   return (
     <FieldGroup>
       <Field>
@@ -127,7 +126,6 @@ export function BasicsSection({ d, set, modeLocked, formId }: SectionProps & { m
         </Select>
         <FieldDescription>Only changes how messages are shown here. Your filters and other settings stay as they are.</FieldDescription>
       </Field>
-      <ModeField d={d} set={set} locked={modeLocked} />
     </FieldGroup>
   );
 }
@@ -189,36 +187,39 @@ export function SenderSection({ d, set }: SectionProps) {
   );
 }
 
-export function SecuritySection({ d, set }: SectionProps) {
-  const isBrowser = d.mode === "browser";
+/** Website forms only: who may post, and how bots are caught. */
+export function WebsiteSection({ d, set }: SectionProps) {
   return (
     <FieldGroup>
-      {isBrowser ? (
-        <>
-          <Field>
-            <FieldLabel htmlFor="origins">Allowed websites</FieldLabel>
-            <TagInput id="origins" value={d.allowed_origins} onChange={(v) => set({ allowed_origins: v })} placeholder="https://example.com — press Enter to add"
-              validate={(v) => (/^https?:\/\/(\*\.)?[A-Za-z0-9.-]+(:\d+)?$/.test(v) ? null : "Use scheme + host, e.g. https://example.com or https://*.example.com")} />
-            <FieldDescription>Only these websites can send messages. <code>https://*.example.com</code> covers subdomains.</FieldDescription>
-          </Field>
-          <Field>
-            <FieldLabel htmlFor="honeypot">Spam trap field</FieldLabel>
-            <Input id="honeypot" placeholder="website" value={d.honeypot_field} onChange={(e) => set({ honeypot_field: e.target.value.replace(/\s/g, "") })} />
-            <FieldDescription>A hidden field only bots fill in. Those messages are dropped.</FieldDescription>
-          </Field>
-          <Field>
-            <FieldLabel htmlFor="turnstile">Cloudflare Turnstile key <span className="text-muted-foreground">(optional)</span></FieldLabel>
-            <Input id="turnstile" type="password" autoComplete="off" placeholder="0x4AAAAAAA…" value={d.turnstile_secret} onChange={(e) => set({ turnstile_secret: e.target.value })} />
-            <FieldDescription>Adds a "are you human" check to every message.</FieldDescription>
-          </Field>
-        </>
-      ) : (
-        <Alert><ShieldCheck /><AlertTitle>Secret key</AlertTitle>
-          <AlertDescription>Created when you go live. Keep it on your server.</AlertDescription></Alert>
-      )}
-      <div className="grid gap-4 sm:grid-cols-3">
+      <Field>
+        <FieldLabel htmlFor="origins">Allowed websites</FieldLabel>
+        <TagInput id="origins" value={d.allowed_origins} onChange={(v) => set({ allowed_origins: v })} placeholder="https://example.com — press Enter to add"
+          validate={(v) => (/^https?:\/\/(\*\.)?[A-Za-z0-9.-]+(:\d+)?$/.test(v) ? null : "Use scheme + host, e.g. https://example.com or https://*.example.com")} />
+        <FieldDescription>Only these websites can send messages. <code>https://*.example.com</code> covers subdomains.</FieldDescription>
+      </Field>
+      <Field>
+        <FieldLabel htmlFor="honeypot">Spam trap field</FieldLabel>
+        <Input id="honeypot" placeholder="website" value={d.honeypot_field} onChange={(e) => set({ honeypot_field: e.target.value.replace(/\s/g, "") })} />
+        <FieldDescription>A hidden field only bots fill in. Those messages are dropped.</FieldDescription>
+      </Field>
+      <Field>
+        <FieldLabel htmlFor="turnstile">Cloudflare Turnstile key <span className="text-muted-foreground">(optional)</span></FieldLabel>
+        <Input id="turnstile" type="password" autoComplete="off" placeholder="0x4AAAAAAA…" value={d.turnstile_secret} onChange={(e) => set({ turnstile_secret: e.target.value })} />
+        <FieldDescription>Adds a "are you human" check to every message.</FieldDescription>
+      </Field>
+    </FieldGroup>
+  );
+}
+
+/** How often, and how big. */
+export function LimitsSection({ d, set }: SectionProps) {
+  const f = d.filters;
+  const patch = (p: Partial<Filters>) => set({ filters: { ...f, ...p } });
+  return (
+    <FieldGroup>
+      <div className="grid items-end gap-4 sm:grid-cols-3">
         <Field>
-          <FieldLabel htmlFor="rl-max">{isBrowser ? "Messages per visitor" : "Messages per key"}</FieldLabel>
+          <FieldLabel htmlFor="rl-max">{d.mode === "browser" ? "Messages per visitor" : "Messages per key"}</FieldLabel>
           <Input id="rl-max" type="number" min={1} value={d.rate_limit_max} onChange={(e) => set({ rate_limit_max: e.target.value })} />
         </Field>
         <Field>
@@ -230,7 +231,17 @@ export function SecuritySection({ d, set }: SectionProps) {
           <Input id="daily" type="number" min={0} value={d.daily_limit} onChange={(e) => set({ daily_limit: e.target.value })} />
         </Field>
       </div>
-      <FieldDescription>Stops floods from filling your inbox.</FieldDescription>
+      <div className="grid gap-4 sm:grid-cols-2">
+        <Field>
+          <FieldLabel htmlFor="maxlen">Max length per field</FieldLabel>
+          <Input id="maxlen" type="number" min={1} max={20000} value={f.maxFieldLength} onChange={(e) => patch({ maxFieldLength: Number(e.target.value) || 5000 })} />
+        </Field>
+        <Field>
+          <FieldLabel htmlFor="maxlinks">Max links in a message</FieldLabel>
+          <Input id="maxlinks" type="number" min={0} placeholder="unlimited" value={f.maxLinks ?? ""} onChange={(e) => patch({ maxLinks: e.target.value === "" ? null : Number(e.target.value) })} />
+        </Field>
+      </div>
+      {d.mode === "server" && <FieldDescription>Signed webhooks (GitHub and similar) skip the length and link limits.</FieldDescription>}
     </FieldGroup>
   );
 }
@@ -241,12 +252,17 @@ export function ContentSection({ d, set }: SectionProps) {
       <Field>
         <FieldLabel htmlFor="subject">Subject</FieldLabel>
         <Input id="subject" value={d.subject_template} onChange={(e) => set({ subject_template: e.target.value })} />
-        <FieldDescription>Shown in the message list, and used for the email if you forward. Use <code>{"{{name}}"}</code> to insert what the visitor typed, and <code>{"{{inbox}}"}</code> for this inbox's name.</FieldDescription>
+        <FieldDescription>Shown in the message list, and used for the email if you forward. <code>{"{{name}}"}</code> inserts that field from the message, and <code>{"{{inbox}}"}</code> this inbox's name.</FieldDescription>
       </Field>
       <Field>
-        <FieldLabel htmlFor="replyto">Visitor email field</FieldLabel>
+        <FieldLabel htmlFor="replyto">Sender's email field</FieldLabel>
         <Input id="replyto" value={d.reply_to_field} onChange={(e) => set({ reply_to_field: e.target.value.replace(/\s/g, "") })} placeholder="email" />
-        <FieldDescription>The form field that holds the visitor's email, so “Reply” reaches them.</FieldDescription>
+        <FieldDescription>The field that holds the sender's email, so “Reply” reaches them.</FieldDescription>
+      </Field>
+      <Field>
+        <FieldLabel htmlFor="ret">Keep messages for (days)</FieldLabel>
+        <Input id="ret" type="number" min={0} placeholder="instance default" value={d.retention_days} onChange={(e) => set({ retention_days: e.target.value })} />
+        <FieldDescription>0 keeps them forever. Empty uses the default.</FieldDescription>
       </Field>
     </FieldGroup>
   );
@@ -257,58 +273,51 @@ const lines = (s: string) => s.split("\n").map((x) => x.trim()).filter(Boolean);
 export function FiltersSection({ d, set }: SectionProps) {
   const f = d.filters;
   const patch = (p: Partial<Filters>) => set({ filters: { ...f, ...p } });
+  // Folded away until needed, but never while one of them is doing something.
+  const [more, setMore] = useState(() => !!(f.allowedFields.length || f.blockedEmailDomains.length || f.allowedEmailDomains.length || f.blockedIps.length || f.requireValidReplyTo || !f.stripHtml));
   return (
     <FieldGroup>
-      <div className="grid gap-4 sm:grid-cols-2">
-        <Field>
-          <FieldLabel>Required fields</FieldLabel>
-          <TagInput value={f.requiredFields} onChange={(v) => patch({ requiredFields: v })} placeholder="email, message" />
-          <FieldDescription>Messages without these are rejected.</FieldDescription>
-        </Field>
-        <Field>
-          <FieldLabel>Only keep these fields</FieldLabel>
-          <TagInput value={f.allowedFields} onChange={(v) => patch({ allowedFields: v })} placeholder="empty = accept any" />
-          <FieldDescription>Everything else is dropped.</FieldDescription>
-        </Field>
-      </div>
-      <div className="grid gap-4 sm:grid-cols-2">
-        <Field>
-          <FieldLabel htmlFor="maxlen">Max length per field</FieldLabel>
-          <Input id="maxlen" type="number" min={1} max={20000} value={f.maxFieldLength} onChange={(e) => patch({ maxFieldLength: Number(e.target.value) || 5000 })} />
-        </Field>
-        <Field>
-          <FieldLabel htmlFor="maxlinks">Max links in a submission</FieldLabel>
-          <Input id="maxlinks" type="number" min={0} placeholder="unlimited" value={f.maxLinks ?? ""} onChange={(e) => patch({ maxLinks: e.target.value === "" ? null : Number(e.target.value) })} />
-          <FieldDescription>Lots of links usually means spam.</FieldDescription>
-        </Field>
-      </div>
       <Field>
-        <FieldLabel htmlFor="kw">Blocked keywords</FieldLabel>
-        <Textarea id="kw" rows={3} placeholder={"one per line, case-insensitive\nviagra\ncrypto giveaway"} value={f.blockedKeywords.join("\n")} onChange={(e) => patch({ blockedKeywords: lines(e.target.value) })} />
+        <FieldLabel>Required fields</FieldLabel>
+        <TagInput value={f.requiredFields} onChange={(v) => patch({ requiredFields: v })} placeholder="e.g. email, message" />
+        <FieldDescription>Messages without these are rejected.</FieldDescription>
       </Field>
-      <div className="grid gap-4 sm:grid-cols-2">
-        <Field>
-          <FieldLabel htmlFor="bed">Blocked email domains</FieldLabel>
-          <Textarea id="bed" rows={3} placeholder={"mailinator.com\nexample.org"} value={f.blockedEmailDomains.join("\n")} onChange={(e) => patch({ blockedEmailDomains: lines(e.target.value) })} />
-        </Field>
-        <Field>
-          <FieldLabel htmlFor="aed">Only allow email domains</FieldLabel>
-          <Textarea id="aed" rows={3} placeholder="empty = any domain" value={f.allowedEmailDomains.join("\n")} onChange={(e) => patch({ allowedEmailDomains: lines(e.target.value) })} />
-        </Field>
-      </div>
       <Field>
-        <FieldLabel htmlFor="bip">Blocked visitors (IP)</FieldLabel>
-        <Textarea id="bip" rows={2} placeholder="one per line" value={f.blockedIps.join("\n")} onChange={(e) => patch({ blockedIps: lines(e.target.value) })} />
+        <FieldLabel htmlFor="kw">Blocked words</FieldLabel>
+        <Textarea id="kw" rows={3} placeholder={"one per line, capitals don't matter\nviagra\ncrypto giveaway"} value={f.blockedKeywords.join("\n")} onChange={(e) => patch({ blockedKeywords: lines(e.target.value) })} />
       </Field>
-      <div className="space-y-3 rounded-lg border p-3">
-        <label className="flex items-center justify-between gap-4 text-sm"><span><b>Remove formatting</b><span className="block text-xs text-muted-foreground">Remove formatting from messages.</span></span><Switch checked={f.stripHtml} onCheckedChange={(v) => patch({ stripHtml: v })} /></label>
-        <label className="flex items-center justify-between gap-4 text-sm"><span><b>Require a real visitor email</b><span className="block text-xs text-muted-foreground">Reject messages without one.</span></span><Switch checked={f.requireValidReplyTo} onCheckedChange={(v) => patch({ requireValidReplyTo: v })} /></label>
-      </div>
-      <Field>
-        <FieldLabel htmlFor="ret">Keep messages for (days)</FieldLabel>
-        <Input id="ret" type="number" min={0} placeholder="instance default" value={d.retention_days} onChange={(e) => set({ retention_days: e.target.value })} />
-        <FieldDescription>0 keeps them forever. Empty uses the default.</FieldDescription>
-      </Field>
+      <Collapsible open={more} onOpenChange={setMore}>
+        <CollapsibleTrigger className="group flex items-center gap-1.5 text-sm font-medium text-muted-foreground hover:text-foreground">
+          <ChevronDown className="size-4 transition-transform group-data-[state=closed]:-rotate-90" /> More filters
+        </CollapsibleTrigger>
+        <CollapsibleContent className="pt-4">
+          <FieldGroup>
+            <Field>
+              <FieldLabel>Only keep these fields</FieldLabel>
+              <TagInput value={f.allowedFields} onChange={(v) => patch({ allowedFields: v })} placeholder="empty = keep all" />
+              <FieldDescription>Everything else is dropped.</FieldDescription>
+            </Field>
+            <div className="grid gap-4 sm:grid-cols-2">
+              <Field>
+                <FieldLabel htmlFor="bed">Blocked email domains</FieldLabel>
+                <Textarea id="bed" rows={3} placeholder={"mailinator.com\nexample.org"} value={f.blockedEmailDomains.join("\n")} onChange={(e) => patch({ blockedEmailDomains: lines(e.target.value) })} />
+              </Field>
+              <Field>
+                <FieldLabel htmlFor="aed">Only allow email domains</FieldLabel>
+                <Textarea id="aed" rows={3} placeholder="empty = any domain" value={f.allowedEmailDomains.join("\n")} onChange={(e) => patch({ allowedEmailDomains: lines(e.target.value) })} />
+              </Field>
+            </div>
+            <Field>
+              <FieldLabel htmlFor="bip">Blocked IP addresses</FieldLabel>
+              <Textarea id="bip" rows={2} placeholder="one per line" value={f.blockedIps.join("\n")} onChange={(e) => patch({ blockedIps: lines(e.target.value) })} />
+            </Field>
+            <div className="space-y-3 rounded-lg border p-3">
+              <label className="flex items-center justify-between gap-4 text-sm"><span><b>Remove formatting</b><span className="block text-xs text-muted-foreground">Strip HTML tags from messages.</span></span><Switch checked={f.stripHtml} onCheckedChange={(v) => patch({ stripHtml: v })} /></label>
+              <label className="flex items-center justify-between gap-4 text-sm"><span><b>Require a real sender email</b><span className="block text-xs text-muted-foreground">Reject messages without one.</span></span><Switch checked={f.requireValidReplyTo} onCheckedChange={(v) => patch({ requireValidReplyTo: v })} /></label>
+            </div>
+          </FieldGroup>
+        </CollapsibleContent>
+      </Collapsible>
     </FieldGroup>
   );
 }

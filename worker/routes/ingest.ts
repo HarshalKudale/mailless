@@ -4,7 +4,7 @@ import type { Env } from "../env";
 import { hashVisitor, randomToken, sha256Hex } from "../crypto";
 import { getInboxBySlug } from "../inboxes";
 import { originAllowed, requestOrigin } from "../origins";
-import { PayloadError, parsePayload, readCapped, type Fields } from "../payload";
+import { PayloadError, fitForStorage, parsePayload, readCapped, type Fields } from "../payload";
 import { unseal } from "../secret-box";
 import { matchesRules } from "../match";
 import { noticeFrom, notifyDestinations } from "../destinations";
@@ -36,10 +36,21 @@ h1{font-size:20px;margin:0 0 8px;color:${ok ? "#15803d" : "#b91c1c"}}p{margin:0;
 <main><h1>${esc(title)}</h1><p>${esc(message)}</p></main>`;
 }
 
-/** The same bytes that were verified, as a fresh request, so the parser sees exactly what was signed. */
-function signedRequest(req: Request, body: Uint8Array): Request {
+/**
+ * The same bytes that were verified, as a fresh request, so the parser sees exactly what was signed. GitHub's default
+ * content type wraps its JSON in a single form field called `payload`; that is unwrapped here (after verification), so
+ * either choice in GitHub gives the same message.
+ */
+function signedRequest(req: Request, body: Uint8Array, scheme: string): Request {
   const headers = new Headers(req.headers);
   headers.delete("content-length");
+  if (scheme === "github" && (headers.get("content-type") ?? "").toLowerCase().includes("application/x-www-form-urlencoded")) {
+    const form = [...new URLSearchParams(new TextDecoder().decode(body))];
+    if (form.length === 1 && form[0][0] === "payload" && form[0][1].startsWith("{")) {
+      headers.set("content-type", "application/json");
+      return new Request(req.url, { method: "POST", headers, body: form[0][1] });
+    }
+  }
   return new Request(req.url, { method: "POST", headers, body });
 }
 
@@ -158,9 +169,9 @@ ingest.post("/send/:slug", async (c) => {
         const failures = await hit(env, `sigfail:${inbox.id}`, 3600);
         if (failures.count <= MAX_RECORDED_SIGNATURE_FAILURES_PER_HOUR) {
           let fields: Fields = [];
-          try { fields = (await parsePayload(signedRequest(c.req.raw, bytes), SIGNED_MAX_BODY_BYTES)).fields; } catch { /* keep what we can: the reason matters more than the body */ }
+          try { fields = (await parsePayload(signedRequest(c.req.raw, bytes, scheme), SIGNED_MAX_BODY_BYTES)).fields; } catch { /* keep what we can: the reason matters more than the body */ }
           await recordMessage(env, {
-            inbox, status: "filtered", fields, subject: "Signature check failed", error: { code: "invalid_signature", message: result.reason },
+            inbox, status: "filtered", fields: fitForStorage(fields), subject: "Signature check failed", error: { code: "invalid_signature", message: result.reason },
             meta: { visitorHash: ip ? await hashVisitor(env, ip) : null, country, origin: c.req.header("Origin") ?? null, userAgent: c.req.header("User-Agent") ?? null, authVia: "signature", startedAt },
           });
         }
@@ -177,7 +188,14 @@ ingest.post("/send/:slug", async (c) => {
     origin = c.req.header("Origin") ?? null;
   } else if (inbox.mode === "server") {
     const found = extractKey(c);
-    if (!found) return reply(c, { status: 401, code: "missing_api_key", message: inbox.signing_scheme ? "Sign the request, or send your API key as 'Authorization: Bearer <key>'" : "Send your API key as 'Authorization: Bearer <key>'" });
+    if (!found) {
+      // A signature on a request to an inbox that doesn't check signatures: say so, rather than asking for a header the sender may not be able to set.
+      const unchecked = !inbox.signing_scheme && (signatureHeaderPresent("github", c.req.raw.headers) || signatureHeaderPresent("standard", c.req.raw.headers));
+      const message = unchecked
+        ? "This request is signed, but signed webhooks are off for this inbox. Turn them on under Connect."
+        : inbox.signing_scheme ? "Sign the request, or send your API key as 'Authorization: Bearer <key>'" : "Send your API key as 'Authorization: Bearer <key>'";
+      return reply(c, { status: 401, code: "missing_api_key", message });
+    }
     const key = found.key;
     const hash = await sha256Hex(key);
     const row = await env.DB.prepare("SELECT id, mapping_id, revoked_at, scope FROM api_keys WHERE key_hash = ?")
@@ -228,11 +246,17 @@ ingest.post("/send/:slug", async (c) => {
   // 4) Parse + sanitise.
   let fields: Fields;
   try {
-    fields = (await parsePayload(signedBody ? signedRequest(c.req.raw, signedBody) : c.req.raw, signedBody ? SIGNED_MAX_BODY_BYTES : undefined)).fields;
+    // A verified payload is bounded by its total size only: one of GitHub's objects can be far longer than a form field.
+    fields = signedBody
+      ? (await parsePayload(signedRequest(c.req.raw, signedBody, inbox.signing_scheme), SIGNED_MAX_BODY_BYTES, SIGNED_MAX_BODY_BYTES)).fields
+      : (await parsePayload(c.req.raw)).fields;
   } catch (e) {
     if (e instanceof PayloadError) return withCors({ status: e.status, code: e.code, message: e.message });
     throw e;
   }
+
+  /** What goes in the database. Only a signed payload can be big enough to need cutting. */
+  const fit = (f: Fields): Fields => (signedBody ? fitForStorage(f) : f);
 
   // Control fields are never stored or forwarded.
   const take = (name: string): string => {
@@ -259,7 +283,7 @@ ingest.post("/send/:slug", async (c) => {
 
   // 5) Honeypot: look successful to the bot, keep it in Spam, forward nothing.
   if (honeypotValue) {
-    await recordMessage(env, { inbox, status: "honeypot", fields: [...fields, [inbox.honeypot_field, honeypotValue.slice(0, 200)]], meta, error: { code: "honeypot", message: "Honeypot field was filled" } });
+    await recordMessage(env, { inbox, status: "honeypot", fields: fit([...fields, [inbox.honeypot_field, honeypotValue.slice(0, 200)]]), meta, error: { code: "honeypot", message: "Honeypot field was filled" } });
     return success({ id: crypto.randomUUID() });
   }
 
@@ -271,11 +295,14 @@ ingest.post("/send/:slug", async (c) => {
   }
 
   // 7) Filters.
-  const filtered = applyFilters(fields, inbox.filters, { ip, replyToField: inbox.reply_to_field });
+  const filtered = applyFilters(fields, inbox.filters, { ip, replyToField: inbox.reply_to_field, signed: !!signedBody });
   if (!filtered.ok) {
-    await recordMessage(env, { inbox, status: "filtered", fields, meta, error: { code: filtered.code, message: filtered.message } });
+    await recordMessage(env, { inbox, status: "filtered", fields: fit(fields), meta, error: { code: filtered.code, message: filtered.message } });
     return withCors({ status: 422, code: filtered.code, message: filtered.message });
   }
+
+  // The filters saw everything; what is kept (and forwarded) is bounded.
+  const kept = fit(filtered.fields);
 
   // 8) Daily cap keeps floods that slip past the other checks from filling the inbox (and the forwarding addresses).
   if (inbox.daily_limit > 0) {
@@ -288,18 +315,18 @@ ingest.post("/send/:slug", async (c) => {
   // 9) Store it. That is what the sender is told about: once it's in the inbox, the message is safe.
   // Email only for messages that match its rules (none = all). One that doesn't is marked as held back.
   const emails = canForward(inbox);
-  const forwardHeld = emails && !matchesRules(inbox.forward_rules, filtered.fields, inbox.forward_match);
-  const stored = await storeSubmission(env, inbox, filtered.fields, meta, { forwardHeld });
+  const forwardHeld = emails && !matchesRules(inbox.forward_rules, kept, inbox.forward_match);
+  const stored = await storeSubmission(env, inbox, kept, meta, { forwardHeld });
 
   // 10) Optional forwarding happens after the response. A failure is recorded on the message (and shown in the
   // dashboard), never turned into an error for the visitor who already got through.
   if (emails && !forwardHeld) c.executionCtx.waitUntil(forwardSubmission(env, inbox, stored.id, stored.composed));
   // Chat / push destinations each apply their own rules.
   const notice = noticeFrom({
-    inboxName: inbox.name, kind: inbox.kind, subject: stored.composed.subject, fields: filtered.fields, at: Date.now(),
+    inboxName: inbox.name, kind: inbox.kind, subject: stored.composed.subject, fields: kept, at: Date.now(),
     url: `${new URL(c.req.url).origin}/mail/inbox/${inbox.id}?m=${stored.id}`,
   });
-  c.executionCtx.waitUntil(notifyDestinations(env, inbox.id, notice, filtered.fields, { messageId: stored.id }));
+  c.executionCtx.waitUntil(notifyDestinations(env, inbox.id, notice, kept, { messageId: stored.id }));
   return success({ id: stored.id });
 });
 

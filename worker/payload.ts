@@ -5,6 +5,8 @@ export type Fields = [string, string][];
 export const MAX_BODY_BYTES = 64 * 1024;
 export const MAX_FIELDS = 50;
 export const HARD_VALUE_CAP = 20_000;
+/** The most text one message keeps in the database (the same ceiling a plain request body has). */
+export const MAX_STORED_CHARS = MAX_BODY_BYTES;
 const FIELD_NAME = /^[A-Za-z0-9_][A-Za-z0-9_.\- \[\]]{0,63}$/;
 // C0/C1 controls (except \t \n), DEL, and bidi override/isolate characters used for spoofing.
 // eslint-disable-next-line no-control-regex
@@ -18,6 +20,23 @@ export class PayloadError extends Error {
   ) {
     super(message);
   }
+}
+
+/** The first `n` characters, without leaving half an emoji at the end. */
+export const cutAt = (v: string, n: number): string => v.slice(0, n).replace(/[\uD800-\uDBFF]$/, "");
+
+/**
+ * A verified payload may be far bigger than anything worth keeping, so long values are cut before storing. Short fields
+ * (`action`, a title) stay whole: only the longest ones are trimmed, as far as needed to fit, and each says it was.
+ */
+export function fitForStorage(fields: Fields): Fields {
+  let cap = HARD_VALUE_CAP;
+  while (fields.reduce((n, [, v]) => n + Math.min(v.length, cap), 0) > MAX_STORED_CHARS) cap = Math.floor(cap * 0.8);
+  return fields.map(([k, v]): [string, string] => {
+    if (v.length <= cap) return [k, v];
+    const head = cutAt(v, cap);
+    return [k, `${head}\n… [cut: ${v.length - head.length} more characters not stored]`];
+  });
 }
 
 export function isValidFieldName(name: string): boolean {
@@ -87,7 +106,7 @@ export interface ParsedPayload {
   contentType: "json" | "form";
 }
 
-export async function parsePayload(req: Request, maxBytes = MAX_BODY_BYTES): Promise<ParsedPayload> {
+export async function parsePayload(req: Request, maxBytes = MAX_BODY_BYTES, maxValue = HARD_VALUE_CAP): Promise<ParsedPayload> {
   const ct = (req.headers.get("content-type") ?? "").toLowerCase();
   const bytes = await readCapped(req, maxBytes);
   const entries: [string, unknown][] = [];
@@ -126,7 +145,7 @@ export async function parsePayload(req: Request, maxBytes = MAX_BODY_BYTES): Pro
     const key = rawKey.trim();
     if (!isValidFieldName(key)) continue; // silently drop odd/hostile keys
     let val = cleanText(flatten(rawVal));
-    if (val.length > HARD_VALUE_CAP) throw new PayloadError(413, "field_too_large", `Field "${key}" is too large`);
+    if (val.length > maxValue) throw new PayloadError(413, "field_too_large", `Field "${key}" is too large`);
     const prev = seen.get(key);
     // Repeated keys (e.g. checkboxes in a form) are joined.
     if (prev !== undefined && val) val = prev ? `${prev}, ${val}` : val;

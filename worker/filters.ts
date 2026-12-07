@@ -41,11 +41,13 @@ export function normalizeFilters(input: unknown): Filters {
  * Runs the inbox's filters over a sanitised payload. Pure (no I/O) so it is unit-testable.
  * `kind: "validation"` → the submitter can fix it (422 with message).
  * `kind: "spam"`       → the submission is dropped; the message stays generic.
+ * `signed`: the sender proved itself with a signature. The length and link limits are there to stop strangers' junk, and
+ * a service's own payload (GitHub's has dozens of links) breaks them every time, so they don't apply.
  */
 export function applyFilters(
   input: Fields,
   filters: Filters,
-  ctx: { ip: string; replyToField: string },
+  ctx: { ip: string; replyToField: string; signed?: boolean },
 ): FilterResult {
   if (ctx.ip && filters.blockedIps.includes(ctx.ip)) {
     return { ok: false, kind: "spam", code: "blocked_ip", message: "Submission rejected" };
@@ -68,7 +70,7 @@ export function applyFilters(
     }
   }
   for (const [k, v] of fields) {
-    if (v.length > filters.maxFieldLength) {
+    if (!ctx.signed && v.length > filters.maxFieldLength) {
       return { ok: false, kind: "validation", code: "field_too_long", message: `"${k}" is longer than ${filters.maxFieldLength} characters` };
     }
   }
@@ -93,7 +95,7 @@ export function applyFilters(
   }
 
   const haystack = fields.map(([, v]) => v).join("\n");
-  if (filters.maxLinks !== null) {
+  if (!ctx.signed && filters.maxLinks !== null) {
     const links = haystack.match(LINK_RE)?.length ?? 0;
     if (links > filters.maxLinks) {
       return { ok: false, kind: "spam", code: "too_many_links", message: "Submission rejected" };

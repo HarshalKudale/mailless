@@ -3,7 +3,7 @@ import { ingest } from "../worker/routes/ingest";
 import { readApi } from "../worker/routes/read";
 import { migrate } from "../worker/schema";
 import { sha256Hex } from "../worker/crypto";
-import { parseInboxInput, rowToInbox, type InboxRow } from "../worker/inboxes";
+import { parseInboxInput, rowToInbox, rowToKey, type InboxRow } from "../worker/inboxes";
 import type { Env } from "../worker/env";
 import { sqliteD1 } from "./helpers/d1";
 import { buildCsv, safeCell, type ExportRow } from "../src/lib/csv";
@@ -132,5 +132,11 @@ describe("CSV export", () => {
     expect(csv.split("\r\n")[0]).toContain("field:subject");
     expect(csv).toContain("real");
     expect(csv).toContain("typed by sender");
+  });
+});
+
+describe("key rows", () => {
+  it("keeps each scope, so a URL key isn't listed as a send key", () => {
+    expect(["send", "read", "hook"].map((scope) => rowToKey({ scope }).scope)).toEqual(["send", "read", "hook"]);
   });
 });

@@ -4,6 +4,7 @@ import type { InternalInbox } from "./inboxes";
 import type { Fields } from "./payload";
 import { composeSubmission, describeError, subjectFor, sendMail, ERROR_HINTS, type Composed, type DeliveryError } from "./mail";
 import { uuid } from "./crypto";
+import { packPayload } from "./storage";
 
 export interface SubmissionMeta {
   visitorHash: string | null;
@@ -32,10 +33,11 @@ export interface RecordInput {
 /** Stores one message. The Spam folder gets `filtered` / `honeypot`; everything accepted is `received` and starts unread. */
 export async function recordMessage(env: Env, r: RecordInput): Promise<string> {
   const id = r.id ?? uuid();
+  const stored = await packPayload(r.fields);
   await env.DB.prepare(
     `INSERT INTO messages (id, mapping_id, status, is_test, error_code, error_message, subject, reply_to, payload,
-       visitor_hash, country, origin, user_agent, auth_via, duration_ms, created_at, forward_held)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       visitor_hash, country, origin, user_agent, auth_via, duration_ms, created_at, forward_held, payload_gz)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   )
     .bind(
       id,
@@ -46,7 +48,7 @@ export async function recordMessage(env: Env, r: RecordInput): Promise<string> {
       r.error?.message ?? null,
       (r.subject ?? subjectFor(r.inbox, r.fields)).slice(0, 300),
       r.replyTo ?? null,
-      JSON.stringify(r.fields),
+      stored.payload,
       r.meta.visitorHash,
       r.meta.country,
       r.meta.origin?.slice(0, 200) ?? null,
@@ -55,6 +57,7 @@ export async function recordMessage(env: Env, r: RecordInput): Promise<string> {
       Date.now() - r.meta.startedAt,
       Date.now(),
       r.forwardHeld ? 1 : 0,
+      stored.payload_gz,
     )
     .run();
   return id;

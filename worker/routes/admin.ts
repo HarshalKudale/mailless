@@ -34,6 +34,7 @@ import * as cfApi from "../cf-api";
 import { CfApiError } from "../cf-api";
 import { canForward, deliverSubmission, forwardSubmission } from "../pipeline";
 import { markSpam, releaseSpam } from "../spam";
+import { fullPayload } from "../storage";
 
 export const admin = new Hono<{ Bindings: Env }>();
 
@@ -595,6 +596,14 @@ function rowToMessage(r: MessageRow): MessageRecord {
   return { ...rest, is_test: !!r.is_test, read: read_at !== null, starred: !!r.starred, payload: parse<[string, string][]>(r.payload, []), forward_to: parse<string[]>(r.forward_to, []), forward_held: !!r.forward_held, deliveries: parse<MessageRecord["deliveries"]>(r.deliveries, []) };
 }
 
+/** One message with all of its text. Lists use the short preview in `payload`; anything that shows or sends a message needs this. */
+async function fullMessage(env: Env, id: string): Promise<MessageRow | null> {
+  const r = await env.DB.prepare(`SELECT ${MESSAGE_COLUMNS}, m.payload_gz ${MESSAGE_FROM} WHERE m.id = ?`).bind(id).first<MessageRow & { payload_gz: string | null }>();
+  if (!r) return null;
+  const { payload_gz, ...row } = r;
+  return { ...row, payload: await fullPayload(row.payload, payload_gz) };
+}
+
 /** Folders: `inbox` (accepted messages, default), `starred`, `spam` (filtered + honeypot). Optionally limited to one inbox. */
 admin.get("/messages", async (c) => {
   const q = c.req.query();
@@ -620,7 +629,7 @@ admin.get("/messages", async (c) => {
 });
 
 admin.get("/messages/:id", async (c) => {
-  const r = await c.env.DB.prepare(`SELECT ${MESSAGE_COLUMNS} ${MESSAGE_FROM} WHERE m.id = ?`).bind(c.req.param("id")).first<MessageRow>();
+  const r = await fullMessage(c.env, c.req.param("id"));
   if (!r) return err(c, 404, "not_found", "Message not found");
   return c.json({ ok: true, message: rowToMessage(r) });
 });
@@ -698,7 +707,7 @@ admin.get("/export", async (c) => {
   }
   const limit = Math.min(1000, Math.max(1, Number(q.limit ?? 500) || 500));
   const rows = (await c.env.DB.prepare(
-    `SELECT m.id, mp.name AS inbox_name, m.status, m.read_at, m.starred, m.subject, m.reply_to, m.payload, m.forward_status, m.country, m.origin, m.created_at
+    `SELECT m.id, mp.name AS inbox_name, m.status, m.read_at, m.starred, m.subject, m.reply_to, m.payload, m.payload_gz, m.forward_status, m.country, m.origin, m.created_at
      FROM messages m JOIN mappings mp ON mp.id = m.mapping_id ${where.length ? "WHERE " + where.join(" AND ") : ""}
      ORDER BY m.created_at DESC, m.id DESC LIMIT ?`,
   ).bind(...args, limit + 1).all<{ id: string; created_at: number }>()).results;
@@ -724,7 +733,7 @@ admin.delete("/messages/:id", async (c) => {
 
 /** Emails a stored message to the inbox's forwarding addresses (again, or for the first time, e.g. after fixing a failed forward). */
 admin.post("/messages/:id/forward", async (c) => {
-  const r = await c.env.DB.prepare(`SELECT ${MESSAGE_COLUMNS} ${MESSAGE_FROM} WHERE m.id = ?`).bind(c.req.param("id")).first<MessageRow>();
+  const r = await fullMessage(c.env, c.req.param("id"));
   if (!r) return err(c, 404, "not_found", "Message not found");
   if (r.status !== "received") return err(c, 400, "not_forwardable", "Only messages in the inbox can be forwarded, not spam.");
   const inbox = await getInboxById(c.env, r.inbox_id);

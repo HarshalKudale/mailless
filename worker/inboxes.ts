@@ -132,7 +132,7 @@ export function rowToKey(r: Record<string, unknown>): ApiKey {
     id: r.id as string,
     inbox_id: r.mapping_id as string,
     name: r.name as string,
-    scope: r.scope === "read" ? "read" : "send",
+    scope: r.scope === "read" || r.scope === "hook" ? r.scope : "send",
     prefix: r.prefix as string,
     created_at: r.created_at as number,
     last_used_at: (r.last_used_at as number | null) ?? null,
