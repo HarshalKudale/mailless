@@ -286,17 +286,20 @@ ingest.post("/send/:slug", async (c) => {
   }
 
   // 9) Store it. That is what the sender is told about: once it's in the inbox, the message is safe.
-  const stored = await storeSubmission(env, inbox, filtered.fields, meta);
+  // Email only for messages that match its rules (none = all). One that doesn't is marked as held back.
+  const emails = canForward(inbox);
+  const forwardHeld = emails && !matchesRules(inbox.forward_rules, filtered.fields, inbox.forward_match);
+  const stored = await storeSubmission(env, inbox, filtered.fields, meta, { forwardHeld });
 
-  // 10) Optional email forwarding happens after the response. A failure is recorded on the message (and shown in the
+  // 10) Optional forwarding happens after the response. A failure is recorded on the message (and shown in the
   // dashboard), never turned into an error for the visitor who already got through.
-  // Email only for messages that match its rules (none = all). Chat / push destinations each apply their own rules.
-  if (canForward(inbox) && matchesRules(inbox.forward_rules, filtered.fields)) c.executionCtx.waitUntil(forwardSubmission(env, inbox, stored.id, stored.composed));
+  if (emails && !forwardHeld) c.executionCtx.waitUntil(forwardSubmission(env, inbox, stored.id, stored.composed));
+  // Chat / push destinations each apply their own rules.
   const notice = noticeFrom({
     inboxName: inbox.name, kind: inbox.kind, subject: stored.composed.subject, fields: filtered.fields, at: Date.now(),
     url: `${new URL(c.req.url).origin}/mail/inbox/${inbox.id}?m=${stored.id}`,
   });
-  c.executionCtx.waitUntil(notifyDestinations(env, inbox.id, notice, filtered.fields));
+  c.executionCtx.waitUntil(notifyDestinations(env, inbox.id, notice, filtered.fields, { messageId: stored.id }));
   return success({ id: stored.id });
 });
 

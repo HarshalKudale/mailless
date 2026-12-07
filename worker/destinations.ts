@@ -1,5 +1,5 @@
 import type { Env } from "./env";
-import type { Destination, DestinationType, MatchRule } from "../shared/types";
+import type { Delivery, Destination, DestinationType, MatchRule } from "../shared/types";
 import type { Tone } from "../shared/severity";
 import { severityFromFields } from "../shared/severity";
 import { matchesRules, storedRules } from "./match";
@@ -284,9 +284,9 @@ export async function deliverRow(env: Env, r: DestinationRow, notice: Notice): P
 
 /**
  * Pushes a new message to every enabled destination whose rules match. Never throws and never affects the sender or the email copy:
- * a failure is only recorded on the destination (and shown in the dashboard).
+ * a failure is only recorded on the destination and, given a `messageId`, on the message (both shown in the dashboard).
  */
-export async function notifyDestinations(env: Env, inboxId: string, notice: Notice, fields: [string, string][], opts: { ignoreRules?: boolean } = {}): Promise<{ attempted: number; failed: number }> {
+export async function notifyDestinations(env: Env, inboxId: string, notice: Notice, fields: [string, string][], opts: { ignoreRules?: boolean; messageId?: string } = {}): Promise<{ attempted: number; failed: number }> {
   let rows: DestinationRow[] = [];
   try {
     rows = (await env.DB.prepare("SELECT * FROM destinations WHERE mapping_id = ? AND enabled = 1 ORDER BY created_at").bind(inboxId).all<DestinationRow>()).results;
@@ -296,5 +296,17 @@ export async function notifyDestinations(env: Env, inboxId: string, notice: Noti
   }
   const due = rows.filter((r) => opts.ignoreRules || matchesRules(storedRules(r.rules) as MatchRule[], fields));
   const results = await Promise.allSettled(due.map((r) => deliverRow(env, r, notice)));
+  if (opts.messageId && rows.length) {
+    // One write with the whole list: a write per destination would have them overwriting each other.
+    const record: Delivery[] = rows.map((r) => {
+      const base = { type: r.type as DestinationType, name: r.name };
+      const res = results[due.indexOf(r)];
+      if (!res) return { ...base, status: "held" };
+      if (res.status === "fulfilled" && res.value.ok) return { ...base, status: "sent" };
+      return { ...base, status: "failed", error: res.status === "fulfilled" && !res.value.ok ? res.value.error : "Couldn't deliver." };
+    });
+    await env.DB.prepare("UPDATE messages SET deliveries = ? WHERE id = ?").bind(JSON.stringify(record), opts.messageId)
+      .run().catch((e) => console.error("couldn't record where a message went", e));
+  }
   return { attempted: due.length, failed: results.filter((x) => x.status === "rejected" || !x.value.ok).length };
 }

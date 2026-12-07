@@ -1,5 +1,5 @@
 import type { Env } from "./env";
-import type { ApiKey, Filters, ForwardProvider, Inbox, InboxKind, InboxMode, InboxWithStats, MatchRule } from "../shared/types";
+import type { ApiKey, Filters, ForwardProvider, Inbox, InboxKind, InboxMode, InboxWithStats, MatchMode, MatchRule } from "../shared/types";
 import { DEFAULT_FILTERS } from "../shared/types";
 import { isEmail, normalizeFilters } from "./filters";
 import { normalizeOrigin } from "./origins";
@@ -22,6 +22,7 @@ export interface InboxRow {
   signing_scheme: string;
   signing_secret: string;
   forward_rules: string;
+  forward_match: string;
   forward_enabled: number;
   forward_provider: string;
   forward_to: string;
@@ -77,6 +78,7 @@ export function rowToInbox(r: InboxRow): InternalInbox {
     _turnstile_secret: r.turnstile_secret,
     _signing_secret: r.signing_secret ?? "",
     forward_rules: storedRules(r.forward_rules ?? "[]"),
+    forward_match: r.forward_match === "any" ? "any" : "all",
     signing_scheme: r.mode === "server" && (r.signing_scheme === "github" || r.signing_scheme === "standard") && r.signing_secret ? r.signing_scheme : "",
     signing_configured: r.mode === "server" && !!r.signing_scheme && !!r.signing_secret,
   };
@@ -147,6 +149,7 @@ export interface InboxInput {
   mode: InboxMode;
   kind: InboxKind;
   forward_rules: MatchRule[];
+  forward_match: MatchMode;
   status: "active" | "paused";
   forward_enabled: boolean;
   forward_provider: ForwardProvider;
@@ -219,6 +222,8 @@ export function parseInboxInput(body: unknown, existing?: InternalInbox): InboxI
   const rulesIn = parseRules(pick("forward_rules", existing?.forward_rules ?? []));
   if (!rulesIn.ok) throw new ValidationError(rulesIn.message, "forward_rules");
   const forward_rules = rulesIn.rules;
+  const forward_match = pick("forward_match", existing?.forward_match ?? "all");
+  if (forward_match !== "all" && forward_match !== "any") throw new ValidationError("forward_match must be 'all' or 'any'", "forward_match");
   const status = pick("status", existing?.status ?? "active");
   if (status !== "active" && status !== "paused") throw new ValidationError("status must be 'active' or 'paused'", "status");
 
@@ -281,6 +286,7 @@ export function parseInboxInput(body: unknown, existing?: InternalInbox): InboxI
     mode,
     kind,
     forward_rules,
+    forward_match,
     status,
     forward_enabled,
     forward_provider,

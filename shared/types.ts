@@ -70,6 +70,8 @@ export interface Inbox {
   signing_configured: boolean;
   /** Email copies are only sent for messages that match. Empty means every message. */
   forward_rules: MatchRule[];
+  /** Whether a message has to meet every one of `forward_rules`, or just one of them. */
+  forward_match: MatchMode;
   /** Email forwarding is optional. When off, messages only land in this inbox. */
   forward_enabled: boolean;
   /** Which service sends the email copies. */
@@ -115,8 +117,12 @@ export interface InboxWithStats extends Inbox {
 /** `send` posts messages into an inbox; `read` lists them (and marks them read) over REST. */
 /** send: header key that posts. read: header key that reads. hook: a key that goes in the URL (`?key=`) for senders that can't set headers; it can only post. */
 export type KeyScope = "send" | "read" | "hook";
-/** One condition on a message's fields. A list of them must all hold ("only when severity is error"). */
-export interface MatchRule { field: string; op: "is" | "is_not" | "contains" | "exists"; value: string }
+/** One condition on a message's fields ("only when severity is error"). */
+export interface MatchRule { field: string; op: "is" | "is_not" | "contains" | "not_contains" | "exists"; value: string }
+export type MatchMode = "all" | "any";
+
+/** What happened to a message at one chat / push destination. `held`: its conditions didn't match, so nothing was sent. */
+export interface Delivery { type: DestinationType; name: string; status: "sent" | "failed" | "held"; error?: string }
 
 export type DestinationType = "discord" | "slack" | "telegram" | "ntfy";
 
@@ -170,6 +176,10 @@ export interface MessageRecord {
   forward_to: string[];
   forward_error_code: string | null;
   forward_error_message: string | null;
+  /** Email forwarding was on, but the message didn't match the inbox's conditions. */
+  forward_held: boolean;
+  /** Chat / push destinations this message was offered to, as they were named at the time. */
+  deliveries: Delivery[];
   email_id: string | null;
   visitor_hash: string | null;
   country: string | null;

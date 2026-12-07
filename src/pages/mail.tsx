@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
-import { AlertTriangle, BellRing, CheckCheck, FlaskConical, Forward, Inbox as InboxIcon, ListChecks, Loader2, Mail, MailOpen, Pause, RefreshCw, Search, ShieldAlert, SlidersHorizontal, Star, Trash2, X } from "lucide-react";
+import { AlertTriangle, BellRing, CheckCheck, FlaskConical, Forward, Inbox as InboxIcon, ListChecks, Loader2, Mail, MailOpen, Pause, RefreshCw, Search, ShieldAlert, ShieldCheck, SlidersHorizontal, Star, Trash2, X } from "lucide-react";
 import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -15,7 +15,7 @@ import { MessageAvatar } from "@/components/message-avatar";
 import { IconAction, MessageReader } from "@/components/message-reader";
 import { api, MAIL_KEYS, useApiMutation, useInboxes, useMessages, type Folder } from "@/lib/api";
 import { SPAM_LABELS } from "@/lib/hints";
-import { displaySubject, listTime, senderOf, severityOf, snippetOf, TONE_CLASS } from "@/lib/message";
+import { displaySubject, forwardedTo, listTime, senderOf, severityOf, snippetOf, TONE_CLASS } from "@/lib/message";
 import { cn } from "@/lib/utils";
 import type { InboxWithStats, MessageRecord } from "@shared/types";
 
@@ -26,6 +26,8 @@ function folderFor(pathname: string): Folder {
   if (pathname.startsWith("/mail/starred")) return "starred";
   return "inbox";
 }
+
+type BulkAction = "read" | "unread" | "delete" | "spam" | "not_spam";
 
 /** The whole mail client: a message list on the left, the open message on the right (one at a time on a phone). */
 export default function MailPage() {
@@ -70,15 +72,18 @@ export default function MailPage() {
 
   const open = (id: string | null) => setParams(id ? { m: id } : {}, { replace: !id });
   const markAll = useApiMutation(() => api("/messages/read-all", { method: "POST", body: { inbox: inboxId } }), MAIL_KEYS);
-  const bulk = useApiMutation((v: { ids: string[]; action: "read" | "unread" | "delete" }) => api("/messages/bulk", { method: "POST", body: v }), MAIL_KEYS);
-  const runBulk = async (action: "read" | "unread" | "delete") => {
+  const bulk = useApiMutation((v: { ids: string[]; action: BulkAction }) => api<{ count: number }>("/messages/bulk", { method: "POST", body: v }), MAIL_KEYS);
+  const runBulk = async (action: BulkAction) => {
     const ids = [...picked];
     try {
       // The server takes at most 200 at a time, so a long selection goes in batches.
-      for (let i = 0; i < ids.length; i += 200) await bulk.mutateAsync({ ids: ids.slice(i, i + 200), action });
-      if (action === "delete" && selected && picked.has(selected)) open(null);
+      let count = 0;
+      for (let i = 0; i < ids.length; i += 200) count += (await bulk.mutateAsync({ ids: ids.slice(i, i + 200), action })).count;
+      if ((action === "delete" || action === "spam" || action === "not_spam") && selected && picked.has(selected)) open(null);
       setPicked(new Set()); setSelecting(false);
-      toast.success(action === "delete" ? `${ids.length} deleted` : `${ids.length} marked as ${action}`);
+      if (action === "spam") toast.success(`${count} moved to Spam`);
+      else if (action === "not_spam") toast.success(`${count} moved to the inbox`, count < ids.length ? { description: "Failed signature checks stay in Spam." } : undefined);
+      else toast.success(action === "delete" ? `${ids.length} deleted` : `${ids.length} marked as ${action}`);
     } catch (e) { toast.error((e as Error).message); }
   };
   const togglePick = (id: string) => setPicked((s) => { const n = new Set(s); if (n.has(id)) n.delete(id); else n.add(id); return n; });
@@ -104,6 +109,8 @@ export default function MailPage() {
               <Button variant="ghost" size="sm" onClick={() => setPicked(new Set(messages.filter((m) => folder === "spam" || m.status === "received").map((m) => m.id)))}>Select all loaded</Button>
               {folder !== "spam" && <IconAction label="Mark as read" disabled={bulk.isPending || picked.size === 0} onClick={() => void runBulk("read")}><MailOpen /></IconAction>}
               {folder !== "spam" && <IconAction label="Mark as unread" disabled={bulk.isPending || picked.size === 0} onClick={() => void runBulk("unread")}><Mail /></IconAction>}
+              {folder !== "spam" && <IconAction label="Mark as spam" disabled={bulk.isPending || picked.size === 0} onClick={() => void runBulk("spam")}><ShieldAlert /></IconAction>}
+              {folder === "spam" && <IconAction label="Not spam" disabled={bulk.isPending || picked.size === 0} onClick={() => void runBulk("not_spam")}><ShieldCheck /></IconAction>}
               <IconAction label="Delete selected" disabled={bulk.isPending || picked.size === 0} onClick={() => setConfirmBulk(true)}><Trash2 /></IconAction>
             </div>
           ) : (
@@ -170,7 +177,7 @@ function InboxStrip({ inbox }: { inbox: InboxWithStats }) {
   return (
     <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
       {inbox.status === "paused" && <Badge variant="outline" className="gap-1"><Pause className="size-3" />Paused</Badge>}
-      <span className="inline-flex items-center gap-1"><Forward className="size-3" />{fwd ? `Copies emailed to ${inbox.forward_to.length === 1 ? inbox.forward_to[0] : `${inbox.forward_to.length} addresses`}` : "Messages stay here (no email copies)"}</span>
+      <span className="inline-flex items-center gap-1"><Forward className="size-3" />{fwd ? `${inbox.forward_rules.length ? "Matching messages" : "Copies"} emailed to ${inbox.forward_to.length === 1 ? inbox.forward_to[0] : `${inbox.forward_to.length} addresses`}` : "Messages stay here (no email copies)"}</span>
       {inbox.stats.destinations > 0 && <span className="inline-flex items-center gap-1"><BellRing className="size-3" />Also sent to {inbox.stats.destinations} {inbox.stats.destinations === 1 ? "destination" : "destinations"}</span>}
       {inbox.stats.destination_failed > 0 && <Link to={`/inboxes/${inbox.id}?tab=forward`} className="inline-flex items-center gap-1 text-destructive hover:underline"><AlertTriangle className="size-3" />{inbox.stats.destination_failed} destination {inbox.stats.destination_failed === 1 ? "is" : "are"} failing</Link>}
       {inbox.stats.forward_failed > 0 && <span className="inline-flex items-center gap-1 text-destructive"><AlertTriangle className="size-3" />{inbox.stats.forward_failed} copy failed</span>}
@@ -182,6 +189,7 @@ function Row({ m, active, showInbox, inboxes, checked, anyPicked, onCheck, onOpe
   const who = senderOf(m);
   const sev = severityOf(m);
   const unread = m.status === "received" && !m.read;
+  const sentTo = forwardedTo(m);
   const spam = m.status !== "received";
   const inbox = showInbox ? inboxes.find((i) => i.id === m.inbox_id) : undefined;
   return (
@@ -212,6 +220,7 @@ function Row({ m, active, showInbox, inboxes, checked, anyPicked, onCheck, onOpe
           {spam && <Badge variant="outline" className="gap-1 px-1.5 py-0 text-[11px] text-destructive"><ShieldAlert className="size-3" />{SPAM_LABELS[m.error_code ?? ""] ?? "Blocked"}</Badge>}
           {m.is_test && <Badge variant="outline" className="gap-1 px-1.5 py-0 text-[11px]"><FlaskConical className="size-3" />test</Badge>}
           {m.forward_status === "failed" && <Badge variant="outline" className="gap-1 px-1.5 py-0 text-[11px] text-destructive"><AlertTriangle className="size-3" />copy failed</Badge>}
+          {sentTo.length > 0 && <Badge variant="outline" title={`Forwarded to ${sentTo.join(", ")}`} className="max-w-full gap-1 px-1.5 py-0 text-[11px] text-muted-foreground"><Forward className="size-3" /><span className="truncate">{sentTo.join(", ")}</span></Badge>}
         </div>
       </div>
       {!spam && (

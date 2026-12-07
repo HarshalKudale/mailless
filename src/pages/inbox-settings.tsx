@@ -90,7 +90,7 @@ export default function InboxSettings() {
           <Badge variant={m.status === "active" ? "secondary" : "outline"}>{m.status}</Badge>
           <Badge variant="outline" className="gap-1">{(() => { const k = kindMeta(m.kind); return <><k.icon className="size-3" />{k.title}</>; })()}</Badge>
           <Badge variant="outline" className="gap-1">{m.mode === "server" ? <KeyRound className="size-3" /> : <Globe className="size-3" />}{m.mode === "server" ? "uses keys" : "from the browser"}</Badge></span>}
-        description={m.forward_enabled && m.forward_to.length ? <span className="text-xs">Also emails a copy to {m.forward_to.join(", ")}</span> : <span className="text-xs">Messages stay in this inbox. No email copies.</span>}
+        description={m.forward_enabled && m.forward_to.length ? <span className="text-xs">{m.forward_rules.length ? "Emails matching messages to" : "Also emails a copy to"} {m.forward_to.join(", ")}</span> : <span className="text-xs">Messages stay in this inbox. No email copies.</span>}
         actions={<>
           <Button asChild size="sm"><Link to={`/mail/inbox/${id}`}><InboxIcon /> Open inbox</Link></Button>
           <Button variant="outline" size="sm" onClick={runTest} disabled={sendTest.isPending}>{sendTest.isPending ? <Loader2 className="animate-spin" /> : <FlaskConical />} Send a test message</Button>
@@ -159,11 +159,11 @@ export default function InboxSettings() {
 
         <TabsContent value="forward" className="space-y-6 pt-4">
           <Card>
-            <CardHeader><CardTitle className="text-base">Email</CardTitle><CardDescription>Optional. The inbox keeps every message; this also emails a copy of each new one. Changes here are saved with “Save changes”.</CardDescription></CardHeader>
+            <CardHeader><CardTitle className="text-base">Email</CardTitle><CardDescription>Optional. The inbox keeps every message; this also emails a copy of new ones, all of them or only those that match your conditions. Changes here are saved with “Save changes”.</CardDescription></CardHeader>
             <CardContent><EmailCopies d={d} set={set} /></CardContent>
           </Card>
           <Card>
-            <CardHeader><CardTitle className="text-base">Chat and push</CardTitle><CardDescription>Optional. Also send each new message to Discord, Slack, Telegram or your phone (ntfy). Spam and rejected requests are never sent.</CardDescription></CardHeader>
+            <CardHeader><CardTitle className="text-base">Chat and push</CardTitle><CardDescription>Optional. Also send new messages to Discord, Slack, Telegram or your phone (ntfy); each destination can have its own conditions. Spam and rejected requests are never sent.</CardDescription></CardHeader>
             <CardContent><DestinationsSection inboxId={m.id} destinations={data!.destinations ?? []} /></CardContent>
           </Card>
         </TabsContent>

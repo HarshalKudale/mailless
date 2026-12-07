@@ -14,6 +14,11 @@ export function senderOf(m: MessageRecord): { name: string; email: string; label
 
 export type { Tone };
 
+/** Everywhere a message actually got to: the email addresses, then the chat / push destinations by name. */
+export function forwardedTo(m: MessageRecord): string[] {
+  return [...(m.forward_status === "sent" ? m.forward_to : []), ...m.deliveries.filter((d) => d.status === "sent").map((d) => d.name)];
+}
+
 /** A status word an automation put in the message, for a coloured badge. Not for forms. */
 export function severityOf(m: MessageRecord): { label: string; tone: Tone } | null {
   return m.inbox_kind === "form" ? null : severityFromFields(m.payload);

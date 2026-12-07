@@ -33,6 +33,7 @@ import { resendStatus } from "../resend-api";
 import * as cfApi from "../cf-api";
 import { CfApiError } from "../cf-api";
 import { canForward, deliverSubmission, forwardSubmission } from "../pipeline";
+import { markSpam, releaseSpam } from "../spam";
 
 export const admin = new Hono<{ Bindings: Env }>();
 
@@ -377,13 +378,13 @@ admin.post("/inboxes", async (c) => {
   // receiver_email / sender_domain / verified_at are legacy NOT NULL columns of the `mappings` table; see schema.ts.
   await c.env.DB.prepare(
     `INSERT INTO mappings (id, slug, name, description, status, mode, kind, sender_email, sender_name, sender_domain, receiver_email, subject_template,
-       reply_to_field, forward_rules, forward_enabled, forward_provider, forward_to, allowed_origins, honeypot_field, turnstile_secret, filters, rate_limit_max, rate_limit_window,
+       reply_to_field, forward_rules, forward_match, forward_enabled, forward_provider, forward_to, allowed_origins, honeypot_field, turnstile_secret, filters, rate_limit_max, rate_limit_window,
        daily_limit, retention_days, verified_at, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
   )
     .bind(
       id, input.slug, input.name, input.description, input.status, input.mode, input.kind, input.sender_email, input.sender_name,
-      input.sender_email.split("@")[1] ?? "", input.subject_template, input.reply_to_field, JSON.stringify(input.forward_rules), input.forward_enabled ? 1 : 0,
+      input.sender_email.split("@")[1] ?? "", input.subject_template, input.reply_to_field, JSON.stringify(input.forward_rules), input.forward_match, input.forward_enabled ? 1 : 0,
       input.forward_provider, JSON.stringify(input.forward_to), JSON.stringify(input.allowed_origins), input.honeypot_field, input.turnstile_secret ?? "",
       JSON.stringify(input.filters), input.rate_limit_max, input.rate_limit_window, input.daily_limit, input.retention_days, now, now,
     )
@@ -417,12 +418,12 @@ admin.patch("/inboxes/:id", async (c) => {
   if (blocked) return blocked;
   await c.env.DB.prepare(
     `UPDATE mappings SET name=?, description=?, status=?, mode=?, kind=?, sender_email=?, sender_name=?, sender_domain=?, subject_template=?,
-       reply_to_field=?, forward_rules=?, forward_enabled=?, forward_provider=?, forward_to=?, allowed_origins=?, honeypot_field=?, turnstile_secret=?, filters=?, rate_limit_max=?,
+       reply_to_field=?, forward_rules=?, forward_match=?, forward_enabled=?, forward_provider=?, forward_to=?, allowed_origins=?, honeypot_field=?, turnstile_secret=?, filters=?, rate_limit_max=?,
        rate_limit_window=?, daily_limit=?, retention_days=?, updated_at=? WHERE id=?`,
   )
     .bind(
       input.name, input.description, input.status, input.mode, input.kind, input.sender_email, input.sender_name, input.sender_email.split("@")[1] ?? "",
-      input.subject_template, input.reply_to_field, JSON.stringify(input.forward_rules), input.forward_enabled ? 1 : 0, input.forward_provider, JSON.stringify(input.forward_to),
+      input.subject_template, input.reply_to_field, JSON.stringify(input.forward_rules), input.forward_match, input.forward_enabled ? 1 : 0, input.forward_provider, JSON.stringify(input.forward_to),
       JSON.stringify(input.allowed_origins), input.honeypot_field, input.turnstile_secret ?? existing._turnstile_secret,
       JSON.stringify(input.filters), input.rate_limit_max, input.rate_limit_window, input.daily_limit, input.retention_days,
       Date.now(), existing.id,
@@ -459,7 +460,7 @@ admin.post("/inboxes/:id/send-test", async (c) => {
   }
   // The test also goes to chat / push destinations (ignoring their rules), since this is how people check a new setup.
   const link = `${new URL(c.req.url).origin}/mail/inbox/${m.id}?m=${out.recordId}`;
-  const pushed = await notifyDestinations(c.env, m.id, noticeFrom({ inboxName: m.name, kind: m.kind, subject: "Test message", fields, url: link, at: Date.now() }), fields, { ignoreRules: true });
+  const pushed = await notifyDestinations(c.env, m.id, noticeFrom({ inboxName: m.name, kind: m.kind, subject: "Test message", fields, url: link, at: Date.now() }), fields, { ignoreRules: true, messageId: out.recordId });
   return c.json({ ok: true, record_id: out.recordId, forwarded: out.forward?.status === "sent", destinations: pushed });
 });
 
@@ -577,20 +578,21 @@ interface MessageRow {
   id: string; inbox_id: string; status: MessageRecord["status"]; is_test: number; read_at: number | null; starred: number;
   error_code: string | null; error_message: string | null; subject: string; reply_to: string | null; payload: string;
   forward_status: MessageRecord["forward_status"]; forward_to: string; forward_error_code: string | null; forward_error_message: string | null;
+  forward_held: number; deliveries: string;
   email_id: string | null; visitor_hash: string | null; country: string | null; origin: string | null; user_agent: string | null;
   auth_via: string | null; duration_ms: number | null; created_at: number; inbox_name?: string; inbox_slug?: string; inbox_kind?: MessageRecord["inbox_kind"];
 }
 
 const MESSAGE_COLUMNS =
   "m.id, m.mapping_id AS inbox_id, m.status, m.is_test, m.read_at, m.starred, m.error_code, m.error_message, m.subject, m.reply_to, m.payload, " +
-  "m.forward_status, m.forward_to, m.forward_error_code, m.forward_error_message, m.email_id, m.visitor_hash, m.country, m.origin, m.user_agent, " +
+  "m.forward_status, m.forward_to, m.forward_error_code, m.forward_error_message, m.forward_held, m.deliveries, m.email_id, m.visitor_hash, m.country, m.origin, m.user_agent, " +
   "m.auth_via, m.duration_ms, m.created_at, mp.name AS inbox_name, mp.slug AS inbox_slug, mp.kind AS inbox_kind";
 const MESSAGE_FROM = "FROM messages m JOIN mappings mp ON mp.id = m.mapping_id";
 
 function rowToMessage(r: MessageRow): MessageRecord {
   const parse = <T>(s: string, fallback: T): T => { try { return JSON.parse(s) as T; } catch { return fallback; } };
   const { read_at, ...rest } = r;
-  return { ...rest, is_test: !!r.is_test, read: read_at !== null, starred: !!r.starred, payload: parse<[string, string][]>(r.payload, []), forward_to: parse<string[]>(r.forward_to, []) };
+  return { ...rest, is_test: !!r.is_test, read: read_at !== null, starred: !!r.starred, payload: parse<[string, string][]>(r.payload, []), forward_to: parse<string[]>(r.forward_to, []), forward_held: !!r.forward_held, deliveries: parse<MessageRecord["deliveries"]>(r.deliveries, []) };
 }
 
 /** Folders: `inbox` (accepted messages, default), `starred`, `spam` (filtered + honeypot). Optionally limited to one inbox. */
@@ -623,9 +625,10 @@ admin.get("/messages/:id", async (c) => {
   return c.json({ ok: true, message: rowToMessage(r) });
 });
 
-/** Mark read/unread or star/unstar. */
+/** Mark read/unread, star/unstar, or move into and out of Spam. */
 admin.patch("/messages/:id", async (c) => {
-  const body = (await c.req.json().catch(() => null)) as { read?: unknown; starred?: unknown } | null;
+  const id = c.req.param("id");
+  const body = (await c.req.json().catch(() => null)) as { read?: unknown; starred?: unknown; spam?: unknown } | null;
   const sets: string[] = [];
   const args: unknown[] = [];
   if (body?.read !== undefined) {
@@ -638,13 +641,20 @@ admin.patch("/messages/:id", async (c) => {
     sets.push("starred = ?");
     args.push(body.starred ? 1 : 0);
   }
-  if (sets.length === 0) return err(c, 400, "nothing_to_save", "Nothing to change.");
-  const res = await c.env.DB.prepare(`UPDATE messages SET ${sets.join(", ")} WHERE id = ?`).bind(...args, c.req.param("id")).run();
-  if (!res.meta.changes) return err(c, 404, "not_found", "Message not found");
+  if (body?.spam !== undefined && typeof body.spam !== "boolean") return err(c, 400, "validation", "spam must be true or false", "spam");
+  if (sets.length === 0 && body?.spam === undefined) return err(c, 400, "nothing_to_save", "Nothing to change.");
+  const row = await c.env.DB.prepare("SELECT status, error_code FROM messages WHERE id = ?").bind(id).first<{ status: string; error_code: string | null }>();
+  if (!row) return err(c, 404, "not_found", "Message not found");
+  if (body?.spam === false && row.error_code === "invalid_signature") {
+    return err(c, 400, "not_rescuable", "This request failed its signature check, so its content can't be trusted. It stays in Spam.", "spam");
+  }
+  if (sets.length) await c.env.DB.prepare(`UPDATE messages SET ${sets.join(", ")} WHERE id = ?`).bind(...args, id).run();
+  if (body?.spam === true) await markSpam(c.env, [id]);
+  if (body?.spam === false) await releaseSpam(c.env, [id]);
   return c.json({ ok: true });
 });
 
-/** Bulk actions on a selection from the list. At most 200 at a time; spam rows can only be deleted. */
+/** Bulk actions on a selection from the list. At most 200 at a time; spam rows can only be deleted or released. */
 admin.post("/messages/bulk", async (c) => {
   const body = (await c.req.json().catch(() => null)) as { ids?: unknown; action?: unknown } | null;
   const ids = Array.isArray(body?.ids) ? [...new Set(body.ids.filter((x): x is string => typeof x === "string"))] : [];
@@ -655,7 +665,10 @@ admin.post("/messages/bulk", async (c) => {
     case "unread": await c.env.DB.prepare(`UPDATE messages SET read_at = NULL WHERE status = 'received' AND id IN (${marks})`).bind(...ids).run(); break;
     case "star": await c.env.DB.prepare(`UPDATE messages SET starred = 1 WHERE status = 'received' AND id IN (${marks})`).bind(...ids).run(); break;
     case "delete": await c.env.DB.prepare(`DELETE FROM messages WHERE id IN (${marks})`).bind(...ids).run(); break;
-    default: return err(c, 400, "validation", "action must be read, unread, star or delete.", "action");
+    // These answer with how many actually moved: failed signature checks can't be released.
+    case "spam": return c.json({ ok: true, count: await markSpam(c.env, ids) });
+    case "not_spam": return c.json({ ok: true, count: await releaseSpam(c.env, ids) });
+    default: return err(c, 400, "validation", "action must be read, unread, star, delete, spam or not_spam.", "action");
   }
   return c.json({ ok: true, count: ids.length });
 });

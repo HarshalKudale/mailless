@@ -25,6 +25,8 @@ export interface RecordInput {
   replyTo?: string | null;
   /** Why a message was rejected as spam. */
   error?: { code: string; message: string } | null;
+  /** Email forwarding is on, but this message doesn't match the inbox's conditions. */
+  forwardHeld?: boolean;
 }
 
 /** Stores one message. The Spam folder gets `filtered` / `honeypot`; everything accepted is `received` and starts unread. */
@@ -32,8 +34,8 @@ export async function recordMessage(env: Env, r: RecordInput): Promise<string> {
   const id = r.id ?? uuid();
   await env.DB.prepare(
     `INSERT INTO messages (id, mapping_id, status, is_test, error_code, error_message, subject, reply_to, payload,
-       visitor_hash, country, origin, user_agent, auth_via, duration_ms, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       visitor_hash, country, origin, user_agent, auth_via, duration_ms, created_at, forward_held)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   )
     .bind(
       id,
@@ -52,6 +54,7 @@ export async function recordMessage(env: Env, r: RecordInput): Promise<string> {
       r.meta.authVia,
       Date.now() - r.meta.startedAt,
       Date.now(),
+      r.forwardHeld ? 1 : 0,
     )
     .run();
   return id;
@@ -63,10 +66,10 @@ export interface StoredSubmission {
 }
 
 /** Compose the subject / reply-to and put the message in the inbox. This is the part that must not fail silently. */
-export async function storeSubmission(env: Env, inbox: InternalInbox, fields: Fields, meta: SubmissionMeta): Promise<StoredSubmission> {
+export async function storeSubmission(env: Env, inbox: InternalInbox, fields: Fields, meta: SubmissionMeta, opts: { forwardHeld?: boolean } = {}): Promise<StoredSubmission> {
   const id = uuid();
   const composed = composeSubmission(inbox, fields, { recordId: id, origin: meta.origin, country: meta.country, at: Date.now(), isTest: meta.isTest });
-  await recordMessage(env, { id, inbox, status: "received", fields, meta, subject: composed.subject, replyTo: composed.replyTo });
+  await recordMessage(env, { id, inbox, status: "received", fields, meta, subject: composed.subject, replyTo: composed.replyTo, forwardHeld: opts.forwardHeld });
   return { id, composed };
 }
 

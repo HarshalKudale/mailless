@@ -11,7 +11,7 @@ import { InputGroup, InputGroupAddon, InputGroupInput, InputGroupText } from "@/
 import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { TagInput } from "@/components/tag-input";
 import { useDomains, useResendDomains } from "@/lib/api";
-import { DEFAULT_FILTERS, type Filters, type ForwardProvider, type Inbox, type InboxKind, type InboxMode, type MatchRule } from "@shared/types";
+import { DEFAULT_FILTERS, type Filters, type ForwardProvider, type Inbox, type InboxKind, type InboxMode, type MatchMode, type MatchRule } from "@shared/types";
 import { KINDS } from "@/lib/kinds";
 import { cn } from "@/lib/utils";
 
@@ -20,7 +20,7 @@ export interface Draft {
   /** What the inbox is for. Only changes how it is shown. */
   kind: InboxKind;
   /** Optional email forwarding. The addresses are kept while it's off. */
-  forward_enabled: boolean; forward_provider: ForwardProvider; forward_to: string[]; forward_rules: MatchRule[];
+  forward_enabled: boolean; forward_provider: ForwardProvider; forward_to: string[]; forward_rules: MatchRule[]; forward_match: MatchMode;
   sender_local: string; sender_domain: string; sender_name: string;
   subject_template: string; reply_to_field: string;
   allowed_origins: string[]; honeypot_field: string; turnstile_secret: string;
@@ -30,7 +30,7 @@ export interface Draft {
 
 export const emptyDraft = (): Draft => ({
   name: "", description: "", mode: "browser", kind: "form",
-  forward_enabled: false, forward_provider: "cloudflare", forward_to: [], forward_rules: [],
+  forward_enabled: false, forward_provider: "cloudflare", forward_to: [], forward_rules: [], forward_match: "all",
   sender_local: "contact", sender_domain: "", sender_name: "",
   subject_template: "[{{inbox}}] New message from {{name}}", reply_to_field: "email",
   allowed_origins: [], honeypot_field: "website", turnstile_secret: "",
@@ -42,7 +42,7 @@ export function inboxToDraft(m: Inbox): Draft {
   const [local, ...rest] = m.sender_email.split("@");
   return {
     name: m.name, description: m.description, mode: m.mode, kind: m.kind,
-    forward_enabled: m.forward_enabled, forward_provider: m.forward_provider, forward_to: m.forward_to, forward_rules: m.forward_rules,
+    forward_enabled: m.forward_enabled, forward_provider: m.forward_provider, forward_to: m.forward_to, forward_rules: m.forward_rules, forward_match: m.forward_match,
     sender_local: local || "contact", sender_domain: rest.join("@"), sender_name: m.sender_name,
     subject_template: m.subject_template, reply_to_field: m.reply_to_field,
     allowed_origins: m.allowed_origins, honeypot_field: m.honeypot_field, turnstile_secret: m.turnstile_secret,
@@ -57,7 +57,7 @@ export const senderEmail = (d: Draft) => (d.sender_domain.trim() ? `${d.sender_l
 export function draftToBody(d: Draft) {
   return {
     name: d.name.trim(), description: d.description.trim(), mode: d.mode, kind: d.kind,
-    forward_enabled: d.forward_enabled, forward_provider: d.forward_provider, forward_to: d.forward_to, forward_rules: d.forward_rules.filter((r) => r.field.trim()),
+    forward_enabled: d.forward_enabled, forward_provider: d.forward_provider, forward_to: d.forward_to, forward_rules: d.forward_rules.filter((r) => r.field.trim()), forward_match: d.forward_match,
     sender_email: senderEmail(d), sender_name: d.sender_name.trim(),
     subject_template: d.subject_template, reply_to_field: d.reply_to_field.trim(),
     allowed_origins: d.mode === "browser" ? d.allowed_origins : [],

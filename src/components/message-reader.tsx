@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-import { ArrowLeft, AlertTriangle, FlaskConical, Forward, Globe, KeyRound, Loader2, MailOpen, Reply, ShieldAlert, Star, Trash2 } from "lucide-react";
+import { ArrowLeft, AlertTriangle, FlaskConical, Forward, Globe, KeyRound, Loader2, MailOpen, Reply, ShieldAlert, ShieldCheck, Star, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -11,7 +11,7 @@ import { InboxDot } from "@/components/app-shell";
 import { MessageAvatar } from "@/components/message-avatar";
 import { api, MAIL_KEYS, useApiMutation, useMessage } from "@/lib/api";
 import { HINTS, SPAM_LABELS } from "@/lib/hints";
-import { TONE_CLASS, bodyOf, displaySubject, fullTime, senderOf, severityOf } from "@/lib/message";
+import { TONE_CLASS, bodyOf, displaySubject, forwardedTo, fullTime, senderOf, severityOf } from "@/lib/message";
 import type { InboxWithStats, MessageRecord } from "@shared/types";
 
 /** A small icon-only button: an action (`onClick`), an in-app link (`to`) or a plain link such as `mailto:` (`href`). */
@@ -29,7 +29,7 @@ export function MessageReader({ id, inboxes, onClose }: { id: string; inboxes: I
   const inbox = inboxes.find((i) => i.id === m?.inbox_id);
   const [confirmDelete, setConfirmDelete] = useState(false);
 
-  const patch = useApiMutation((body: { read?: boolean; starred?: boolean }) => api(`/messages/${id}`, { method: "PATCH", body }), MAIL_KEYS);
+  const patch = useApiMutation((body: { read?: boolean; starred?: boolean; spam?: boolean }) => api(`/messages/${id}`, { method: "PATCH", body }), MAIL_KEYS);
   const del = useApiMutation(() => api(`/messages/${id}`, { method: "DELETE" }), MAIL_KEYS);
   const forward = useApiMutation(() => api<{ forward_to: string[] }>(`/messages/${id}/forward`, { method: "POST" }), MAIL_KEYS);
 
@@ -60,6 +60,11 @@ export function MessageReader({ id, inboxes, onClose }: { id: string; inboxes: I
   const rest = m.payload.filter(([, v]) => v !== body);
   const spam = m.status !== "received";
   const hint = (code: string | null) => (code ? HINTS[code] : undefined);
+  const sentTo = forwardedTo(m);
+  const notSent = m.deliveries.filter((d) => d.status === "failed");
+  const moveSpam = async (toSpam: boolean) => {
+    try { await patch.mutateAsync({ spam: toSpam }); toast.success(toSpam ? "Moved to Spam" : "Moved to the inbox"); onClose(); } catch (e) { toast.error((e as Error).message); }
+  };
   const runForward = async () => {
     try { const r = await forward.mutateAsync(undefined as never); toast.success(`Copy sent to ${r.forward_to.join(", ")}`); } catch (e) { toast.error((e as Error).message); }
   };
@@ -73,6 +78,8 @@ export function MessageReader({ id, inboxes, onClose }: { id: string; inboxes: I
         {canForward && <IconAction label="Email a copy now" onClick={runForward} disabled={forward.isPending}>{forward.isPending ? <Loader2 className="animate-spin" /> : <Forward />}</IconAction>}
         {!spam && <IconAction label={m.starred ? "Remove star" : "Star"} onClick={() => patch.mutate({ starred: !m.starred })}><Star className={m.starred ? "fill-amber-400 text-amber-500" : ""} /></IconAction>}
         {!spam && <IconAction label="Mark as unread" onClick={() => { patch.mutate({ read: false }); onClose(); }}><MailOpen /></IconAction>}
+        {!spam && <IconAction label="Mark as spam" onClick={() => void moveSpam(true)} disabled={patch.isPending}><ShieldAlert /></IconAction>}
+        {spam && m.error_code !== "invalid_signature" && <IconAction label="Not spam" onClick={() => void moveSpam(false)} disabled={patch.isPending}><ShieldCheck /></IconAction>}
         <IconAction label="Delete" onClick={() => setConfirmDelete(true)}><Trash2 /></IconAction>
         <div className="ml-auto flex items-center gap-2 pr-1 text-xs text-muted-foreground">
           {inbox && <Link to={`/mail/inbox/${inbox.id}`} className="inline-flex items-center gap-1.5 hover:text-foreground"><InboxDot id={inbox.id} />{inbox.name}</Link>}
@@ -98,7 +105,7 @@ export function MessageReader({ id, inboxes, onClose }: { id: string; inboxes: I
 
           {spam && (
             <Alert variant="destructive"><ShieldAlert /><AlertTitle>{SPAM_LABELS[m.error_code ?? ""] ?? "Blocked"}: kept in Spam</AlertTitle>
-              <AlertDescription>{m.error_code === "invalid_signature" && m.error_message ? `${m.error_message} ` : ""}{hint(m.error_code) ?? m.error_message ?? "This message was rejected by the inbox's spam protection."}{m.error_code === "invalid_signature" ? "" : " It was not forwarded."}</AlertDescription></Alert>
+              <AlertDescription>{m.error_code === "invalid_signature" && m.error_message ? `${m.error_message} ` : ""}{hint(m.error_code) ?? m.error_message ?? "This message was rejected by the inbox's spam protection."}{m.error_code === "invalid_signature" || m.error_code === "marked_spam" ? "" : " It was not forwarded."}</AlertDescription></Alert>
           )}
           {m.forward_status === "failed" && (
             <Alert variant="destructive"><AlertTriangle /><AlertTitle className="font-mono text-xs">{m.forward_error_code ?? "forward_failed"}</AlertTitle>
@@ -106,6 +113,20 @@ export function MessageReader({ id, inboxes, onClose }: { id: string; inboxes: I
                 <p>The message is safe in this inbox, but the email copy couldn't be sent. {hint(m.forward_error_code) ?? m.forward_error_message}</p>
                 {canForward && <Button size="sm" variant="outline" className="mt-2" onClick={runForward} disabled={forward.isPending}>{forward.isPending ? <Loader2 className="animate-spin" /> : <Forward />} Try again</Button>}
               </AlertDescription></Alert>
+          )}
+
+          {(sentTo.length > 0 || m.forward_held) && (
+            <p className="flex items-start gap-2 rounded-lg border px-3 py-2 text-sm text-muted-foreground">
+              <Forward className="mt-0.5 size-4 shrink-0" />
+              <span className="min-w-0 break-words">
+                {sentTo.length > 0 && <>Forwarded to <span className="font-medium text-foreground">{sentTo.join(", ")}</span>. </>}
+                {m.forward_held && m.forward_status === null && "Not emailed: it didn't match this inbox's conditions."}
+              </span>
+            </p>
+          )}
+          {notSent.length > 0 && (
+            <Alert variant="destructive"><AlertTriangle /><AlertTitle>Didn't reach {notSent.map((d) => d.name).join(", ")}</AlertTitle>
+              <AlertDescription>{notSent.map((d, i) => <p key={i}>{d.name}: {d.error}</p>)}</AlertDescription></Alert>
           )}
 
           {body ? <div className="whitespace-pre-wrap break-words text-[15px] leading-relaxed">{body}</div> : <p className="text-sm text-muted-foreground">This message has no text.</p>}
@@ -146,7 +167,8 @@ function Details({ m }: { m: MessageRecord }) {
     ...(m.origin ? [["Website", <span className="break-all">{m.origin}</span>] as [string, React.ReactNode]] : []),
     ...(m.country ? [["Country", m.country] as [string, React.ReactNode]] : []),
     ...(m.visitor_hash ? [["Visitor", <span className="font-mono text-xs">{m.visitor_hash}</span>] as [string, React.ReactNode]] : []),
-    ["Email copy", m.forward_status === "sent" ? `Sent to ${m.forward_to.join(", ")}` : m.forward_status === "failed" ? "Failed" : "None"],
+    ["Email copy", m.forward_status === "sent" ? `Sent to ${m.forward_to.join(", ")}` : m.forward_status === "failed" ? "Failed" : m.forward_held ? "Held back by conditions" : "None"],
+    ...(m.deliveries.length ? [["Chat and push", <ul>{m.deliveries.map((d, i) => <li key={i}>{d.name}: {d.status === "held" ? "held back by conditions" : d.status}</li>)}</ul>] as [string, React.ReactNode]] : []),
     ...(m.email_id ? [["Email ID", <span className="break-all font-mono text-xs">{m.email_id}</span>] as [string, React.ReactNode]] : []),
     ["Message ID", <span className="break-all font-mono text-xs">{m.id}</span>],
   ];

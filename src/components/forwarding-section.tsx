@@ -177,8 +177,8 @@ function ResendDomainNote({ domain }: { domain: string }) {
 }
 
 /**
- * Forward → Email. The inbox always keeps every message; this only also emails each one. Choose who sends (Cloudflare or
- * Resend); From is the same for both, and only the list of addresses on the To side depends on the provider.
+ * Forward → Email. The inbox always keeps every message; this also emails the ones that match the conditions (or all of
+ * them). Choose who sends (Cloudflare or Resend); From is the same for both, and only the To side depends on the provider.
  * A provider that isn't connected shows a "Configure" card, so nothing here works half-set-up.
  */
 export function EmailCopies({ d, set }: { d: Draft; set: (patch: Partial<Draft>) => void }) {
@@ -216,22 +216,23 @@ export function EmailCopies({ d, set }: { d: Draft; set: (patch: Partial<Draft>)
           <label className="flex items-start justify-between gap-4 rounded-lg border p-3">
             <span className="space-y-0.5">
               <span className="block text-sm font-medium">Also email me a copy</span>
-              <span className="block text-xs text-muted-foreground">Every message always lands in this inbox. Turn this on to also email each one.</span>
+              <span className="block text-xs text-muted-foreground">Every message always lands in this inbox. Turn this on to also email all of them, or only the ones you choose below.</span>
             </span>
-            <Switch checked={d.forward_enabled} onCheckedChange={(v) => set({ forward_enabled: v })} aria-label="Email a copy of every message" />
+            <Switch checked={d.forward_enabled} onCheckedChange={(v) => set({ forward_enabled: v })} aria-label="Email copies" />
           </label>
 
           {d.forward_enabled && (
             <>
+              <section className="space-y-3 rounded-lg border p-4" aria-label="Only when">
+                <h3 className="text-sm font-semibold">Which messages</h3>
+                <MatchRulesEditor rules={d.forward_rules} onChange={(forward_rules) => set({ forward_rules })} match={d.forward_match} onMatchChange={(forward_match) => set({ forward_match })} label="Email a copy only when" />
+                {d.forward_rules.length > 0 && <p className="text-xs text-muted-foreground">Messages that don't match stay in this inbox, marked as not emailed.</p>}
+              </section>
+
               <section className="space-y-3 rounded-lg border p-4" aria-label="From">
                 <h3 className="text-sm font-semibold">From</h3>
                 <SenderSection d={d} set={set} />
                 {provider === "cloudflare" ? <SenderSetupRow domain={d.sender_domain} /> : <ResendDomainNote domain={d.sender_domain} />}
-              </section>
-
-              <section className="space-y-3 rounded-lg border p-4" aria-label="Only when">
-                <h3 className="text-sm font-semibold">Only when</h3>
-                <MatchRulesEditor rules={d.forward_rules} onChange={(forward_rules) => set({ forward_rules })} label="Email a copy only when" />
               </section>
 
               <section className="space-y-3 rounded-lg border p-4" aria-label="To">

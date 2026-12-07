@@ -23,6 +23,7 @@ export const MIGRATIONS: { version: number; run: (db: D1Database) => Promise<voi
   { version: 4, run: addKindAndKeyScope },
   { version: 5, run: addSigning },
   { version: 6, run: addDestinations },
+  { version: 7, run: addForwardRecord },
 ];
 
 const VERSION_KEY = "schema_version";
@@ -145,6 +146,18 @@ export async function addDestinations(db: D1Database): Promise<void> {
     db.prepare("CREATE INDEX IF NOT EXISTS idx_destinations_mapping ON destinations(mapping_id)"),
   ]);
   if (!(await columnsOf(db, "mappings")).has("forward_rules")) await db.prepare("ALTER TABLE mappings ADD COLUMN forward_rules TEXT NOT NULL DEFAULT '[]'").run();
+}
+
+/**
+ * Version 7: "any or all" for an inbox's email conditions, and a per-message record of where it went: whether the email
+ * copy was held back by those conditions, and what happened at each chat / push destination. Messages stored before
+ * this have no such record. (Plain new columns: widening the CHECK on `forward_status` would mean rebuilding the table.)
+ */
+export async function addForwardRecord(db: D1Database): Promise<void> {
+  if (!(await columnsOf(db, "mappings")).has("forward_match")) await db.prepare("ALTER TABLE mappings ADD COLUMN forward_match TEXT NOT NULL DEFAULT 'all'").run();
+  const cols = await columnsOf(db, "messages");
+  if (!cols.has("forward_held")) await db.prepare("ALTER TABLE messages ADD COLUMN forward_held INTEGER NOT NULL DEFAULT 0").run();
+  if (!cols.has("deliveries")) await db.prepare("ALTER TABLE messages ADD COLUMN deliveries TEXT NOT NULL DEFAULT '[]'").run();
 }
 
 export async function addSigning(db: D1Database): Promise<void> {

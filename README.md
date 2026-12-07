@@ -22,7 +22,8 @@ client: folders, unread counts, search, a reading pane, stars, a spam folder, re
 third party.
 
 **Email is optional.** If you also want a copy in your real mailbox, turn on *Forward → Email* for an inbox and pick the addresses.
-Nothing else changes: the inbox stays the source of truth, and a failed email never loses a message.
+Add conditions and only the messages that matter reach that mailbox; everything else stays here. The inbox stays the source of
+truth, and a failed email never loses a message.
 
 ## Not just forms: webhooks
 
@@ -67,7 +68,8 @@ When you create an inbox you say what it is for. The kind starts you off with se
 
 Under an inbox's **Forward** tab, **Chat and push** can send each new message to **Discord**, **Slack**, **Telegram** or **ntfy** (push to your phone), next to or instead of email. Up to 5 per inbox, each with its own on/off switch, a **Test** button and optional **conditions**.
 
-- **Conditions** ("send only when `status` is `error`") are a short list of checks on a message's fields; all must hold, capitals don't matter. The same conditions are available for email copies. Leave them empty to send everything.
+- **Conditions** ("send only when `status` is `error`") are a short list of checks on a message's fields (is, is not, contains, doesn't contain, is filled in); capitals don't matter. Leave them empty to send everything. A destination needs all of its conditions to hold; for email copies you choose between *every condition* and *any one*.
+- **Where it went** is kept on each message: the list shows the addresses and destinations it was forwarded to, and an opened message says when conditions held it back or a destination failed. Messages received before this was added show only their email result.
 - **Safety:** only the services' own addresses are accepted (a Discord webhook must really be on discord.com, and so on), requests never follow redirects, and every webhook address, bot token and topic is stored encrypted and never shown again. Text from strangers can't ping `@everyone` or format your chat.
 - **What's sent:** the headline (`title`), the text (`message`) and the other fields, with a colour or priority from `status` / `level` / `severity`. Spam, filtered messages and failed signatures are never sent.
 - A failing destination never affects the sender or your email copy. It shows as failing on the destination and in the inbox header, with the service's reason. There is no automatic retry beyond one quick second attempt, and destinations are not notified of old messages.
@@ -91,6 +93,7 @@ Under an inbox's **Forward** tab, **Chat and push** can send each new message to
 
 - **Inboxes**: one per form or app, each with its own address (`POST /v1/send/:id`), keys, allowed websites, limits and filters.
 - **A mail client for them**: all-inboxes view, per-inbox view, unread / starred / spam, search, mark all read, reply, delete. Works on a phone.
+- **Spam you can correct**: *Mark as spam* moves a message out of the inbox, *Not spam* brings a wrongly caught one back (it isn't forwarded automatically; use **Email a copy now**). Failed signature checks can't be brought back.
 - **No Cloudflare token needed to start.** Deploy, set a password, create an inbox, paste the snippet. That's it.
 - **Optional forwarding** under each inbox's **Forward** tab. Today that is email, sent with either **Cloudflare Email** or **Resend** (see below). Other destinations can sit next to it later.
 - **Ingest API**: JSON, `application/x-www-form-urlencoded` or `multipart/form-data` (a plain HTML `<form>` works).
@@ -131,6 +134,8 @@ Turn it on per inbox, under *Inbox settings → Forward → Email*. Choose who s
 **Which plan are you on?** Under *Account settings → Cloudflare → Your Cloudflare plan* you can pick *Automatic*, *Workers Free* or *Workers Paid*. Automatic asks Cloudflare what the connected account is on; Cloudflare doesn't document a stable way to read that, so it is a best-effort hint, and when it can't tell, MailLess assumes Free (the cautious side: it only costs a verification step). Your choice always wins. If a send is refused because an address isn't verified, the message shows what to fix and you can retry from the message.
 
 > Free plan: sends to verified destination addresses are free and don't count against Email Sending quotas. Sending to *any other* recipient needs Workers Paid.
+
+**Choose which messages are emailed.** Under *Which messages*, add conditions such as `message` contains `quote`. Matching messages are emailed and marked with the addresses; the rest stay in the inbox, marked as not emailed. **Send a test message** and **Email a copy now** send regardless of the conditions.
 
 A forward never blocks a message. The visitor is told "sent" once the message is in the inbox; the email goes out afterwards, and if it fails the message shows a *copy failed* note with the reason and a **Try again** button.
 
