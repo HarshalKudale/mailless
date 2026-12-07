@@ -12,6 +12,9 @@ export interface SubmissionMeta {
   origin: string | null;
   userAgent: string | null;
   authVia: "api_key" | "url_key" | "signature" | "origin" | "dashboard";
+  contentType?: "json" | "form";
+  /** The sender's event header, e.g. "github:issues". */
+  event?: string | null;
   isTest?: boolean;
   startedAt: number;
 }
@@ -36,8 +39,8 @@ export async function recordMessage(env: Env, r: RecordInput): Promise<string> {
   const stored = await packPayload(r.fields);
   await env.DB.prepare(
     `INSERT INTO messages (id, mapping_id, status, is_test, error_code, error_message, subject, reply_to, payload,
-       visitor_hash, country, origin, user_agent, auth_via, duration_ms, created_at, forward_held, payload_gz)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       visitor_hash, country, origin, user_agent, auth_via, duration_ms, created_at, forward_held, payload_gz, content_type, event)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   )
     .bind(
       id,
@@ -46,7 +49,7 @@ export async function recordMessage(env: Env, r: RecordInput): Promise<string> {
       r.meta.isTest ? 1 : 0,
       r.error?.code ?? null,
       r.error?.message ?? null,
-      (r.subject ?? subjectFor(r.inbox, r.fields)).slice(0, 300),
+      (r.subject ?? subjectFor(r.inbox, r.fields, r.meta.event)).slice(0, 300),
       r.replyTo ?? null,
       stored.payload,
       r.meta.visitorHash,
@@ -58,6 +61,8 @@ export async function recordMessage(env: Env, r: RecordInput): Promise<string> {
       Date.now(),
       r.forwardHeld ? 1 : 0,
       stored.payload_gz,
+      r.meta.contentType ?? null,
+      r.meta.event ?? null,
     )
     .run();
   return id;
@@ -71,7 +76,7 @@ export interface StoredSubmission {
 /** Compose the subject / reply-to and put the message in the inbox. This is the part that must not fail silently. */
 export async function storeSubmission(env: Env, inbox: InternalInbox, fields: Fields, meta: SubmissionMeta, opts: { forwardHeld?: boolean } = {}): Promise<StoredSubmission> {
   const id = uuid();
-  const composed = composeSubmission(inbox, fields, { recordId: id, origin: meta.origin, country: meta.country, at: Date.now(), isTest: meta.isTest });
+  const composed = composeSubmission(inbox, fields, { recordId: id, origin: meta.origin, country: meta.country, at: Date.now(), isTest: meta.isTest, event: meta.event });
   await recordMessage(env, { id, inbox, status: "received", fields, meta, subject: composed.subject, replyTo: composed.replyTo, forwardHeld: opts.forwardHeld });
   return { id, composed };
 }

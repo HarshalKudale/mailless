@@ -1,3 +1,4 @@
+import { githubView, sourceOf, toData } from "@shared/message-view";
 import { severityFromFields, type Tone } from "@shared/severity";
 import type { MessageRecord } from "@shared/types";
 
@@ -37,14 +38,30 @@ export const TONE_CLASS: Record<Tone, string> = {
   info: "text-muted-foreground",
 };
 
-/** The visitor's actual message: the usual field names first, otherwise the longest value. */
-export function bodyOf(m: MessageRecord): string {
+/** The actual message: the usual field names first, otherwise (when there must be one) the longest value. */
+export function bodyOf(m: MessageRecord, orLongest = true): string {
   const named = field(m, /^(message|body|text|report|summary|comments?|details|question|feedback|description|content|markdown)$/i);
-  if (named) return named;
+  if (named || !orLongest) return named;
   return m.payload.map(([, v]) => v).sort((a, b) => b.length - a.length)[0] ?? "";
 }
 
-export const snippetOf = (m: MessageRecord, max = 140) => bodyOf(m).replace(/\s+/g, " ").slice(0, max);
+/** The second line of a list row: words, never a blob of JSON. */
+export function snippetOf(m: MessageRecord, max = 140): string {
+  const source = sourceOf(m);
+  let line: string;
+  if (source === "github") {
+    const v = githubView(m);
+    line = [v.repo, v.body].filter(Boolean).join(" · ");
+  } else if (source === "form") {
+    line = bodyOf(m);
+  } else {
+    line = bodyOf(m, false);
+    if (!line || (source === "data" && /^\s*[[{]/.test(line))) {
+      line = toData(m.payload, m.content_type).map(([k, v]) => (typeof v === "object" ? `${k} {…}` : `${k}: ${String(v)}`)).join(" · ");
+    }
+  }
+  return line.replace(/\s+/g, " ").slice(0, max);
+}
 
 /** Two letters for the avatar. */
 export function initials(label: string): string {
@@ -74,5 +91,7 @@ export const fullTime = (ms: number) => new Date(ms).toLocaleString(undefined, {
 /** The subject without a leading "[Inbox name] ", which the inbox label already says (it stays in the forwarded email). */
 export function displaySubject(m: MessageRecord): string {
   const prefix = m.inbox_name ? `[${m.inbox_name}] ` : "";
-  return prefix && m.subject.startsWith(prefix) ? m.subject.slice(prefix.length) : m.subject;
+  const subject = prefix && m.subject.startsWith(prefix) ? m.subject.slice(prefix.length) : m.subject;
+  // GitHub events stored before they got their own subject.
+  return subject === "New message" && sourceOf(m) === "github" ? githubView(m).title : subject;
 }

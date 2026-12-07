@@ -4,7 +4,7 @@ import type { Env } from "../env";
 import { hashVisitor, randomToken, sha256Hex } from "../crypto";
 import { getInboxBySlug } from "../inboxes";
 import { originAllowed, requestOrigin } from "../origins";
-import { PayloadError, fitForStorage, parsePayload, readCapped, type Fields } from "../payload";
+import { PayloadError, cleanLine, fitForStorage, parsePayload, readCapped, type Fields } from "../payload";
 import { unseal } from "../secret-box";
 import { matchesRules } from "../match";
 import { noticeFrom, notifyDestinations } from "../destinations";
@@ -34,6 +34,15 @@ main{background:#fff;border:1px solid #e5e5e5;border-radius:12px;padding:32px 36
 h1{font-size:20px;margin:0 0 8px;color:${ok ? "#15803d" : "#b91c1c"}}p{margin:0;color:#555}
 @media(prefers-color-scheme:dark){body{background:#111;color:#eee}main{background:#1b1b1b;border-color:#333}p{color:#aaa}}</style>
 <main><h1>${esc(title)}</h1><p>${esc(message)}</p></main>`;
+}
+
+/** What the sender says happened, from its event header: "github:issues", "gitlab:Push Hook". Only used for display. */
+function eventOf(headers: Headers): string | null {
+  for (const [source, name] of [["github", "x-github-event"], ["gitlab", "x-gitlab-event"]]) {
+    const value = cleanLine(headers.get(name) ?? "", 50);
+    if (value) return `${source}:${value}`;
+  }
+  return null;
 }
 
 /**
@@ -169,10 +178,11 @@ ingest.post("/send/:slug", async (c) => {
         const failures = await hit(env, `sigfail:${inbox.id}`, 3600);
         if (failures.count <= MAX_RECORDED_SIGNATURE_FAILURES_PER_HOUR) {
           let fields: Fields = [];
-          try { fields = (await parsePayload(signedRequest(c.req.raw, bytes, scheme), SIGNED_MAX_BODY_BYTES)).fields; } catch { /* keep what we can: the reason matters more than the body */ }
+          let contentType: "json" | "form" | undefined;
+          try { ({ fields, contentType } = await parsePayload(signedRequest(c.req.raw, bytes, scheme), SIGNED_MAX_BODY_BYTES)); } catch { /* keep what we can: the reason matters more than the body */ }
           await recordMessage(env, {
             inbox, status: "filtered", fields: fitForStorage(fields), subject: "Signature check failed", error: { code: "invalid_signature", message: result.reason },
-            meta: { visitorHash: ip ? await hashVisitor(env, ip) : null, country, origin: c.req.header("Origin") ?? null, userAgent: c.req.header("User-Agent") ?? null, authVia: "signature", startedAt },
+            meta: { visitorHash: ip ? await hashVisitor(env, ip) : null, country, origin: c.req.header("Origin") ?? null, userAgent: c.req.header("User-Agent") ?? null, authVia: "signature", contentType, event: eventOf(c.req.raw.headers), startedAt },
           });
         }
         return reply(c, { status: 401, code: "invalid_signature", message: result.reason });
@@ -240,6 +250,7 @@ ingest.post("/send/:slug", async (c) => {
     origin: origin ?? null,
     userAgent: c.req.header("User-Agent") ?? null,
     authVia,
+    event: authVia === "origin" ? null : eventOf(c.req.raw.headers),
     startedAt,
   };
 
@@ -247,9 +258,9 @@ ingest.post("/send/:slug", async (c) => {
   let fields: Fields;
   try {
     // A verified payload is bounded by its total size only: one of GitHub's objects can be far longer than a form field.
-    fields = signedBody
-      ? (await parsePayload(signedRequest(c.req.raw, signedBody, inbox.signing_scheme), SIGNED_MAX_BODY_BYTES, SIGNED_MAX_BODY_BYTES)).fields
-      : (await parsePayload(c.req.raw)).fields;
+    ({ fields, contentType: meta.contentType } = signedBody
+      ? await parsePayload(signedRequest(c.req.raw, signedBody, inbox.signing_scheme), SIGNED_MAX_BODY_BYTES, SIGNED_MAX_BODY_BYTES)
+      : await parsePayload(c.req.raw));
   } catch (e) {
     if (e instanceof PayloadError) return withCors({ status: e.status, code: e.code, message: e.message });
     throw e;

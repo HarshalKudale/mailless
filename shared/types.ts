@@ -186,6 +186,9 @@ export interface MessageRecord {
   origin: string | null;
   user_agent: string | null;
   auth_via: string | null;
+  /** How the body was sent ("json" or "form") and the sender's event header ("github:issues"). Null on older messages. */
+  content_type: string | null;
+  event: string | null;
   duration_ms: number | null;
   created_at: number;
 }

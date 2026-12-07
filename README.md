@@ -80,6 +80,7 @@ Under an inbox's **Forward** tab, **Chat and push** can send each new message to
 
 ## Reading and exporting
 
+- **Each message is laid out for what it is.** A website form shows who wrote, their message and the other fields. A GitHub event gets a title ("Issue opened: #12 …"), the repository, labels, the text and a link. Nested JSON from anything else opens as a tree, with the raw JSON one click away. Links are never clickable in Spam.
 - **Select messages** in the list (hover the avatar for a checkbox) to mark them read or unread, or delete them in bulk.
 - **Export** to CSV or JSON from an inbox's **Settings** tab, or everything from **Account settings → General**. The CSV has one column per field ever posted, opens in a spreadsheet, and cells that start with `=`, `+`, `-` or `@` get a leading `'` so a stranger's text can't run as a formula. The file contains no keys, tokens, secrets or posting addresses. It is built in your browser, so a large export costs the Worker almost nothing.
 - **Read over REST.** Create a **read key** on an inbox (its **Connect** tab) and a script can use the inbox as a queue:

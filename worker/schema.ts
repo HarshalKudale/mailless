@@ -25,6 +25,7 @@ export const MIGRATIONS: { version: number; run: (db: D1Database) => Promise<voi
   { version: 6, run: addDestinations },
   { version: 7, run: addForwardRecord },
   { version: 8, run: addPackedPayload },
+  { version: 9, run: addMessageKind },
 ];
 
 const VERSION_KEY = "schema_version";
@@ -164,6 +165,12 @@ export async function addForwardRecord(db: D1Database): Promise<void> {
 /** Version 8: long messages are stored compressed (see storage.ts). Older rows stay as they are. */
 export async function addPackedPayload(db: D1Database): Promise<void> {
   if (!(await columnsOf(db, "messages")).has("payload_gz")) await db.prepare("ALTER TABLE messages ADD COLUMN payload_gz TEXT").run();
+}
+
+/** Version 9: how each message was sent, so the dashboard can lay it out. */
+export async function addMessageKind(db: D1Database): Promise<void> {
+  const have = await columnsOf(db, "messages");
+  for (const column of ["content_type", "event"]) if (!have.has(column)) await db.prepare(`ALTER TABLE messages ADD COLUMN ${column} TEXT`).run();
 }
 
 export async function addSigning(db: D1Database): Promise<void> {

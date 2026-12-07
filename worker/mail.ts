@@ -2,6 +2,7 @@ import type { Env } from "./env";
 import type { ForwardProvider, Inbox } from "../shared/types";
 import type { Fields } from "./payload";
 import { cleanLine } from "./payload";
+import { githubView } from "../shared/message-view";
 import { isEmail } from "./filters";
 import { sendViaResend } from "./resend-api";
 import { DEFAULT_SUBJECT } from "./inboxes";
@@ -34,19 +35,21 @@ export interface MailMeta {
   country: string | null;
   at: number;
   isTest?: boolean;
+  event?: string | null;
 }
 
 /** Webhooks usually send their own headline. With the default subject, use it instead of "New message from". */
-export function subjectFor(inbox: Pick<Inbox, "subject_template" | "name">, fields: Fields): string {
+export function subjectFor(inbox: Pick<Inbox, "subject_template" | "name">, fields: Fields, event?: string | null): string {
   if (inbox.subject_template === DEFAULT_SUBJECT) {
-    const own = fields.find(([k, v]) => /^(subject|title)$/i.test(k) && v.trim())?.[1];
+    // A GitHub event has no headline of its own, so it gets one: "Issue opened: #12 Crash on start".
+    const own = fields.find(([k, v]) => /^(subject|title)$/i.test(k) && v.trim())?.[1] ?? (event?.startsWith("github:") ? githubView({ payload: fields, event }).title : undefined);
     if (own) return `[${cleanLine(inbox.name, 120)}] ${cleanLine(own, 160)}`;
   }
   return renderSubject(inbox.subject_template, inbox.name, fields);
 }
 
 export function composeSubmission(inbox: Inbox, fields: Fields, meta: MailMeta): Composed {
-  let subject = subjectFor(inbox, fields);
+  let subject = subjectFor(inbox, fields, meta.event);
   if (meta.isTest) subject = `[Test] ${subject}`;
   const rt = inbox.reply_to_field
     ? fields.find(([k]) => k.toLowerCase() === inbox.reply_to_field.toLowerCase())?.[1] ?? ""

@@ -1,4 +1,5 @@
 import { Fragment, useEffect, useRef, useState } from "react";
+import { MessageBody } from "@/components/message-body";
 import { Link } from "react-router-dom";
 import { ArrowLeft, AlertTriangle, FlaskConical, Forward, Globe, KeyRound, Loader2, MailOpen, Reply, ShieldAlert, ShieldCheck, Star, Trash2 } from "lucide-react";
 import { toast } from "sonner";
@@ -11,7 +12,7 @@ import { InboxDot } from "@/components/app-shell";
 import { MessageAvatar } from "@/components/message-avatar";
 import { api, MAIL_KEYS, useApiMutation, useMessage } from "@/lib/api";
 import { HINTS, SPAM_LABELS } from "@/lib/hints";
-import { TONE_CLASS, bodyOf, displaySubject, forwardedTo, fullTime, senderOf, severityOf } from "@/lib/message";
+import { TONE_CLASS, displaySubject, forwardedTo, fullTime, senderOf, severityOf } from "@/lib/message";
 import type { InboxWithStats, MessageRecord } from "@shared/types";
 
 /** A small icon-only button: an action (`onClick`), an in-app link (`to`) or a plain link such as `mailto:` (`href`). */
@@ -56,8 +57,7 @@ export function MessageReader({ id, inboxes, onClose }: { id: string; inboxes: I
   const sev = severityOf(m);
   const isForm = m.inbox_kind === "form";
   const canForward = !!inbox?.forward_enabled && inbox.forward_to.length > 0 && !!inbox.sender_email && m.status === "received";
-  const body = bodyOf(m);
-  const rest = m.payload.filter(([, v]) => v !== body);
+
   const spam = m.status !== "received";
   const hint = (code: string | null) => (code ? HINTS[code] : undefined);
   const sentTo = forwardedTo(m);
@@ -129,20 +129,7 @@ export function MessageReader({ id, inboxes, onClose }: { id: string; inboxes: I
               <AlertDescription>{notSent.map((d, i) => <p key={i}>{d.name}: {d.error}</p>)}</AlertDescription></Alert>
           )}
 
-          {body ? <div className="whitespace-pre-wrap break-words text-[15px] leading-relaxed">{body}</div> : <p className="text-sm text-muted-foreground">This message has no text.</p>}
-
-          {rest.length > 0 && (
-            <section className="rounded-lg border">
-              <h3 className="border-b px-4 py-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">Fields</h3>
-              <dl className="divide-y">
-                {rest.map(([k, v], i) => (
-                  <div key={`${k}-${i}`} className="grid gap-1 px-4 py-2.5 text-sm sm:grid-cols-[150px_1fr] sm:gap-4">
-                    <dt className="break-words font-medium text-muted-foreground">{k}</dt><dd className="whitespace-pre-wrap break-words">{v}</dd>
-                  </div>
-                ))}
-              </dl>
-            </section>
-          )}
+          <MessageBody key={m.id} m={m} />
 
           <Details m={m} />
         </article>
@@ -164,6 +151,8 @@ export function MessageReader({ id, inboxes, onClose }: { id: string; inboxes: I
 function Details({ m }: { m: MessageRecord }) {
   const rows: [string, React.ReactNode][] = [
     ["Received via", <span className="inline-flex items-center gap-1">{m.auth_via === "api_key" || m.auth_via === "url_key" || m.auth_via === "signature" ? <KeyRound className="size-3.5" /> : <Globe className="size-3.5" />}{({ api_key: "API key", url_key: "URL key", signature: "Signed webhook", dashboard: "Dashboard" } as Record<string, string>)[m.auth_via ?? ""] ?? "Website form"}</span>],
+    ...(m.content_type ? [["Format", m.content_type === "json" ? "JSON" : "Form fields"] as [string, React.ReactNode]] : []),
+    ...(m.event ? [["Event", <span className="break-all font-mono text-xs">{m.event}</span>] as [string, React.ReactNode]] : []),
     ...(m.origin ? [["Website", <span className="break-all">{m.origin}</span>] as [string, React.ReactNode]] : []),
     ...(m.country ? [["Country", m.country] as [string, React.ReactNode]] : []),
     ...(m.visitor_hash ? [["Visitor", <span className="font-mono text-xs">{m.visitor_hash}</span>] as [string, React.ReactNode]] : []),
@@ -174,7 +163,7 @@ function Details({ m }: { m: MessageRecord }) {
   ];
   return (
     <details className="group rounded-lg border text-sm">
-      <summary className="cursor-pointer select-none px-4 py-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">Details</summary>
+      <summary className="cursor-pointer select-none px-4 py-2 text-xs font-medium text-muted-foreground">Details</summary>
       <dl className="grid grid-cols-[110px_1fr] gap-x-3 gap-y-1.5 border-t px-4 py-3">
         {rows.map(([k, v]) => (<Fragment key={k}><dt className="text-muted-foreground">{k}</dt><dd>{v}</dd></Fragment>))}
       </dl>

@@ -581,13 +581,13 @@ interface MessageRow {
   forward_status: MessageRecord["forward_status"]; forward_to: string; forward_error_code: string | null; forward_error_message: string | null;
   forward_held: number; deliveries: string;
   email_id: string | null; visitor_hash: string | null; country: string | null; origin: string | null; user_agent: string | null;
-  auth_via: string | null; duration_ms: number | null; created_at: number; inbox_name?: string; inbox_slug?: string; inbox_kind?: MessageRecord["inbox_kind"];
+  auth_via: string | null; content_type: string | null; event: string | null; duration_ms: number | null; created_at: number; inbox_name?: string; inbox_slug?: string; inbox_kind?: MessageRecord["inbox_kind"];
 }
 
 const MESSAGE_COLUMNS =
   "m.id, m.mapping_id AS inbox_id, m.status, m.is_test, m.read_at, m.starred, m.error_code, m.error_message, m.subject, m.reply_to, m.payload, " +
   "m.forward_status, m.forward_to, m.forward_error_code, m.forward_error_message, m.forward_held, m.deliveries, m.email_id, m.visitor_hash, m.country, m.origin, m.user_agent, " +
-  "m.auth_via, m.duration_ms, m.created_at, mp.name AS inbox_name, mp.slug AS inbox_slug, mp.kind AS inbox_kind";
+  "m.auth_via, m.content_type, m.event, m.duration_ms, m.created_at, mp.name AS inbox_name, mp.slug AS inbox_slug, mp.kind AS inbox_kind";
 const MESSAGE_FROM = "FROM messages m JOIN mappings mp ON mp.id = m.mapping_id";
 
 function rowToMessage(r: MessageRow): MessageRecord {
@@ -741,7 +741,7 @@ admin.post("/messages/:id/forward", async (c) => {
   if (!canForward(inbox)) return err(c, 400, "forwarding_off", "Email copies aren't set up for this inbox. Turn them on in the inbox's Forward tab.");
   const message = rowToMessage(r);
   const fields = message.payload.filter(([k]) => k);
-  const composed = composeSubmission(inbox, fields, { recordId: message.id, origin: message.origin, country: message.country, at: message.created_at, isTest: message.is_test });
+  const composed = composeSubmission(inbox, fields, { recordId: message.id, origin: message.origin, country: message.country, at: message.created_at, isTest: message.is_test, event: message.event });
   const out = await forwardSubmission(c.env, inbox, message.id, composed);
   if (out.status === "failed") return c.json({ ok: false, error: { code: out.error?.code ?? "forward_failed", message: out.error?.message ?? "Couldn't forward the message." } }, 502);
   return c.json({ ok: true, forward_to: out.to });
