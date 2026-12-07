@@ -1,0 +1,99 @@
+import { useInfiniteQuery, useQuery, useMutation, useQueryClient, type UseQueryOptions } from "@tanstack/react-query";
+import type {
+  Analytics, ApiKey, Destination, DestinationAddress, Inbox, InboxWithStats, InstanceInfo, MessageRecord, ResendDomain, SendingDomain, SessionInfo,
+} from "@shared/types";
+
+export class ApiError extends Error {
+  constructor(public status: number, public code: string, message: string, public field?: string, public data?: any) {
+    super(message);
+  }
+}
+
+export async function api<T>(path: string, init: { method?: string; body?: unknown } = {}): Promise<T> {
+  const res = await fetch(`/api/admin${path}`, {
+    method: init.method ?? "GET",
+    headers: init.body !== undefined ? { "Content-Type": "application/json" } : undefined,
+    body: init.body !== undefined ? JSON.stringify(init.body) : undefined,
+    credentials: "same-origin",
+  });
+  let data: any = null;
+  try { data = await res.json(); } catch { /* non-JSON */ }
+  if (!res.ok || data?.ok === false) {
+    const e = data?.error ?? {};
+    throw new ApiError(res.status, e.code ?? "error", e.message ?? `Request failed (${res.status})`, e.field, data);
+  }
+  return data as T;
+}
+
+const q = <T,>(key: unknown[], path: string, opts?: Partial<UseQueryOptions<T>>) =>
+  useQuery<T>({ queryKey: key, queryFn: () => api<T>(path), ...opts });
+
+export const useSession = () =>
+  useQuery<SessionInfo>({ queryKey: ["session"], queryFn: () => api<SessionInfo>("/session"), retry: false, staleTime: 30_000 });
+
+export const useInstance = () => q<{ instance: InstanceInfo; version: string }>(["instance"], "/instance");
+/**
+ * Counts per inbox. Not polled: this is a GROUP BY over every message, and D1's free tier bills rows read. It refreshes on
+ * window focus, after any change made here, and when the (cheap, indexed) message list notices a new message.
+ */
+export const useInboxes = () => q<{ inboxes: InboxWithStats[] }>(["inboxes"], "/inboxes");
+export const useInbox = (id: string) => q<{ inbox: Inbox; keys: ApiKey[]; destinations: Destination[] }>(["inbox", id], `/inboxes/${id}`);
+
+export const useAnalytics = (range: string, inbox?: string) =>
+  q<{ analytics: Analytics }>(["analytics", range, inbox ?? "all"], `/analytics?range=${range}${inbox ? `&inbox=${inbox}` : ""}`);
+
+export type Folder = "inbox" | "starred" | "spam";
+export interface MessageFilters { inbox?: string; folder?: Folder; unread?: boolean; search?: string }
+export interface MessagePage { messages: MessageRecord[]; next_before: number | null }
+/** The message list, newest first, loading older pages on demand. Re-checks every 20 s so new mail shows up. */
+export function useMessages(f: MessageFilters) {
+  return useInfiniteQuery<MessagePage, ApiError>({
+    queryKey: ["messages", f],
+    initialPageParam: undefined as number | undefined,
+    queryFn: ({ pageParam }) => {
+      const p = new URLSearchParams({ limit: "30" });
+      if (f.inbox) p.set("inbox", f.inbox);
+      if (f.folder) p.set("folder", f.folder);
+      if (f.unread) p.set("unread", "1");
+      if (f.search) p.set("search", f.search);
+      if (pageParam) p.set("before", String(pageParam));
+      return api<MessagePage>(`/messages?${p}`);
+    },
+    getNextPageParam: (last) => last.next_before ?? undefined,
+    refetchInterval: 20_000,
+    placeholderData: (prev) => prev,
+  });
+}
+export const useMessage = (id: string | null) =>
+  useQuery<{ message: MessageRecord }>({ queryKey: ["message", id], queryFn: () => api(`/messages/${id}`), enabled: !!id, retry: false });
+
+/** Everything that depends on what's in the mailbox. */
+export const MAIL_KEYS: unknown[][] = [["messages"], ["message"], ["inboxes"], ["analytics"]];
+
+export const useDestinations = () =>
+  q<{ configured: boolean; addresses: DestinationAddress[] }>(["destinations"], "/cloudflare/destinations", { retry: false });
+export const useResendDomains = () =>
+  q<{ configured: boolean; domains_readable: boolean; domains: ResendDomain[] }>(["resend-domains"], "/resend/domains", { retry: false });
+export const useDomains = () =>
+  q<{ configured: boolean; domains: SendingDomain[]; zones: string[] }>(["domains"], "/cloudflare/domains", { retry: false });
+
+/** Mutation helper that invalidates query keys on success. */
+export function useApiMutation<TIn, TOut = any>(fn: (v: TIn) => Promise<TOut>, invalidate: unknown[][] = []) {
+  const qc = useQueryClient();
+  return useMutation<TOut, ApiError, TIn>({
+    mutationFn: fn,
+    onSuccess: () => { invalidate.forEach((k) => qc.invalidateQueries({ queryKey: k })); },
+  });
+}
+
+export const fmtTime = (ms: number) =>
+  new Date(ms).toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+
+export function timeAgo(ms: number | null): string {
+  if (!ms) return "never";
+  const s = Math.max(1, Math.round((Date.now() - ms) / 1000));
+  if (s < 60) return `${s}s ago`;
+  if (s < 3600) return `${Math.round(s / 60)}m ago`;
+  if (s < 86400) return `${Math.round(s / 3600)}h ago`;
+  return `${Math.round(s / 86400)}d ago`;
+}

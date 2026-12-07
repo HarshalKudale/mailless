@@ -1,0 +1,37 @@
+export interface SendEmailBinding {
+  send(message: {
+    to: string | string[];
+    from: string | { email: string; name: string };
+    subject: string;
+    html?: string;
+    text?: string;
+    replyTo?: string | { email: string; name: string };
+    headers?: Record<string, string>;
+  }): Promise<{ messageId: string }>;
+}
+
+export interface Env {
+  DB: D1Database;
+  ASSETS: Fetcher;
+  EMAIL: SendEmailBinding;
+  INGEST_LIMITER?: { limit(opts: { key: string }): Promise<{ success: boolean }> };
+
+  // Secrets
+  CF_API_TOKEN?: string;
+  /** Optional: use this Resend API key instead of connecting one from the dashboard. */
+  RESEND_API_KEY?: string;
+
+  // Vars
+  ACCESS_TEAM_DOMAIN?: string;
+  ACCESS_AUD?: string;
+  CF_ACCOUNT_ID?: string;
+  /** Only for local development and tests: point the Cloudflare API client at a fake. Leave unset in production. */
+  CF_API_BASE?: string;
+  /** Only for local development and tests: point the Resend client at a fake. Leave unset in production. */
+  RESEND_API_BASE?: string;
+  /** Only for local development and tests: send chat / push notifications to a fake. Leave unset in production. */
+  NOTIFY_API_BASE?: string;
+  DEFAULT_RETENTION_DAYS?: string;
+}
+
+export const VERSION = "0.1.0";

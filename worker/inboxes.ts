@@ -1,0 +1,301 @@
+import type { Env } from "./env";
+import type { ApiKey, Filters, ForwardProvider, Inbox, InboxKind, InboxMode, InboxWithStats, MatchRule } from "../shared/types";
+import { DEFAULT_FILTERS } from "../shared/types";
+import { isEmail, normalizeFilters } from "./filters";
+import { normalizeOrigin } from "./origins";
+import { isValidFieldName } from "./payload";
+import { parseRules, storedRules } from "./match";
+
+/** A row of the `mappings` table (the table behind inboxes; see the naming note in schema.ts). */
+export interface InboxRow {
+  id: string;
+  slug: string;
+  name: string;
+  description: string;
+  status: "active" | "paused";
+  mode: InboxMode;
+  sender_email: string;
+  sender_name: string;
+  subject_template: string;
+  reply_to_field: string;
+  kind: string;
+  signing_scheme: string;
+  signing_secret: string;
+  forward_rules: string;
+  forward_enabled: number;
+  forward_provider: string;
+  forward_to: string;
+  allowed_origins: string;
+  honeypot_field: string;
+  turnstile_secret: string;
+  filters: string;
+  rate_limit_max: number;
+  rate_limit_window: number;
+  daily_limit: number;
+  retention_days: number | null;
+  created_at: number;
+  updated_at: number;
+}
+
+export type InternalInbox = Inbox & { _turnstile_secret: string; _signing_secret: string };
+
+function parseJson<T>(s: string, fallback: T): T {
+  try {
+    return JSON.parse(s) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+export function rowToInbox(r: InboxRow): InternalInbox {
+  return {
+    id: r.id,
+    slug: r.slug,
+    name: r.name,
+    description: r.description,
+    status: r.status,
+    mode: r.mode,
+    kind: r.kind === "form" || r.kind === "webhook" ? r.kind : "generic",
+    forward_enabled: !!r.forward_enabled,
+    forward_provider: r.forward_provider === "resend" ? "resend" : "cloudflare",
+    forward_to: parseJson<string[]>(r.forward_to, []),
+    sender_email: r.sender_email,
+    sender_name: r.sender_name,
+    subject_template: r.subject_template,
+    reply_to_field: r.reply_to_field,
+    allowed_origins: parseJson<string[]>(r.allowed_origins, []),
+    honeypot_field: r.honeypot_field,
+    turnstile_secret: r.turnstile_secret ? "••••" + r.turnstile_secret.slice(-4) : "",
+    turnstile_enabled: !!r.turnstile_secret,
+    filters: normalizeFilters(parseJson<Partial<Filters>>(r.filters, DEFAULT_FILTERS)),
+    rate_limit_max: r.rate_limit_max,
+    rate_limit_window: r.rate_limit_window,
+    daily_limit: r.daily_limit,
+    retention_days: r.retention_days,
+    created_at: r.created_at,
+    updated_at: r.updated_at,
+    _turnstile_secret: r.turnstile_secret,
+    _signing_secret: r.signing_secret ?? "",
+    forward_rules: storedRules(r.forward_rules ?? "[]"),
+    signing_scheme: r.mode === "server" && (r.signing_scheme === "github" || r.signing_scheme === "standard") && r.signing_secret ? r.signing_scheme : "",
+    signing_configured: r.mode === "server" && !!r.signing_scheme && !!r.signing_secret,
+  };
+}
+
+/** Strips internal fields before returning to the dashboard. */
+export function publicInbox(m: InternalInbox): Inbox {
+  const { _turnstile_secret, _signing_secret, ...rest } = m;
+  void _turnstile_secret; void _signing_secret;
+  return rest;
+}
+
+export async function getInboxById(env: Env, id: string): Promise<InternalInbox | null> {
+  const r = await env.DB.prepare("SELECT * FROM mappings WHERE id = ?").bind(id).first<InboxRow>();
+  return r ? rowToInbox(r) : null;
+}
+
+export async function getInboxBySlug(env: Env, slug: string): Promise<InternalInbox | null> {
+  const r = await env.DB.prepare("SELECT * FROM mappings WHERE slug = ?").bind(slug).first<InboxRow>();
+  return r ? rowToInbox(r) : null;
+}
+
+export async function listInboxesWithStats(env: Env): Promise<InboxWithStats[]> {
+  const rows = (await env.DB.prepare("SELECT * FROM mappings ORDER BY created_at ASC").all<InboxRow>()).results;
+  const stats = (
+    await env.DB.prepare(
+      `SELECT mapping_id,
+         SUM(status = 'received') AS total,
+         SUM(status = 'received' AND read_at IS NULL) AS unread,
+         SUM(status <> 'received') AS spam,
+         SUM(status = 'received' AND forward_status = 'failed') AS forward_failed,
+         MAX(CASE WHEN status = 'received' THEN created_at END) AS last_at
+       FROM messages GROUP BY mapping_id`,
+    ).all<{ mapping_id: string; total: number; unread: number; spam: number; forward_failed: number; last_at: number | null }>()
+  ).results;
+  const dest = (
+    await env.DB.prepare("SELECT mapping_id, COUNT(*) AS n, SUM(last_status = 'failed') AS failed FROM destinations WHERE enabled = 1 GROUP BY mapping_id").all<{ mapping_id: string; n: number; failed: number }>()
+  ).results;
+  return rows.map((r) => {
+    const s = stats.find((x) => x.mapping_id === r.id);
+    const d = dest.find((x) => x.mapping_id === r.id);
+    return {
+      ...publicInbox(rowToInbox(r)),
+      stats: { total: s?.total ?? 0, unread: s?.unread ?? 0, spam: s?.spam ?? 0, forward_failed: s?.forward_failed ?? 0, destinations: d?.n ?? 0, destination_failed: d?.failed ?? 0, last_at: s?.last_at ?? null },
+    };
+  });
+}
+
+export function rowToKey(r: Record<string, unknown>): ApiKey {
+  return {
+    id: r.id as string,
+    inbox_id: r.mapping_id as string,
+    name: r.name as string,
+    scope: r.scope === "read" ? "read" : "send",
+    prefix: r.prefix as string,
+    created_at: r.created_at as number,
+    last_used_at: (r.last_used_at as number | null) ?? null,
+    revoked_at: (r.revoked_at as number | null) ?? null,
+  };
+}
+
+// ---- input validation ---------------------------------------------------------------------
+
+export interface InboxInput {
+  slug: string;
+  name: string;
+  description: string;
+  mode: InboxMode;
+  kind: InboxKind;
+  forward_rules: MatchRule[];
+  status: "active" | "paused";
+  forward_enabled: boolean;
+  forward_provider: ForwardProvider;
+  forward_to: string[];
+  sender_email: string;
+  sender_name: string;
+  subject_template: string;
+  reply_to_field: string;
+  allowed_origins: string[];
+  honeypot_field: string;
+  turnstile_secret?: string; // undefined = keep existing
+  filters: Filters;
+  rate_limit_max: number;
+  rate_limit_window: number;
+  daily_limit: number;
+  retention_days: number | null;
+}
+
+export const MAX_FORWARD_RECIPIENTS = 10;
+export const DEFAULT_SUBJECT = "[{{inbox}}] New message from {{name}}";
+
+export class ValidationError extends Error {
+  constructor(
+    message: string,
+    public field?: string,
+  ) {
+    super(message);
+  }
+}
+
+
+function str(v: unknown, field: string, max: number, required = false): string {
+  if (v === undefined || v === null) {
+    if (required) throw new ValidationError(`${field} is required`, field);
+    return "";
+  }
+  if (typeof v !== "string") throw new ValidationError(`${field} must be a string`, field);
+  const t = v.trim();
+  if (required && !t) throw new ValidationError(`${field} is required`, field);
+  if (t.length > max) throw new ValidationError(`${field} is too long (max ${max})`, field);
+  // eslint-disable-next-line no-control-regex
+  if (/[\u0000-\u001F\u007F]/.test(t)) throw new ValidationError(`${field} contains control characters`, field);
+  return t;
+}
+
+function int(v: unknown, field: string, min: number, max: number, def: number): number {
+  if (v === undefined || v === null || v === "") return def;
+  const n = typeof v === "number" ? v : Number(v);
+  if (!Number.isFinite(n)) throw new ValidationError(`${field} must be a number`, field);
+  if (n < min || n > max) throw new ValidationError(`${field} must be between ${min} and ${max}`, field);
+  return Math.round(n);
+}
+
+export function parseInboxInput(body: unknown, existing?: InternalInbox): InboxInput {
+  if (!body || typeof body !== "object") throw new ValidationError("Invalid body");
+  const b = body as Record<string, unknown>;
+  const pick = <T>(key: string, fallback: T): unknown => (b[key] !== undefined ? b[key] : fallback);
+
+  // The public address (/v1/send/<slug>) is a random UUID made once at creation. It is never read from the request,
+  // so it can't be edited, guessed from the name, or collide with another inbox.
+  const slug = existing?.slug ?? crypto.randomUUID();
+  const name = str(pick("name", existing?.name), "name", 80, true);
+  const description = str(pick("description", existing?.description ?? ""), "description", 300);
+  const mode = pick("mode", existing?.mode);
+  if (mode !== "server" && mode !== "browser") throw new ValidationError("mode must be 'server' or 'browser'", "mode");
+  // What it's for is only a label. A new inbox without one is a form if it takes posts from a website, otherwise general.
+  const kindIn = pick("kind", existing?.kind ?? (mode === "browser" ? "form" : "generic"));
+  if (kindIn !== "form" && kindIn !== "webhook" && kindIn !== "generic") throw new ValidationError("kind must be 'form', 'webhook' or 'generic'", "kind");
+  const kind: InboxKind = kindIn;
+  const rulesIn = parseRules(pick("forward_rules", existing?.forward_rules ?? []));
+  if (!rulesIn.ok) throw new ValidationError(rulesIn.message, "forward_rules");
+  const forward_rules = rulesIn.rules;
+  const status = pick("status", existing?.status ?? "active");
+  if (status !== "active" && status !== "paused") throw new ValidationError("status must be 'active' or 'paused'", "status");
+
+  // Email forwarding is optional. The addresses are kept while it's switched off, so turning it back on needs no retyping.
+  const forward_enabled = pick("forward_enabled", existing?.forward_enabled ?? false);
+  if (typeof forward_enabled !== "boolean") throw new ValidationError("forward_enabled must be true or false", "forward_enabled");
+  const providerIn = pick("forward_provider", existing?.forward_provider ?? "cloudflare");
+  if (providerIn !== "cloudflare" && providerIn !== "resend") throw new ValidationError("forward_provider must be 'cloudflare' or 'resend'", "forward_provider");
+  const forward_provider: ForwardProvider = providerIn;
+  const toIn = pick("forward_to", existing?.forward_to ?? []);
+  if (!Array.isArray(toIn)) throw new ValidationError("forward_to must be a list of email addresses", "forward_to");
+  if (toIn.length > MAX_FORWARD_RECIPIENTS) throw new ValidationError(`At most ${MAX_FORWARD_RECIPIENTS} addresses`, "forward_to");
+  const forward_to: string[] = [];
+  for (const raw of toIn) {
+    const e = str(raw, "forward_to", 254).toLowerCase();
+    if (!isEmail(e)) throw new ValidationError(`"${e}" is not a valid email address`, "forward_to");
+    if (!forward_to.includes(e)) forward_to.push(e);
+  }
+  const sender_email = str(pick("sender_email", existing?.sender_email ?? ""), "sender_email", 254).toLowerCase();
+  if (sender_email && !isEmail(sender_email)) throw new ValidationError("sender_email is not a valid email address", "sender_email");
+  const sender_name = str(pick("sender_name", existing?.sender_name ?? ""), "sender_name", 80);
+  if (forward_enabled) {
+    if (forward_to.length === 0) throw new ValidationError("Add at least one address to forward to, or switch forwarding off", "forward_to");
+    if (!sender_email) throw new ValidationError("Choose the address forwarded emails are sent from", "sender_email");
+  }
+
+  const subject_template = str(pick("subject_template", existing?.subject_template ?? DEFAULT_SUBJECT), "subject_template", 200, true);
+  const reply_to_field = str(pick("reply_to_field", existing?.reply_to_field ?? "email"), "reply_to_field", 64);
+  if (reply_to_field && !isValidFieldName(reply_to_field)) throw new ValidationError("reply_to_field is not a valid field name", "reply_to_field");
+  const honeypot_field = str(pick("honeypot_field", existing?.honeypot_field ?? ""), "honeypot_field", 64);
+  if (honeypot_field && !isValidFieldName(honeypot_field)) throw new ValidationError("honeypot_field is not a valid field name", "honeypot_field");
+
+  const originsIn = pick("allowed_origins", existing?.allowed_origins ?? []);
+  if (!Array.isArray(originsIn)) throw new ValidationError("allowed_origins must be a list", "allowed_origins");
+  if (originsIn.length > 25) throw new ValidationError("At most 25 allowed origins", "allowed_origins");
+  const allowed_origins: string[] = [];
+  for (const o of originsIn) {
+    const n = typeof o === "string" ? normalizeOrigin(o) : null;
+    if (!n) throw new ValidationError(`"${String(o)}" is not a valid origin (use https://example.com or https://*.example.com)`, "allowed_origins");
+    if (!allowed_origins.includes(n)) allowed_origins.push(n);
+  }
+  if (mode === "browser" && allowed_origins.length === 0) {
+    throw new ValidationError("Browser inboxes need at least one allowed origin", "allowed_origins");
+  }
+
+  let turnstile_secret: string | undefined;
+  if (b.turnstile_secret !== undefined) {
+    const t = str(b.turnstile_secret, "turnstile_secret", 200);
+    // The masked value echoed back by the API means "unchanged".
+    turnstile_secret = t.startsWith("••••") ? undefined : t;
+  }
+
+  const retention = pick("retention_days", existing?.retention_days ?? null);
+  const retention_days = retention === null || retention === "" ? null : int(retention, "retention_days", 0, 3650, 0);
+
+  return {
+    slug,
+    name,
+    description,
+    mode,
+    kind,
+    forward_rules,
+    status,
+    forward_enabled,
+    forward_provider,
+    forward_to,
+    sender_email,
+    sender_name,
+    subject_template,
+    reply_to_field,
+    allowed_origins,
+    honeypot_field,
+    turnstile_secret,
+    filters: normalizeFilters(pick("filters", existing?.filters ?? DEFAULT_FILTERS)),
+    rate_limit_max: int(pick("rate_limit_max", existing?.rate_limit_max), "rate_limit_max", 1, 100000, mode === "server" ? 60 : 5),
+    rate_limit_window: int(pick("rate_limit_window", existing?.rate_limit_window), "rate_limit_window", 10, 86400, 60),
+    daily_limit: int(pick("daily_limit", existing?.daily_limit), "daily_limit", 0, 1000000, 200),
+    retention_days,
+  };
+}

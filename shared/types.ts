@@ -1,0 +1,266 @@
+// Types shared between the Worker and the dashboard SPA.
+
+export type InboxMode = "server" | "browser";
+export type InboxStatus = "active" | "paused";
+/** `received`: accepted and stored. `filtered` / `honeypot`: rejected as spam; kept in the Spam folder for review. */
+export type MessageStatus = "received" | "filtered" | "honeypot";
+/** What happened when a stored message was forwarded by email. `null` on a message means it wasn't forwarded. */
+export type ForwardStatus = "sent" | "failed";
+export type WorkersPlan = "free" | "paid";
+/** `auto` follows what Cloudflare reports for the connected token; `free`/`paid` are a manual override. */
+export type WorkersPlanSetting = "auto" | WorkersPlan;
+
+export interface Filters {
+  /** Fields that must be present and non-empty, otherwise the submission is rejected (422). */
+  requiredFields: string[];
+  /** If non-empty, every other field is dropped before sending. */
+  allowedFields: string[];
+  /** Per-field maximum length (characters). Longer values are rejected. */
+  maxFieldLength: number;
+  /** Max number of links (http/https/www) across all fields. null = unlimited. */
+  maxLinks: number | null;
+  /** Case-insensitive substrings. Any hit rejects the submission. */
+  blockedKeywords: string[];
+  /** Reply-To domains that are rejected (e.g. mailinator.com). */
+  blockedEmailDomains: string[];
+  /** If non-empty, only these Reply-To domains are accepted. */
+  allowedEmailDomains: string[];
+  /** Visitor IPs that are always rejected. */
+  blockedIps: string[];
+  /** Strip HTML tags from every value (values are always escaped when forwarded by email either way). */
+  stripHtml: boolean;
+  /** Require the reply-to field to be present and a valid email address. */
+  requireValidReplyTo: boolean;
+}
+
+export const DEFAULT_FILTERS: Filters = {
+  requiredFields: [],
+  allowedFields: [],
+  maxFieldLength: 5000,
+  maxLinks: 3,
+  blockedKeywords: [],
+  blockedEmailDomains: [],
+  allowedEmailDomains: [],
+  blockedIps: [],
+  stripHtml: true,
+  requireValidReplyTo: false,
+};
+
+/**
+ * What an inbox is for. It decides how the dashboard shows it (who a message is "from", what leads the list), never how it
+ * behaves: authentication (`mode`), filters and forwarding are separate settings.
+ */
+export type InboxKind = "form" | "webhook" | "generic";
+
+/** Who sends the email copies. More ways to forward (chat, push) can sit beside these later. */
+export type ForwardProvider = "cloudflare" | "resend";
+
+/** One inbox: a place where a form, a backend or a webhook delivers messages. Optionally forwards a copy by email. */
+export interface Inbox {
+  id: string;
+  /** The random id in the public address `/v1/send/<slug>`. */
+  slug: string;
+  name: string;
+  description: string;
+  status: InboxStatus;
+  mode: InboxMode;
+  kind: InboxKind;
+  /** Signed webhooks. The secret itself is never sent to the dashboard. */
+  signing_scheme: SigningScheme;
+  signing_configured: boolean;
+  /** Email copies are only sent for messages that match. Empty means every message. */
+  forward_rules: MatchRule[];
+  /** Email forwarding is optional. When off, messages only land in this inbox. */
+  forward_enabled: boolean;
+  /** Which service sends the email copies. */
+  forward_provider: ForwardProvider;
+  /** Addresses that get a copy of every message while forwarding is on. */
+  forward_to: string[];
+  /** The address forwarded mail comes from (on a domain onboarded for Email Sending). "" until forwarding is set up. */
+  sender_email: string;
+  sender_name: string;
+  /** Subject of the stored message and of the forwarded email. */
+  subject_template: string;
+  reply_to_field: string;
+  allowed_origins: string[];
+  honeypot_field: string;
+  /** Never returned in full: "" when unset, "••••" + last 4 chars when set. */
+  turnstile_secret: string;
+  turnstile_enabled: boolean;
+  filters: Filters;
+  rate_limit_max: number;
+  rate_limit_window: number;
+  daily_limit: number;
+  retention_days: number | null;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface InboxWithStats extends Inbox {
+  stats: {
+    /** Messages in the inbox (spam excluded). */
+    total: number;
+    unread: number;
+    /** Filtered + honeypot messages waiting in Spam. */
+    spam: number;
+    /** Received messages whose email forward failed. */
+    forward_failed: number;
+    /** Chat / push destinations, and how many of the enabled ones failed their last delivery. */
+    destinations: number;
+    destination_failed: number;
+    last_at: number | null;
+  };
+}
+
+/** `send` posts messages into an inbox; `read` lists them (and marks them read) over REST. */
+/** send: header key that posts. read: header key that reads. hook: a key that goes in the URL (`?key=`) for senders that can't set headers; it can only post. */
+export type KeyScope = "send" | "read" | "hook";
+/** One condition on a message's fields. A list of them must all hold ("only when severity is error"). */
+export interface MatchRule { field: string; op: "is" | "is_not" | "contains" | "exists"; value: string }
+
+export type DestinationType = "discord" | "slack" | "telegram" | "ntfy";
+
+/** A place a copy of each new message is pushed to (chat or push notifications). The credentials are never sent to the dashboard. */
+export interface Destination {
+  id: string;
+  inbox_id: string;
+  type: DestinationType;
+  name: string;
+  /** Masked, e.g. "Discord · …4821". */
+  summary: string;
+  enabled: boolean;
+  rules: MatchRule[];
+  last_status: "ok" | "failed" | null;
+  last_error: string | null;
+  last_at: number | null;
+  created_at: number;
+}
+
+/** How a server inbox verifies signed webhooks: none, GitHub-style, or Standard Webhooks. */
+export type SigningScheme = "" | "github" | "standard";
+
+export interface ApiKey {
+  id: string;
+  inbox_id: string;
+  name: string;
+  scope: KeyScope;
+  prefix: string;
+  created_at: number;
+  last_used_at: number | null;
+  revoked_at: number | null;
+}
+
+export interface MessageRecord {
+  id: string;
+  inbox_id: string;
+  inbox_name?: string;
+  inbox_kind?: InboxKind;
+  inbox_slug?: string;
+  status: MessageStatus;
+  is_test: boolean;
+  read: boolean;
+  starred: boolean;
+  /** Why a spam message was rejected. */
+  error_code: string | null;
+  error_message: string | null;
+  subject: string;
+  reply_to: string | null;
+  payload: [string, string][];
+  forward_status: ForwardStatus | null;
+  forward_to: string[];
+  forward_error_code: string | null;
+  forward_error_message: string | null;
+  email_id: string | null;
+  visitor_hash: string | null;
+  country: string | null;
+  origin: string | null;
+  user_agent: string | null;
+  auth_via: string | null;
+  duration_ms: number | null;
+  created_at: number;
+}
+
+export interface SessionInfo {
+  /** `setup`: no password has been chosen yet, so the first-launch setup page is shown. */
+  mode: "password" | "access" | "setup";
+  authenticated: boolean;
+  email?: string;
+  version: string;
+}
+
+export interface InstanceInfo {
+  auth_mode: "password" | "access";
+  base_url: string;
+  default_retention_days: number;
+  cloudflare: { token_configured: boolean; token_unreadable: boolean; token_source: "env" | "dashboard" | null; account_id: string | null; account_name: string | null };
+  resend: { configured: boolean; unreadable: boolean; source: "env" | "dashboard" | null };
+  forwarding: {
+    /** What the dashboard setting says. */
+    plan_setting: WorkersPlanSetting;
+    /** What forwarding actually assumes right now. On `paid`, recipients don't have to be verified. */
+    plan: WorkersPlan;
+    /** What Cloudflare reported for the connected token, when it could tell. Best effort. */
+    plan_detected: WorkersPlan | null;
+  };
+  inboxes: number;
+}
+
+export interface AnalyticsPoint {
+  /** ISO date (YYYY-MM-DD) or ISO hour (YYYY-MM-DDTHH:00) in UTC. */
+  bucket: string;
+  received: number;
+  filtered: number;
+  honeypot: number;
+}
+
+export interface Analytics {
+  range: string;
+  granularity: "hour" | "day";
+  totals: { total: number; received: number; filtered: number; honeypot: number; forwarded: number; forward_failed: number };
+  series: AnalyticsPoint[];
+  by_inbox: { inbox_id: string; name: string; slug: string; received: number; filtered: number; honeypot: number }[];
+  top_origins: { origin: string; count: number }[];
+  top_countries: { country: string; count: number }[];
+  errors: { code: string; count: number }[];
+}
+
+export interface DestinationAddress {
+  id: string;
+  email: string;
+  verified: boolean;
+  created: string | null;
+  verified_at: string | null;
+  /** Names of inboxes currently forwarding to this address. */
+  used_by: string[];
+}
+
+export interface SendingDomain {
+  name: string;
+  zone: string;
+  enabled: boolean;
+}
+
+/** A DNS record Cloudflare expects for a sending domain (shown after onboarding so it can be checked). */
+export interface SendingDnsRecord {
+  type: string;
+  name: string;
+  content: string;
+  priority?: number;
+}
+
+export interface OnboardedDomain {
+  name: string;
+  zone: string;
+  enabled: boolean;
+  /** Best effort: empty when Cloudflare didn't return the expected records. */
+  records: SendingDnsRecord[];
+}
+
+export const RESERVED_FIELDS = ["cf-turnstile-response", "_redirect"] as const;
+
+/** A sending domain in the connected Resend account. `verified` means Resend will send from it. */
+export interface ResendDomain {
+  name: string;
+  status: string;
+  verified: boolean;
+}
