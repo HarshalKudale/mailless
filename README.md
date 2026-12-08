@@ -107,6 +107,11 @@ Under an inbox's **Forward** tab, **Chat and push** can send each new message to
 - **Insights**: volume over time, what was blocked, how email copies went, top websites and countries.
 - Light and dark mode.
 
+## On your phone
+
+[MailLess app](https://github.com/HarshalKudale/mailless-app) is an Android app for your instance: enter its address, sign in,
+and use the same inboxes. Download the APK from its [latest release](https://github.com/HarshalKudale/mailless-app/releases/latest).
+
 ## Deploy
 
 1. Click **Deploy to Cloudflare** above. The form lets you name the Worker and D1 database. There are no secrets to enter.
