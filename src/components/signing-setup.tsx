@@ -15,6 +15,8 @@ type Scheme = Exclude<SigningScheme, "">;
 const SCHEMES: { value: Scheme; title: string }[] = [
   { value: "github", title: "GitHub" },
   { value: "standard", title: "Standard Webhooks (Svix, Resend and others)" },
+  { value: "stripe", title: "Stripe" },
+  { value: "hmac_sha256", title: "Razorpay, or any HMAC-SHA256 of the body" },
 ];
 
 /**
@@ -49,21 +51,21 @@ export function SigningSetup({ inbox, url, secret, onSecret }: { inbox: Inbox; u
             <SelectContent>{SCHEMES.map((s) => <SelectItem key={s.value} value={s.value}>{s.title}</SelectItem>)}</SelectContent>
           </Select>
         </Field>
-        {scheme === "standard" && (
+        {scheme !== "github" && (
           <Field>
-            <FieldLabel htmlFor="signing-secret">Secret from the service <span className="text-muted-foreground">(optional)</span></FieldLabel>
-            <Input id="signing-secret" className="max-w-sm font-mono text-xs" autoComplete="off" spellCheck={false} placeholder="whsec_…" value={pasted} onChange={(e) => setPasted(e.target.value)} />
-            <FieldDescription>Leave empty to create one here.</FieldDescription>
+            <FieldLabel htmlFor="signing-secret">Secret from the service {scheme !== "stripe" && <span className="text-muted-foreground">(optional)</span>}</FieldLabel>
+            <Input id="signing-secret" className="max-w-sm font-mono text-xs" autoComplete="off" spellCheck={false} placeholder={scheme === "hmac_sha256" ? "" : "whsec_…"} value={pasted} onChange={(e) => setPasted(e.target.value)} />
+            <FieldDescription>{scheme === "stripe" ? <>In Stripe: add an endpoint with <code className="break-all">{url}</code>, then copy its signing secret.</> : "Leave empty to create one here."}</FieldDescription>
           </Field>
         )}
-        <Button type="submit" size="sm" disabled={save.isPending}>{save.isPending && <Loader2 className="animate-spin" />} Turn on signed webhooks</Button>
+        <Button type="submit" size="sm" disabled={save.isPending || (scheme === "stripe" && !pasted.trim())}>{save.isPending && <Loader2 className="animate-spin" />} Turn on signed webhooks</Button>
       </form>
     );
   }
 
   return (
     <div className="space-y-4 text-sm">
-      <Badge variant="secondary" className="gap-1"><ShieldCheck className="size-3" />On for {active === "github" ? "GitHub" : "Standard Webhooks"}</Badge>
+      <Badge variant="secondary" className="gap-1"><ShieldCheck className="size-3" />On for {SCHEMES.find((s) => s.value === active)?.title}</Badge>
       {secret && (
         <Alert className="border-amber-500/40 bg-amber-500/5"><ShieldCheck /><AlertTitle>Signing secret: copy it now, it won't be shown again</AlertTitle>
           <AlertDescription>
@@ -80,6 +82,17 @@ export function SigningSetup({ inbox, url, secret, onSecret }: { inbox: Inbox; u
             <li>Pick the events you want, then save.</li>
           </ol>
         </div>
+      ) : active === "stripe" ? (
+        <p className="text-muted-foreground">In Stripe, the endpoint URL is <code className="break-all text-foreground">{url}</code>. Requests more than 5 minutes old are refused.</p>
+      ) : active === "hmac_sha256" ? (
+        <div className="space-y-1.5">
+          <div className="font-medium">What the sender must send</div>
+          <ul className="list-disc space-y-1 pl-5 text-muted-foreground">
+            <li>POST to <code className="break-all text-foreground">{url}</code></li>
+            <li>The hex HMAC-SHA256 of the raw body in <code className="text-foreground">X-Razorpay-Signature</code>, <code className="text-foreground">X-Signature-256</code>, <code className="text-foreground">X-Signature</code> or <code className="text-foreground">X-Webhook-Signature</code></li>
+            <li>In Razorpay: Settings → Webhooks, with this URL and the same secret.</li>
+          </ul>
+        </div>
       ) : (
         <div className="space-y-1.5">
           <div className="font-medium">What the sender must send</div>
@@ -90,9 +103,9 @@ export function SigningSetup({ inbox, url, secret, onSecret }: { inbox: Inbox; u
           </ul>
         </div>
       )}
-      <p className="text-xs text-muted-foreground">Signed payloads up to 512 KB are accepted, whatever the length and link limits say. Very long fields are cut short before they're stored (about 64 KB per message).{active === "github" && " GitHub's signature has no timestamp, so someone who captured a request could send it again."}</p>
+      <p className="text-xs text-muted-foreground">Signed payloads up to 512 KB are accepted, whatever the length and link limits say. Very long fields are cut short before they're stored (about 64 KB of text per message, plus a compressed copy of the request for replays).{(active === "github" || active === "hmac_sha256") && " This signature has no timestamp, so someone who captured a request could send it again."}</p>
       <div className="flex flex-wrap gap-2">
-        <Button variant="outline" size="sm" disabled={save.isPending} onClick={() => void turnOn(active)}>{save.isPending && <Loader2 className="animate-spin" />} Create a new secret</Button>
+        {active !== "stripe" && <Button variant="outline" size="sm" disabled={save.isPending} onClick={() => void turnOn(active)}>{save.isPending && <Loader2 className="animate-spin" />} Create a new secret</Button>}
         <Button variant="ghost" size="sm" disabled={off.isPending} onClick={async () => { try { await off.mutateAsync(undefined as never); onSecret(null); toast.success("Signed webhooks turned off"); } catch (e) { toast.error((e as Error).message); } }}>Turn off</Button>
       </div>
     </div>

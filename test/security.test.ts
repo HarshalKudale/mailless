@@ -66,7 +66,7 @@ describe("payload parsing", () => {
   it("rejects oversize, bad json and wrong content types", async () => {
     await expect(parsePayload(post("x".repeat(70_000), "application/json"))).rejects.toMatchObject({ status: 413 });
     await expect(parsePayload(post("{nope", "application/json"))).rejects.toBeInstanceOf(PayloadError);
-    await expect(parsePayload(post("hi", "text/plain"))).rejects.toMatchObject({ status: 415 });
+    await expect(parsePayload(post("<a/>", "application/xml"))).rejects.toMatchObject({ status: 415 });
     await expect(parsePayload(post("[1]", "application/json"))).rejects.toMatchObject({ status: 400 });
   });
 });

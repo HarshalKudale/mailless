@@ -58,7 +58,7 @@ export type ForwardProvider = "cloudflare" | "resend";
 /** One inbox: a place where a form, a backend or a webhook delivers messages. Optionally forwards a copy by email. */
 export interface Inbox {
   id: string;
-  /** The random id in the public address `/v1/send/<slug>`. */
+  /** The random id in the public address `/v1/in/<slug>` (or the original `/v1/send/<slug>`). */
   slug: string;
   name: string;
   description: string;
@@ -124,7 +124,23 @@ export type MatchMode = "all" | "any";
 /** What happened to a message at one chat / push destination. `held`: its conditions didn't match, so nothing was sent. */
 export interface Delivery { type: DestinationType; name: string; status: "sent" | "failed" | "held"; error?: string }
 
-export type DestinationType = "discord" | "slack" | "telegram" | "ntfy";
+export type DestinationType = "discord" | "slack" | "telegram" | "ntfy" | "webhook";
+
+/** One attempt to deliver a message: automatically when it arrived, or again by hand. */
+export interface DeliveryLog {
+  id: string;
+  /** The destination, or null for an email copy. */
+  target_id: string | null;
+  type: DestinationType | "email";
+  name: string;
+  /** Null when nothing answered (network error, timeout) and for email. */
+  status_code: number | null;
+  success: boolean;
+  /** The start of what came back, or why it failed. */
+  response_snippet: string | null;
+  attempt_type: "auto" | "replay";
+  created_at: number;
+}
 
 /** A place a copy of each new message is pushed to (chat or push notifications). The credentials are never sent to the dashboard. */
 export interface Destination {
@@ -142,8 +158,8 @@ export interface Destination {
   created_at: number;
 }
 
-/** How a server inbox verifies signed webhooks: none, GitHub-style, or Standard Webhooks. */
-export type SigningScheme = "" | "github" | "standard";
+/** How a server inbox verifies signed webhooks: none, GitHub, Standard Webhooks, Stripe, or a plain HMAC-SHA256 of the body. */
+export type SigningScheme = "" | "github" | "standard" | "stripe" | "hmac_sha256";
 
 export interface ApiKey {
   id: string;
@@ -166,6 +182,9 @@ export interface MessageRecord {
   is_test: boolean;
   read: boolean;
   starred: boolean;
+  archived: boolean;
+  /** Selected request headers. Only on a single opened message. */
+  headers?: Record<string, string>;
   /** Why a spam message was rejected. */
   error_code: string | null;
   error_message: string | null;
@@ -186,7 +205,7 @@ export interface MessageRecord {
   origin: string | null;
   user_agent: string | null;
   auth_via: string | null;
-  /** How the body was sent ("json" or "form") and the sender's event header ("github:issues"). Null on older messages. */
+  /** How the body was sent ("json", "form" or "text") and the sender's event header ("github:issues"). Null on older messages. */
   content_type: string | null;
   event: string | null;
   duration_ms: number | null;

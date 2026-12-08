@@ -8,7 +8,7 @@ export function Endpoint({ url }: { url: string }) {
 }
 
 export function IntegrationGuide({ inbox, baseUrl, apiKey, hideUrl }: { inbox: Inbox; baseUrl: string; apiKey?: string | null; hideUrl?: boolean }) {
-  const url = `${baseUrl}/v1/send/${inbox.slug}`;
+  const url = `${baseUrl}/v1/in/${inbox.slug}`;
   const key = apiKey ?? "cmfr_YOUR_API_KEY";
   const hp = inbox.honeypot_field;
 

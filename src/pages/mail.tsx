@@ -1,14 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
-import { AlertTriangle, BellRing, CheckCheck, FlaskConical, Forward, Inbox as InboxIcon, ListChecks, Loader2, Mail, MailOpen, Pause, RefreshCw, Search, ShieldAlert, ShieldCheck, SlidersHorizontal, Star, Trash2, X } from "lucide-react";
+import { AlertTriangle, Archive, ArchiveRestore, BellRing, CheckCheck, FlaskConical, Forward, Inbox as InboxIcon, ListChecks, Loader2, Mail, MailOpen, Pause, RefreshCw, Search, ShieldAlert, ShieldCheck, SlidersHorizontal, Star, Trash2, X } from "lucide-react";
 import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Checkbox } from "@/components/ui/checkbox";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
-import { Toggle } from "@/components/ui/toggle";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
 import { InboxDot } from "@/components/app-shell";
 import { MessageAvatar } from "@/components/message-avatar";
@@ -19,7 +19,10 @@ import { displaySubject, forwardedTo, listTime, senderOf, severityOf, snippetOf,
 import { cn } from "@/lib/utils";
 import type { InboxWithStats, MessageRecord } from "@shared/types";
 
-const FOLDER_TITLES: Record<Folder, string> = { inbox: "All inboxes", starred: "Starred", spam: "Spam" };
+const FOLDER_TITLES: Record<Folder, string> = { inbox: "All inboxes", starred: "Starred", spam: "Spam", archived: "All inboxes", all: "All inboxes" };
+/** The tabs above the list, kept in `?view=`. "unread" is the inbox folder with a filter. */
+const VIEWS = [["inbox", "Inbox"], ["unread", "Unread"], ["all", "All"], ["archived", "Archived"], ["spam", "Spam"]] as const;
+type View = (typeof VIEWS)[number][0];
 
 function folderFor(pathname: string): Folder {
   if (pathname.startsWith("/mail/spam")) return "spam";
@@ -27,7 +30,7 @@ function folderFor(pathname: string): Folder {
   return "inbox";
 }
 
-type BulkAction = "read" | "unread" | "delete" | "spam" | "not_spam";
+type BulkAction = "read" | "unread" | "delete" | "spam" | "not_spam" | "archive" | "unarchive";
 
 /** The whole mail client: a message list on the left, the open message on the right (one at a time on a phone). */
 export default function MailPage() {
@@ -35,7 +38,11 @@ export default function MailPage() {
   const { pathname } = useLocation();
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
-  const folder = folderFor(pathname);
+  const pathFolder = folderFor(pathname);
+  // Starred and Spam are already folders of their own; the tabs belong to an inbox (or all of them).
+  const tabbed = pathFolder === "inbox";
+  const view: View = (tabbed && VIEWS.find(([v]) => v === params.get("view"))?.[0]) || "inbox";
+  const folder: Folder = !tabbed ? pathFolder : view === "unread" ? "inbox" : view;
   const selected = params.get("m");
   const inboxesQuery = useInboxes();
   const all = inboxesQuery.data;
@@ -44,14 +51,15 @@ export default function MailPage() {
 
   const [search, setSearch] = useState("");
   const [debounced, setDebounced] = useState("");
-  const [unreadOnly, setUnreadOnly] = useState(false);
+  const unreadOnly = view === "unread";
   useEffect(() => { const t = setTimeout(() => setDebounced(search.trim()), 250); return () => clearTimeout(t); }, [search]);
   // A different folder or inbox starts from a clean slate (and no stale open message).
   const [picked, setPicked] = useState<Set<string>>(new Set());
   // "Select" mode shows a checkbox on every row, which is the only way to start a selection on a touch screen (there is no hover).
   const [selecting, setSelecting] = useState(false);
   const [confirmBulk, setConfirmBulk] = useState(false);
-  useEffect(() => { setSearch(""); setUnreadOnly(false); setPicked(new Set()); setSelecting(false); }, [pathname]);
+  useEffect(() => { setSearch(""); setPicked(new Set()); setSelecting(false); }, [pathname]);
+  useEffect(() => { setPicked(new Set()); setSelecting(false); }, [view]);
 
   const filters = useMemo(
     () => ({ inbox: inboxId, folder, unread: unreadOnly || undefined, search: debounced || undefined }),
@@ -70,7 +78,8 @@ export default function MailPage() {
   }, [newest, qc]);
   const unreadTotal = inbox ? inbox.stats.unread : inboxes.reduce((n, i) => n + i.stats.unread, 0);
 
-  const open = (id: string | null) => setParams(id ? { m: id } : {}, { replace: !id });
+  const keep: Record<string, string> = view === "inbox" ? {} : { view };
+  const open = (id: string | null) => setParams(id ? { ...keep, m: id } : keep, { replace: !id });
   const markAll = useApiMutation(() => api("/messages/read-all", { method: "POST", body: { inbox: inboxId } }), MAIL_KEYS);
   const bulk = useApiMutation((v: { ids: string[]; action: BulkAction }) => api<{ count: number }>("/messages/bulk", { method: "POST", body: v }), MAIL_KEYS);
   const runBulk = async (action: BulkAction) => {
@@ -79,10 +88,11 @@ export default function MailPage() {
       // The server takes at most 200 at a time, so a long selection goes in batches.
       let count = 0;
       for (let i = 0; i < ids.length; i += 200) count += (await bulk.mutateAsync({ ids: ids.slice(i, i + 200), action })).count;
-      if ((action === "delete" || action === "spam" || action === "not_spam") && selected && picked.has(selected)) open(null);
+      if ((action === "delete" || action === "spam" || action === "not_spam" || action === "archive" || action === "unarchive") && selected && picked.has(selected)) open(null);
       setPicked(new Set()); setSelecting(false);
       if (action === "spam") toast.success(`${count} moved to Spam`);
       else if (action === "not_spam") toast.success(`${count} moved to the inbox`, count < ids.length ? { description: "Failed signature checks stay in Spam." } : undefined);
+      else if (action === "archive" || action === "unarchive") toast.success(action === "archive" ? `${ids.length} archived` : `${ids.length} moved to the inbox`);
       else toast.success(action === "delete" ? `${ids.length} deleted` : `${ids.length} marked as ${action}`);
     } catch (e) { toast.error((e as Error).message); }
   };
@@ -110,6 +120,8 @@ export default function MailPage() {
               {folder !== "spam" && <IconAction label="Mark as read" disabled={bulk.isPending || picked.size === 0} onClick={() => void runBulk("read")}><MailOpen /></IconAction>}
               {folder !== "spam" && <IconAction label="Mark as unread" disabled={bulk.isPending || picked.size === 0} onClick={() => void runBulk("unread")}><Mail /></IconAction>}
               {folder !== "spam" && <IconAction label="Mark as spam" disabled={bulk.isPending || picked.size === 0} onClick={() => void runBulk("spam")}><ShieldAlert /></IconAction>}
+              {folder !== "spam" && folder !== "archived" && <IconAction label="Archive" disabled={bulk.isPending || picked.size === 0} onClick={() => void runBulk("archive")}><Archive /></IconAction>}
+              {folder === "archived" && <IconAction label="Move to inbox" disabled={bulk.isPending || picked.size === 0} onClick={() => void runBulk("unarchive")}><ArchiveRestore /></IconAction>}
               {folder === "spam" && <IconAction label="Not spam" disabled={bulk.isPending || picked.size === 0} onClick={() => void runBulk("not_spam")}><ShieldCheck /></IconAction>}
               <IconAction label="Delete selected" disabled={bulk.isPending || picked.size === 0} onClick={() => setConfirmBulk(true)}><Trash2 /></IconAction>
             </div>
@@ -128,12 +140,16 @@ export default function MailPage() {
             {inbox && <IconAction label="Inbox settings" to={`/inboxes/${inbox.id}`}><SlidersHorizontal /></IconAction>}
           </div>
           )}
+          {tabbed && (
+            <Tabs value={view} onValueChange={(v) => setParams(v === "inbox" ? {} : { view: v })}>
+              <TabsList className="w-full">{VIEWS.map(([v, label]) => <TabsTrigger key={v} value={v} className="text-xs">{label}</TabsTrigger>)}</TabsList>
+            </Tabs>
+          )}
           <div className="flex items-center gap-2">
             <InputGroup className="flex-1">
               <InputGroupAddon><Search /></InputGroupAddon>
               <InputGroupInput placeholder={`Search ${title.toLowerCase()}`} value={search} onChange={(e) => setSearch(e.target.value)} aria-label="Search messages" />
             </InputGroup>
-            {folder === "inbox" && <Toggle variant="outline" size="sm" pressed={unreadOnly} onPressedChange={setUnreadOnly} aria-label="Only unread"><MailOpen /> Unread</Toggle>}
           </div>
           {inbox && <InboxStrip inbox={inbox} />}
         </div>
@@ -219,6 +235,7 @@ function Row({ m, active, showInbox, inboxes, checked, anyPicked, onCheck, onOpe
           {sev && <Badge variant="outline" className={cn("px-1.5 py-0 text-[11px]", TONE_CLASS[sev.tone])}>{sev.label}</Badge>}
           {spam && <Badge variant="outline" className="gap-1 px-1.5 py-0 text-[11px] text-destructive"><ShieldAlert className="size-3" />{SPAM_LABELS[m.error_code ?? ""] ?? "Blocked"}</Badge>}
           {m.is_test && <Badge variant="outline" className="gap-1 px-1.5 py-0 text-[11px]"><FlaskConical className="size-3" />test</Badge>}
+          {m.archived && <Badge variant="outline" className="gap-1 px-1.5 py-0 text-[11px] text-muted-foreground"><Archive className="size-3" />archived</Badge>}
           {m.forward_status === "failed" && <Badge variant="outline" className="gap-1 px-1.5 py-0 text-[11px] text-destructive"><AlertTriangle className="size-3" />copy failed</Badge>}
           {sentTo.length > 0 && <Badge variant="outline" title={`Forwarded to ${sentTo.join(", ")}`} className="max-w-full gap-1 px-1.5 py-0 text-[11px] text-muted-foreground"><Forward className="size-3" /><span className="truncate">{sentTo.join(", ")}</span></Badge>}
         </div>
@@ -239,10 +256,11 @@ function Row({ m, active, showInbox, inboxes, checked, anyPicked, onCheck, onOpe
 function EmptyState({ folder, inbox, searching, noInboxes }: { folder: Folder; inbox?: InboxWithStats; searching: boolean; noInboxes: boolean }) {
   let title = "Nothing here yet";
   let text = "";
-  if (searching) { title = "No matches"; text = "Try a different search, or clear the unread filter."; }
+  if (searching) { title = "No matches"; text = "Try a different search or tab."; }
   else if (noInboxes) { title = "Create your first inbox"; text = "An inbox gives you an address your contact form can post to. Messages show up here."; }
   else if (folder === "spam") { title = "No spam"; text = "Messages caught by spam protection land here, never in your inbox."; }
   else if (folder === "starred") { title = "No starred messages"; text = "Star a message to find it again quickly."; }
+  else if (folder === "archived") { title = "Nothing archived"; text = "Archive a message to move it out of the inbox without deleting it."; }
   else if (inbox) { title = "No messages yet"; text = "Send one from your site, or send a test from this inbox's settings."; }
   else { text = "Messages from all your inboxes show up here."; }
   return (

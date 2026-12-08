@@ -29,7 +29,7 @@ const KEY_NAMES: Record<KeyScope, string> = { send: "Send", hook: "URL", read: "
  * three ways in to show; it only changes what is on screen, since all three work at the same time.
  */
 export function ConnectPanel({ inbox, keys, baseUrl, fresh, setFresh }: { inbox: Inbox; keys: ApiKey[]; baseUrl: string; fresh: Fresh; setFresh: (p: Partial<Fresh>) => void }) {
-  const url = `${baseUrl}/v1/send/${inbox.slug}`;
+  const url = `${baseUrl}/v1/in/${inbox.slug}`;
   const live = (scope: KeyScope) => keys.some((k) => k.scope === scope && !k.revoked_at);
   const [method, setMethod] = useState<Method>(() => (inbox.signing_configured ? "signed" : live("hook") ? "url" : "key"));
   const [revoke, setRevoke] = useState<string | null>(null);

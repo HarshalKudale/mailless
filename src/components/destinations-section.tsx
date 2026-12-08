@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { AlertTriangle, BellRing, CheckCircle2, Loader2, MessageSquare, Plus, Send, Trash2 } from "lucide-react";
+import { AlertTriangle, BellRing, CheckCircle2, Loader2, MessageSquare, Plus, Send, Trash2, Webhook } from "lucide-react";
 import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -17,8 +17,9 @@ const TYPES: { value: DestinationType; title: string; hint: string }[] = [
   { value: "slack", title: "Slack", hint: "An incoming webhook" },
   { value: "telegram", title: "Telegram", hint: "A bot and a chat" },
   { value: "ntfy", title: "ntfy", hint: "Push to your phone" },
+  { value: "webhook", title: "Webhook", hint: "Any HTTPS endpoint" },
 ];
-const TYPE_ICON: Record<DestinationType, typeof Send> = { discord: MessageSquare, slack: MessageSquare, telegram: Send, ntfy: BellRing };
+const TYPE_ICON: Record<DestinationType, typeof Send> = { discord: MessageSquare, slack: MessageSquare, telegram: Send, ntfy: BellRing, webhook: Webhook };
 
 /** An ntfy.sh topic is public: anyone who knows the name can read it, so the name is the password. */
 const newTopic = () => "mailless-" + [...crypto.getRandomValues(new Uint8Array(12))].map((b) => "abcdefghijklmnopqrstuvwxyz234567"[b % 32]).join("");
@@ -69,6 +70,21 @@ function AddDialog({ inboxId, open, onOpenChange }: { inboxId: string; open: boo
                 <Input id="dest-url" type="password" autoComplete="off" spellCheck={false} placeholder={type === "discord" ? "https://discord.com/api/webhooks/…" : "https://hooks.slack.com/services/…"} value={cfg.url ?? ""} onChange={(e) => set("url", e.target.value)} aria-invalid={bad("url")} />
                 {bad("url") ? <FieldError>{error!.message}</FieldError> : <FieldDescription>{type === "discord" ? "Channel settings → Integrations → Webhooks → New webhook → Copy URL." : "In your Slack app: Incoming Webhooks → Add New Webhook to Workspace → copy the URL."} It's a secret: it's stored encrypted and can't be shown again.</FieldDescription>}
               </Field>
+            )}
+
+            {type === "webhook" && (
+              <>
+                <Field data-invalid={bad("url")}>
+                  <FieldLabel htmlFor="dest-hook">Endpoint URL</FieldLabel>
+                  <Input id="dest-hook" autoComplete="off" spellCheck={false} placeholder="https://api.example.com/hooks/mailless" value={cfg.url ?? ""} onChange={(e) => set("url", e.target.value)} aria-invalid={bad("url")} />
+                  {bad("url") ? <FieldError>{error!.message}</FieldError> : <FieldDescription>Each message is POSTed here once, as it was sent (website forms: as JSON). Stored encrypted. If it fails, use Replay on the message.</FieldDescription>}
+                </Field>
+                <Field data-invalid={bad("secret")}>
+                  <FieldLabel htmlFor="dest-secret">Signing secret <span className="text-muted-foreground">(optional)</span></FieldLabel>
+                  <Input id="dest-secret" type="password" autoComplete="off" spellCheck={false} value={cfg.secret ?? ""} onChange={(e) => set("secret", e.target.value)} aria-invalid={bad("secret")} />
+                  {bad("secret") ? <FieldError>{error!.message}</FieldError> : <FieldDescription>Adds <code>X-MailLess-Signature: sha256=…</code>, an HMAC-SHA256 of the body, so your endpoint can check it came from here.</FieldDescription>}
+                </Field>
+              </>
             )}
 
             {type === "telegram" && (
@@ -174,7 +190,7 @@ export function DestinationsSection({ inboxId, destinations }: { inboxId: string
   return (
     <div className="space-y-4">
       {destinations.length === 0 ? (
-        <p className="text-sm text-muted-foreground">None yet. Add one to get each new message in Discord, Slack, Telegram or as a push notification.</p>
+        <p className="text-sm text-muted-foreground">None yet. Add one to get each new message in Discord, Slack, Telegram, as a push notification, or POSTed to your own endpoint.</p>
       ) : (
         <ul className="space-y-3">{destinations.map((d) => <Row key={d.id} d={d} inboxId={inboxId} />)}</ul>
       )}

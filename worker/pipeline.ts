@@ -5,6 +5,8 @@ import type { Fields } from "./payload";
 import { composeSubmission, describeError, subjectFor, sendMail, ERROR_HINTS, type Composed, type DeliveryError } from "./mail";
 import { uuid } from "./crypto";
 import { packPayload } from "./storage";
+import { packRaw } from "./capture";
+import { logDelivery } from "./delivery-log";
 
 export interface SubmissionMeta {
   visitorHash: string | null;
@@ -12,7 +14,10 @@ export interface SubmissionMeta {
   origin: string | null;
   userAgent: string | null;
   authVia: "api_key" | "url_key" | "signature" | "origin" | "dashboard";
-  contentType?: "json" | "form";
+  contentType?: "json" | "form" | "text";
+  /** The request headers worth keeping, and (server inboxes) the body as sent. See capture.ts. */
+  headers?: Record<string, string>;
+  raw?: string | null;
   /** The sender's event header, e.g. "github:issues". */
   event?: string | null;
   isTest?: boolean;
@@ -39,8 +44,8 @@ export async function recordMessage(env: Env, r: RecordInput): Promise<string> {
   const stored = await packPayload(r.fields);
   await env.DB.prepare(
     `INSERT INTO messages (id, mapping_id, status, is_test, error_code, error_message, subject, reply_to, payload,
-       visitor_hash, country, origin, user_agent, auth_via, duration_ms, created_at, forward_held, payload_gz, content_type, event)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       visitor_hash, country, origin, user_agent, auth_via, duration_ms, created_at, forward_held, payload_gz, content_type, event, headers, raw_gz)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   )
     .bind(
       id,
@@ -63,6 +68,8 @@ export async function recordMessage(env: Env, r: RecordInput): Promise<string> {
       stored.payload_gz,
       r.meta.contentType ?? null,
       r.meta.event ?? null,
+      r.meta.headers ? JSON.stringify(r.meta.headers) : null,
+      await packRaw(r.meta.raw),
     )
     .run();
   return id;
@@ -96,8 +103,10 @@ export interface ForwardOutcome {
  * Emails a stored message to the inbox's forwarding addresses and records how that went on the message. Never throws.
  * `composed` comes from `storeSubmission`, or from `composeSubmission` when an older message is forwarded again.
  */
-export async function forwardSubmission(env: Env, inbox: InternalInbox, messageId: string, composed: Composed): Promise<ForwardOutcome> {
+export async function forwardSubmission(env: Env, inbox: InternalInbox, messageId: string, composed: Composed, attempt: "auto" | "replay" = "auto"): Promise<ForwardOutcome> {
   const to = [...inbox.forward_to];
+  const log = (success: boolean, detail: string | null) =>
+    logDelivery(env, { message_id: messageId, target_id: null, type: "email", name: to.join(", "), status_code: null, success, response_snippet: detail, attempt_type: attempt });
   try {
     const res = await sendMail(env, { provider: inbox.forward_provider, from: inbox.sender_email, fromName: inbox.sender_name || inbox.name, to, composed });
     await env.DB.prepare(
@@ -105,6 +114,7 @@ export async function forwardSubmission(env: Env, inbox: InternalInbox, messageI
     )
       .bind(inbox.sender_email, JSON.stringify(to), res.messageId ?? null, messageId)
       .run();
+    await log(true, null);
     return { status: "sent", to };
   } catch (e) {
     const error = describeError(e);
@@ -118,6 +128,7 @@ export async function forwardSubmission(env: Env, inbox: InternalInbox, messageI
     } catch (dbErr) {
       console.error("couldn't record the forward failure", dbErr);
     }
+    await log(false, error.message);
     return { status: "failed", to, error };
   }
 }

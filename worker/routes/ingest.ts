@@ -4,11 +4,12 @@ import type { Env } from "../env";
 import { hashVisitor, randomToken, sha256Hex } from "../crypto";
 import { getInboxBySlug } from "../inboxes";
 import { originAllowed, requestOrigin } from "../origins";
-import { PayloadError, cleanLine, fitForStorage, parsePayload, readCapped, type Fields } from "../payload";
+import { MAX_BODY_BYTES, PayloadError, cleanLine, fitForStorage, parsePayload, readCapped, type Fields } from "../payload";
+import { keptHeaders, originalOf, rawText } from "../capture";
 import { unseal } from "../secret-box";
 import { matchesRules } from "../match";
 import { noticeFrom, notifyDestinations } from "../destinations";
-import { SIGNED_MAX_BODY_BYTES, signatureHeaderPresent, verifySignature } from "../signing";
+import { SIGNED_MAX_BODY_BYTES, SIGNING_SCHEMES, signatureHeaderPresent, verifySignature } from "../signing";
 import { applyFilters } from "../filters";
 import { hit } from "../ratelimit";
 import { canForward, forwardSubmission, recordMessage, storeSubmission, type SubmissionMeta } from "../pipeline";
@@ -46,11 +47,11 @@ function eventOf(headers: Headers): string | null {
 }
 
 /**
- * The same bytes that were verified, as a fresh request, so the parser sees exactly what was signed. GitHub's default
+ * Bytes already read, as a fresh request, so the parser sees exactly what was signed (and what is kept). GitHub's default
  * content type wraps its JSON in a single form field called `payload`; that is unwrapped here (after verification), so
  * either choice in GitHub gives the same message.
  */
-function signedRequest(req: Request, body: Uint8Array, scheme: string): Request {
+function requestFrom(req: Request, body: Uint8Array, scheme: string): Request {
   const headers = new Headers(req.headers);
   headers.delete("content-length");
   if (scheme === "github" && (headers.get("content-type") ?? "").toLowerCase().includes("application/x-www-form-urlencoded")) {
@@ -61,6 +62,19 @@ function signedRequest(req: Request, body: Uint8Array, scheme: string): Request 
     }
   }
   return new Request(req.url, { method: "POST", headers, body });
+}
+
+/**
+ * The optional Workers rate-limiting binding: counted at the edge, so a flood is turned away before it costs any D1 writes.
+ * Without the binding (or if it fails) everything is allowed and the D1 counters still apply.
+ */
+async function withinEdgeLimit(env: Env, key: string): Promise<boolean> {
+  if (!env.INGEST_LIMITER) return true;
+  try {
+    return (await env.INGEST_LIMITER.limit({ key })).success;
+  } catch {
+    return true;
+  }
 }
 
 function corsHeaders(origin: string | null): Record<string, string> {
@@ -122,34 +136,32 @@ function extractKey(c: Ctx): { key: string; via: "header" | "url" } | null {
   return url ? { key: url, via: "url" } : null;
 }
 
-ingest.options("/send/:slug", async (c) => {
-  const inbox = await getInboxBySlug(c.env, c.req.param("slug"));
+/** `/v1/in/:id` is the address; `/v1/send/:id` is the original one, which forms already out there keep using. */
+const PATHS = ["/in/:slug", "/send/:slug"] as const;
+
+const preflight = async (c: Ctx) => {
+  const inbox = await getInboxBySlug(c.env, c.req.param("slug") ?? "");
   const origin = c.req.header("Origin");
   if (!inbox || inbox.mode !== "browser" || !origin || !originAllowed(origin, inbox.allowed_origins)) {
     return new Response(null, { status: 403, headers: { Vary: "Origin" } });
   }
   return new Response(null, { status: 204, headers: corsHeaders(new URL(origin).origin) });
-});
+};
 
-ingest.post("/send/:slug", async (c) => {
+const receive = async (c: Ctx) => {
   const startedAt = Date.now();
   const env = c.env;
   c.executionCtx.waitUntil(maybeRunMaintenance(env).catch((e) => console.error("maintenance failed", e)));
-  const inbox = await getInboxBySlug(env, c.req.param("slug"));
+  const inbox = await getInboxBySlug(env, c.req.param("slug") ?? "");
   if (!inbox) return reply(c, { status: 404, code: "not_found", message: "Form not found." });
 
   const ip = c.req.header("CF-Connecting-IP") ?? "";
   const country = c.req.header("CF-IPCountry") ?? null;
 
-  // 1) Coarse per-IP flood guard (no D1 involved).
-  if (env.INGEST_LIMITER) {
-    try {
-      const { success } = await env.INGEST_LIMITER.limit({ key: ip || "unknown" });
-      if (!success) return reply(c, { status: 429, code: "rate_limited", message: "Too many requests", headers: { "Retry-After": "60" } });
-    } catch {
-      /* limiter unavailable: continue, D1 counters still apply */
-    }
-  }
+  // 1) Coarse per-IP flood guard (no D1 involved). Website forms only: services such as GitHub and Stripe deliver everyone's
+  // webhooks from the same few addresses. Server inboxes are limited per inbox once the request has authenticated.
+  const tooMany: Reply = { status: 429, code: "rate_limited", message: "Too many requests", headers: { "Retry-After": "60" } };
+  if (inbox.mode === "browser" && !(await withinEdgeLimit(env, `ip:${ip || "unknown"}`))) return reply(c, tooMany);
 
   // 2) Authenticate the caller according to the inbox's mode.
   let authVia: SubmissionMeta["authVia"];
@@ -173,16 +185,18 @@ ingest.post("/send/:slug", async (c) => {
       const secret = await unseal(env, inbox._signing_secret, `signing:${inbox.id}`);
       const result = secret ? await verifySignature(scheme, secret, c.req.raw.headers, bytes) : { ok: false as const, reason: "The signing secret on this inbox can't be read. Set it again." };
       if (!result.ok) {
+        // Its own bucket: forged requests must not be able to use up the allowance of the real sender.
+        if (!(await withinEdgeLimit(env, `sigfail:${inbox.id}`))) return reply(c, tooMany);
         // The sender is told no, and the attempt is kept in Spam with the reason so a misconfigured webhook can be diagnosed from the
         // dashboard. What's kept is unverified, so it's capped (an attacker shouldn't be able to fill the database) and never emailed.
         const failures = await hit(env, `sigfail:${inbox.id}`, 3600);
         if (failures.count <= MAX_RECORDED_SIGNATURE_FAILURES_PER_HOUR) {
           let fields: Fields = [];
-          let contentType: "json" | "form" | undefined;
-          try { ({ fields, contentType } = await parsePayload(signedRequest(c.req.raw, bytes, scheme), SIGNED_MAX_BODY_BYTES)); } catch { /* keep what we can: the reason matters more than the body */ }
+          let contentType: SubmissionMeta["contentType"];
+          try { ({ fields, contentType } = await parsePayload(requestFrom(c.req.raw, bytes, scheme), SIGNED_MAX_BODY_BYTES)); } catch { /* keep what we can: the reason matters more than the body */ }
           await recordMessage(env, {
             inbox, status: "filtered", fields: fitForStorage(fields), subject: "Signature check failed", error: { code: "invalid_signature", message: result.reason },
-            meta: { visitorHash: ip ? await hashVisitor(env, ip) : null, country, origin: c.req.header("Origin") ?? null, userAgent: c.req.header("User-Agent") ?? null, authVia: "signature", contentType, event: eventOf(c.req.raw.headers), startedAt },
+            meta: { visitorHash: ip ? await hashVisitor(env, ip) : null, country, origin: c.req.header("Origin") ?? null, userAgent: c.req.header("User-Agent") ?? null, authVia: "signature", contentType, event: eventOf(c.req.raw.headers), headers: keptHeaders(c.req.raw.headers), startedAt },
           });
         }
         return reply(c, { status: 401, code: "invalid_signature", message: result.reason });
@@ -200,7 +214,7 @@ ingest.post("/send/:slug", async (c) => {
     const found = extractKey(c);
     if (!found) {
       // A signature on a request to an inbox that doesn't check signatures: say so, rather than asking for a header the sender may not be able to set.
-      const unchecked = !inbox.signing_scheme && (signatureHeaderPresent("github", c.req.raw.headers) || signatureHeaderPresent("standard", c.req.raw.headers));
+      const unchecked = !inbox.signing_scheme && SIGNING_SCHEMES.some((s) => signatureHeaderPresent(s, c.req.raw.headers));
       const message = unchecked
         ? "This request is signed, but signed webhooks are off for this inbox. Turn them on under Connect."
         : inbox.signing_scheme ? "Sign the request, or send your API key as 'Authorization: Bearer <key>'" : "Send your API key as 'Authorization: Bearer <key>'";
@@ -237,7 +251,8 @@ ingest.post("/send/:slug", async (c) => {
   // (`mapping_paused` is the public error code from before inboxes were inboxes; sites may already check for it.)
   if (inbox.status === "paused") return withCors({ status: 403, code: "mapping_paused", message: "This form is paused." });
 
-  // 3) Per-inbox rate limit.
+  // 3) Per-inbox rate limits: at the edge first (only requests that got this far count), then the inbox's own setting.
+  if (!(await withinEdgeLimit(env, `inbox:${inbox.id}`))) return withCors(tooMany);
   const rl = await hit(env, `rl:${inbox.id}:${identity}`, inbox.rate_limit_window);
   if (rl.count > inbox.rate_limit_max) {
     return withCors({ status: 429, code: "rate_limited", message: "Too many submissions, try again later", headers: { "Retry-After": String(rl.resetIn) } });
@@ -251,16 +266,22 @@ ingest.post("/send/:slug", async (c) => {
     userAgent: c.req.header("User-Agent") ?? null,
     authVia,
     event: authVia === "origin" ? null : eventOf(c.req.raw.headers),
+    headers: keptHeaders(c.req.raw.headers),
     startedAt,
   };
 
+  // The forward-loop counter only means something from a backend. A website visitor must not be able to set it.
+  if (inbox.mode === "browser") delete meta.headers?.["x-mailless-hops"];
+
   // 4) Parse + sanitise.
   let fields: Fields;
+  let body: Uint8Array;
   try {
+    body = signedBody ?? (await readCapped(c.req.raw, MAX_BODY_BYTES));
     // A verified payload is bounded by its total size only: one of GitHub's objects can be far longer than a form field.
     ({ fields, contentType: meta.contentType } = signedBody
-      ? await parsePayload(signedRequest(c.req.raw, signedBody, inbox.signing_scheme), SIGNED_MAX_BODY_BYTES, SIGNED_MAX_BODY_BYTES)
-      : await parsePayload(c.req.raw));
+      ? await parsePayload(requestFrom(c.req.raw, body, inbox.signing_scheme), SIGNED_MAX_BODY_BYTES, SIGNED_MAX_BODY_BYTES)
+      : await parsePayload(requestFrom(c.req.raw, body, "")));
   } catch (e) {
     if (e instanceof PayloadError) return withCors({ status: e.status, code: e.code, message: e.message });
     throw e;
@@ -290,7 +311,9 @@ ingest.post("/send/:slug", async (c) => {
       /* ignore bad redirect */
     }
   }
-  const success = (data: Record<string, unknown>) => withCors({ status: 200, data, redirect });
+  // The original address has always answered 200 and sites may check for exactly that.
+  const created = new URL(c.req.url).pathname.startsWith("/v1/in/") ? 201 : 200;
+  const success = (data: Record<string, unknown>) => withCors({ status: created, data, redirect });
 
   // 5) Honeypot: look successful to the bot, keep it in Spam, forward nothing.
   if (honeypotValue) {
@@ -327,6 +350,9 @@ ingest.post("/send/:slug", async (c) => {
   // Email only for messages that match its rules (none = all). One that doesn't is marked as held back.
   const emails = canForward(inbox);
   const forwardHeld = emails && !matchesRules(inbox.forward_rules, kept, inbox.forward_match);
+  // The body as sent is kept for replays of backend webhooks. Not for website forms (it holds the control fields), and not
+  // when the inbox only allows some fields through: the others must not travel on.
+  if (inbox.mode === "server" && inbox.filters.allowedFields.length === 0) meta.raw = rawText(body, c.req.header("content-type") ?? "");
   const stored = await storeSubmission(env, inbox, kept, meta, { forwardHeld });
 
   // 10) Optional forwarding happens after the response. A failure is recorded on the message (and shown in the
@@ -337,9 +363,14 @@ ingest.post("/send/:slug", async (c) => {
     inboxName: inbox.name, kind: inbox.kind, subject: stored.composed.subject, fields: kept, at: Date.now(),
     url: `${new URL(c.req.url).origin}/mail/inbox/${inbox.id}?m=${stored.id}`,
   });
+  notice.original = originalOf({ messageId: stored.id, fields: kept, contentType: meta.contentType, raw: meta.raw ?? null, headers: meta.headers ?? {} });
   c.executionCtx.waitUntil(notifyDestinations(env, inbox.id, notice, kept, { messageId: stored.id }));
   return success({ id: stored.id });
-});
+};
 
-ingest.all("/send/:slug", (c) => reply(c, { status: 405, code: "method_not_allowed", message: "Use POST", headers: { Allow: "POST, OPTIONS" } }));
+for (const path of PATHS) {
+  ingest.options(path, preflight);
+  ingest.post(path, receive);
+  ingest.all(path, (c) => reply(c, { status: 405, code: "method_not_allowed", message: "Use POST", headers: { Allow: "POST, OPTIONS" } }));
+}
 

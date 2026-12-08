@@ -1,6 +1,10 @@
 import { seal } from "../secret-box";
 import { generateSigningSecret, validSecret } from "../signing";
 import { parseRules } from "../match";
+import { deliveryLogs } from "../delivery-log";
+import { originalOf, unpackRaw } from "../capture";
+import { SIGNING_SCHEMES } from "../signing";
+import type { Delivery, DestinationType } from "../../shared/types";
 import { DESTINATION_TYPES, MAX_DESTINATIONS_PER_INBOX, deliverRow, noticeFrom, notifyDestinations, parseDestinationConfig, rowToDestination, sealConfig, type DestinationRow } from "../destinations";
 import { Hono, type Context } from "hono";
 import type { Env } from "../env";
@@ -461,7 +465,9 @@ admin.post("/inboxes/:id/send-test", async (c) => {
   }
   // The test also goes to chat / push destinations (ignoring their rules), since this is how people check a new setup.
   const link = `${new URL(c.req.url).origin}/mail/inbox/${m.id}?m=${out.recordId}`;
-  const pushed = await notifyDestinations(c.env, m.id, noticeFrom({ inboxName: m.name, kind: m.kind, subject: "Test message", fields, url: link, at: Date.now() }), fields, { ignoreRules: true, messageId: out.recordId });
+  const notice = noticeFrom({ inboxName: m.name, kind: m.kind, subject: "Test message", fields, url: link, at: Date.now() });
+  notice.original = originalOf({ messageId: out.recordId, fields, raw: null, headers: {} });
+  const pushed = await notifyDestinations(c.env, m.id, notice, fields, { ignoreRules: true, messageId: out.recordId });
   return c.json({ ok: true, record_id: out.recordId, forwarded: out.forward?.status === "sent", destinations: pushed });
 });
 
@@ -474,9 +480,12 @@ admin.post("/inboxes/:id/destinations", async (c) => {
   const m = await getInboxById(c.env, c.req.param("id"));
   if (!m) return err(c, 404, "not_found", "Inbox not found");
   const body = (await c.req.json().catch(() => null)) as { type?: unknown; name?: unknown; config?: unknown; rules?: unknown } | null;
-  if (typeof body?.type !== "string" || !(DESTINATION_TYPES as string[]).includes(body.type)) return err(c, 400, "validation", "Choose Discord, Slack, Telegram or ntfy.", "type");
+  if (typeof body?.type !== "string" || !(DESTINATION_TYPES as string[]).includes(body.type)) return err(c, 400, "validation", "Choose Discord, Slack, Telegram, ntfy or Webhook.", "type");
   const parsed = parseDestinationConfig(body.type, body.config);
   if (!parsed.ok) return err(c, 400, "validation", parsed.message, parsed.field);
+  if (body.type === "webhook" && new URL((parsed.config as { url: string }).url).host === new URL(c.req.url).host) {
+    return err(c, 400, "validation", "A webhook can't point back at this MailLess: it would send messages to itself.", "url");
+  }
   const rules = parseRules(body.rules);
   if (!rules.ok) return err(c, 400, "validation", rules.message, "rules");
   if ((await destRows(c.env, m.id)).length >= MAX_DESTINATIONS_PER_INBOX) return err(c, 400, "too_many_destinations", `At most ${MAX_DESTINATIONS_PER_INBOX} destinations per inbox.`);
@@ -515,7 +524,7 @@ admin.post("/inboxes/:id/destinations/:did/test", async (c) => {
   const row = m && (await c.env.DB.prepare("SELECT * FROM destinations WHERE id = ? AND mapping_id = ?").bind(c.req.param("did"), m.id).first<DestinationRow>());
   if (!m || !row) return err(c, 404, "not_found", "Destination not found");
   const fields: [string, string][] = [["title", "Test notification"], ["message", "If you can read this, this destination works."], ["status", "ok"], ["source", "MailLess"]];
-  const outcome = await deliverRow(c.env, row, noticeFrom({ inboxName: m.name, kind: m.kind, subject: "Test notification", fields, url: `${new URL(c.req.url).origin}/mail/inbox/${m.id}`, at: Date.now() }));
+  const { outcome } = await deliverRow(c.env, row, noticeFrom({ inboxName: m.name, kind: m.kind, subject: "Test notification", fields, url: `${new URL(c.req.url).origin}/mail/inbox/${m.id}`, at: Date.now() }));
   if (!outcome.ok) return err(c, 502, "delivery_failed", outcome.error);
   return c.json({ ok: true });
 });
@@ -551,12 +560,15 @@ admin.put("/inboxes/:id/signing", async (c) => {
   if (m.mode !== "server") return err(c, 400, "validation", "Signed webhooks are for inboxes that use secret keys.", "scheme");
   const body = (await c.req.json().catch(() => null)) as { scheme?: unknown; secret?: unknown } | null;
   const scheme = body?.scheme;
-  if (scheme !== "github" && scheme !== "standard") return err(c, 400, "validation", "scheme must be github or standard.", "scheme");
+  const known = SIGNING_SCHEMES.find((s) => s === scheme);
+  if (!known) return err(c, 400, "validation", `scheme must be one of ${SIGNING_SCHEMES.join(", ")}.`, "scheme");
   const pasted = typeof body?.secret === "string" ? body.secret.trim() : "";
-  if (pasted && !validSecret(scheme, pasted)) return err(c, 400, "validation", scheme === "standard" ? "That isn't a valid signing secret. It should look like whsec_ followed by base64." : "That secret isn't usable.", "secret");
-  const secret = pasted || generateSigningSecret(scheme);
+  // Stripe makes its own secret: there is nothing to generate on this side.
+  if (!pasted && known === "stripe") return err(c, 400, "validation", "Paste the signing secret Stripe shows for the endpoint (whsec_…).", "secret");
+  if (pasted && !validSecret(known, pasted)) return err(c, 400, "validation", known === "standard" ? "That isn't a valid signing secret. It should look like whsec_ followed by base64." : known === "stripe" ? "That isn't a Stripe signing secret. It starts with whsec_." : "That secret isn't usable.", "secret");
+  const secret = pasted || generateSigningSecret(known);
   await c.env.DB.prepare("UPDATE mappings SET signing_scheme = ?, signing_secret = ?, updated_at = ? WHERE id = ?")
-    .bind(scheme, await seal(c.env, secret, `signing:${m.id}`), Date.now(), m.id)
+    .bind(known, await seal(c.env, secret, `signing:${m.id}`), Date.now(), m.id)
     .run();
   return c.json({ ok: true, ...(pasted ? {} : { secret }) });
 });
@@ -576,7 +588,7 @@ admin.delete("/inboxes/:id/keys/:keyId", async (c) => {
 // ---- messages ------------------------------------------------------------------------------
 
 interface MessageRow {
-  id: string; inbox_id: string; status: MessageRecord["status"]; is_test: number; read_at: number | null; starred: number;
+  id: string; inbox_id: string; status: MessageRecord["status"]; is_test: number; read_at: number | null; starred: number; archived_at: number | null;
   error_code: string | null; error_message: string | null; subject: string; reply_to: string | null; payload: string;
   forward_status: MessageRecord["forward_status"]; forward_to: string; forward_error_code: string | null; forward_error_message: string | null;
   forward_held: number; deliveries: string;
@@ -585,33 +597,38 @@ interface MessageRow {
 }
 
 const MESSAGE_COLUMNS =
-  "m.id, m.mapping_id AS inbox_id, m.status, m.is_test, m.read_at, m.starred, m.error_code, m.error_message, m.subject, m.reply_to, m.payload, " +
+  "m.id, m.mapping_id AS inbox_id, m.status, m.is_test, m.read_at, m.starred, m.archived_at, m.error_code, m.error_message, m.subject, m.reply_to, m.payload, " +
   "m.forward_status, m.forward_to, m.forward_error_code, m.forward_error_message, m.forward_held, m.deliveries, m.email_id, m.visitor_hash, m.country, m.origin, m.user_agent, " +
   "m.auth_via, m.content_type, m.event, m.duration_ms, m.created_at, mp.name AS inbox_name, mp.slug AS inbox_slug, mp.kind AS inbox_kind";
 const MESSAGE_FROM = "FROM messages m JOIN mappings mp ON mp.id = m.mapping_id";
 
 function rowToMessage(r: MessageRow): MessageRecord {
   const parse = <T>(s: string, fallback: T): T => { try { return JSON.parse(s) as T; } catch { return fallback; } };
-  const { read_at, ...rest } = r;
-  return { ...rest, is_test: !!r.is_test, read: read_at !== null, starred: !!r.starred, payload: parse<[string, string][]>(r.payload, []), forward_to: parse<string[]>(r.forward_to, []), forward_held: !!r.forward_held, deliveries: parse<MessageRecord["deliveries"]>(r.deliveries, []) };
+  const { read_at, archived_at, headers, ...rest } = r as MessageRow & { headers?: string | null };
+  return { ...rest, ...(headers !== undefined ? { headers: parse<Record<string, string>>(headers ?? "{}", {}) } : {}), archived: archived_at !== null, is_test: !!r.is_test, read: read_at !== null, starred: !!r.starred, payload: parse<[string, string][]>(r.payload, []), forward_to: parse<string[]>(r.forward_to, []), forward_held: !!r.forward_held, deliveries: parse<MessageRecord["deliveries"]>(r.deliveries, []) };
 }
 
 /** One message with all of its text. Lists use the short preview in `payload`; anything that shows or sends a message needs this. */
 async function fullMessage(env: Env, id: string): Promise<MessageRow | null> {
-  const r = await env.DB.prepare(`SELECT ${MESSAGE_COLUMNS}, m.payload_gz ${MESSAGE_FROM} WHERE m.id = ?`).bind(id).first<MessageRow & { payload_gz: string | null }>();
+  const r = await env.DB.prepare(`SELECT ${MESSAGE_COLUMNS}, m.payload_gz, m.headers ${MESSAGE_FROM} WHERE m.id = ?`).bind(id).first<MessageRow & { payload_gz: string | null }>();
   if (!r) return null;
   const { payload_gz, ...row } = r;
   return { ...row, payload: await fullPayload(row.payload, payload_gz) };
 }
 
-/** Folders: `inbox` (accepted messages, default), `starred`, `spam` (filtered + honeypot). Optionally limited to one inbox. */
+/** Folders: `inbox` (accepted and not archived, default), `archived`, `all` (both), `starred`, `spam` (filtered + honeypot). Optionally limited to one inbox. */
 admin.get("/messages", async (c) => {
   const q = c.req.query();
   const where: string[] = [];
   const args: unknown[] = [];
   const folder = q.folder ?? "inbox";
   if (folder === "spam") where.push("m.status <> 'received'");
-  else { where.push("m.status = 'received'"); if (folder === "starred") where.push("m.starred = 1"); }
+  else {
+    where.push("m.status = 'received'");
+    if (folder === "starred") where.push("m.starred = 1");
+    else if (folder === "archived") where.push("m.archived_at IS NOT NULL");
+    else if (folder !== "all") where.push("m.archived_at IS NULL");
+  }
   if (q.inbox) { where.push("m.mapping_id = ?"); args.push(q.inbox); }
   if (q.unread === "1") where.push("m.read_at IS NULL");
   if (q.search) {
@@ -631,13 +648,13 @@ admin.get("/messages", async (c) => {
 admin.get("/messages/:id", async (c) => {
   const r = await fullMessage(c.env, c.req.param("id"));
   if (!r) return err(c, 404, "not_found", "Message not found");
-  return c.json({ ok: true, message: rowToMessage(r) });
+  return c.json({ ok: true, message: rowToMessage(r), delivery_log: await deliveryLogs(c.env, r.id) });
 });
 
-/** Mark read/unread, star/unstar, or move into and out of Spam. */
+/** Mark read/unread, star/unstar, archive, or move into and out of Spam. */
 admin.patch("/messages/:id", async (c) => {
   const id = c.req.param("id");
-  const body = (await c.req.json().catch(() => null)) as { read?: unknown; starred?: unknown; spam?: unknown } | null;
+  const body = (await c.req.json().catch(() => null)) as { read?: unknown; starred?: unknown; spam?: unknown; archived?: unknown } | null;
   const sets: string[] = [];
   const args: unknown[] = [];
   if (body?.read !== undefined) {
@@ -649,6 +666,11 @@ admin.patch("/messages/:id", async (c) => {
     if (typeof body.starred !== "boolean") return err(c, 400, "validation", "starred must be true or false", "starred");
     sets.push("starred = ?");
     args.push(body.starred ? 1 : 0);
+  }
+  if (body?.archived !== undefined) {
+    if (typeof body.archived !== "boolean") return err(c, 400, "validation", "archived must be true or false", "archived");
+    sets.push(body.archived ? "archived_at = COALESCE(archived_at, ?)" : "archived_at = NULL");
+    if (body.archived) args.push(Date.now());
   }
   if (body?.spam !== undefined && typeof body.spam !== "boolean") return err(c, 400, "validation", "spam must be true or false", "spam");
   if (sets.length === 0 && body?.spam === undefined) return err(c, 400, "nothing_to_save", "Nothing to change.");
@@ -673,11 +695,13 @@ admin.post("/messages/bulk", async (c) => {
     case "read": await c.env.DB.prepare(`UPDATE messages SET read_at = COALESCE(read_at, ?) WHERE status = 'received' AND id IN (${marks})`).bind(Date.now(), ...ids).run(); break;
     case "unread": await c.env.DB.prepare(`UPDATE messages SET read_at = NULL WHERE status = 'received' AND id IN (${marks})`).bind(...ids).run(); break;
     case "star": await c.env.DB.prepare(`UPDATE messages SET starred = 1 WHERE status = 'received' AND id IN (${marks})`).bind(...ids).run(); break;
+    case "archive": await c.env.DB.prepare(`UPDATE messages SET archived_at = COALESCE(archived_at, ?) WHERE status = 'received' AND id IN (${marks})`).bind(Date.now(), ...ids).run(); break;
+    case "unarchive": await c.env.DB.prepare(`UPDATE messages SET archived_at = NULL WHERE id IN (${marks})`).bind(...ids).run(); break;
     case "delete": await c.env.DB.prepare(`DELETE FROM messages WHERE id IN (${marks})`).bind(...ids).run(); break;
     // These answer with how many actually moved: failed signature checks can't be released.
     case "spam": return c.json({ ok: true, count: await markSpam(c.env, ids) });
     case "not_spam": return c.json({ ok: true, count: await releaseSpam(c.env, ids) });
-    default: return err(c, 400, "validation", "action must be read, unread, star, delete, spam or not_spam.", "action");
+    default: return err(c, 400, "validation", "action must be read, unread, star, archive, unarchive, delete, spam or not_spam.", "action");
   }
   return c.json({ ok: true, count: ids.length });
 });
@@ -742,9 +766,46 @@ admin.post("/messages/:id/forward", async (c) => {
   const message = rowToMessage(r);
   const fields = message.payload.filter(([k]) => k);
   const composed = composeSubmission(inbox, fields, { recordId: message.id, origin: message.origin, country: message.country, at: message.created_at, isTest: message.is_test, event: message.event });
-  const out = await forwardSubmission(c.env, inbox, message.id, composed);
+  const out = await forwardSubmission(c.env, inbox, message.id, composed, "replay");
   if (out.status === "failed") return c.json({ ok: false, error: { code: out.error?.code ?? "forward_failed", message: out.error?.message ?? "Couldn't forward the message." } }, 502);
   return c.json({ ok: true, forward_to: out.to });
+});
+
+/**
+ * Sends a stored message to its destinations again, whatever their conditions say. With `target_id`, to that one (even if
+ * switched off); without, to every enabled webhook. Answers with what each one said, success or not.
+ */
+admin.post("/messages/:id/replay", async (c) => {
+  const body = (await c.req.json().catch(() => null)) as { target_id?: unknown } | null;
+  const target = typeof body?.target_id === "string" ? body.target_id : "";
+  const r = await fullMessage(c.env, c.req.param("id"));
+  if (!r) return err(c, 404, "not_found", "Message not found");
+  if (r.status !== "received") return err(c, 400, "not_forwardable", "Only messages in the inbox can be replayed, not spam.");
+  const inbox = await getInboxById(c.env, r.inbox_id);
+  if (!inbox) return err(c, 404, "not_found", "Inbox not found");
+  const rows = (await destRows(c.env, inbox.id)).filter((d) => (target ? d.id === target : !!d.enabled && d.type === "webhook"));
+  if (!rows.length) {
+    return target ? err(c, 404, "not_found", "Destination not found") : err(c, 400, "no_targets", "This inbox has no webhook destination switched on. Add one in the inbox's Forward tab.");
+  }
+  const message = rowToMessage(r);
+  const fields = message.payload.filter(([k]) => k);
+  const notice = noticeFrom({ inboxName: inbox.name, kind: inbox.kind, subject: message.subject, fields, url: `${new URL(c.req.url).origin}/mail/inbox/${inbox.id}?m=${message.id}`, at: message.created_at });
+  const raw = await c.env.DB.prepare("SELECT raw_gz FROM messages WHERE id = ?").bind(message.id).first<{ raw_gz: string | null }>();
+  notice.original = originalOf({ messageId: message.id, fields, contentType: message.content_type, raw: await unpackRaw(raw?.raw_gz ?? null), headers: message.headers ?? {} });
+
+  const results = await Promise.all(rows.map(async (d) => {
+    const a = await deliverRow(c.env, d, notice, { messageId: message.id, attempt: "replay" });
+    return { target_id: d.id, type: d.type as DestinationType, name: d.name, success: a.outcome.ok, status_code: a.status_code, response_snippet: a.snippet, error: a.outcome.ok ? undefined : a.outcome.error };
+  }));
+  // The message's own summary of where it went follows the latest attempt, so a fixed delivery stops showing as failed.
+  const record: Delivery[] = [...message.deliveries];
+  for (const x of results) {
+    const entry: Delivery = { type: x.type, name: x.name, status: x.success ? "sent" : "failed", ...(x.error ? { error: x.error } : {}) };
+    const at = record.findIndex((d) => d.type === x.type && d.name === x.name);
+    if (at < 0) record.push(entry); else record[at] = entry;
+  }
+  await c.env.DB.prepare("UPDATE messages SET deliveries = ? WHERE id = ?").bind(JSON.stringify(record), message.id).run();
+  return c.json({ ok: true, rebuilt: notice.original.rebuilt, results });
 });
 
 // ---- analytics -----------------------------------------------------------------------------

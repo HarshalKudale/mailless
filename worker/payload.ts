@@ -103,14 +103,14 @@ function flatten(v: unknown): string {
 
 export interface ParsedPayload {
   fields: Fields;
-  contentType: "json" | "form";
+  contentType: "json" | "form" | "text";
 }
 
 export async function parsePayload(req: Request, maxBytes = MAX_BODY_BYTES, maxValue = HARD_VALUE_CAP): Promise<ParsedPayload> {
   const ct = (req.headers.get("content-type") ?? "").toLowerCase();
   const bytes = await readCapped(req, maxBytes);
   const entries: [string, unknown][] = [];
-  let kind: "json" | "form";
+  let kind: "json" | "form" | "text";
 
   if (ct.includes("application/json")) {
     kind = "json";
@@ -136,8 +136,11 @@ export async function parsePayload(req: Request, maxBytes = MAX_BODY_BYTES, maxV
       throw new PayloadError(400, "invalid_form", "Malformed multipart body");
     }
     for (const [k, v] of form.entries()) if (typeof v === "string") entries.push([k, v]); // files are ignored
+  } else if (ct.startsWith("text/plain")) {
+    kind = "text";
+    entries.push(["text", new TextDecoder().decode(bytes)]);
   } else {
-    throw new PayloadError(415, "unsupported_media_type", "Use application/json, application/x-www-form-urlencoded or multipart/form-data");
+    throw new PayloadError(415, "unsupported_media_type", "Use application/json, application/x-www-form-urlencoded, multipart/form-data or text/plain");
   }
 
   const seen = new Map<string, string>();

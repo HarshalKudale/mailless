@@ -4,27 +4,35 @@ import type { Tone } from "../shared/severity";
 import { severityFromFields } from "../shared/severity";
 import { matchesRules, storedRules } from "./match";
 import { seal, unseal } from "./secret-box";
+import { hmac, toHex } from "./crypto";
+import { logDelivery } from "./delivery-log";
+import type { Original } from "./capture";
 
 /**
- * Pushing a copy of each new message to chat and push services: Discord, Slack, Telegram and ntfy.
+ * Pushing a copy of each new message to chat and push services (Discord, Slack, Telegram, ntfy), or on to any HTTPS
+ * endpoint as a webhook.
  *
  * The Worker is asked to call addresses a person typed in, so every one is checked hard before it is ever stored or used:
  * https only, no credentials, port, query or fragment in it, and the host must be exactly one of the service's own hosts (or,
- * for a self-hosted ntfy, an ordinary hostname that is not an IP address or a local name). Requests never follow redirects.
+ * for a self-hosted ntfy or a webhook, an ordinary hostname that is not an IP address or a local name). Requests never
+ * follow redirects.
  * Everything that identifies the destination (a webhook URL, a bot token, a topic) is a credential, so the whole config is
  * stored sealed and only a masked summary ever reaches the dashboard.
  */
 
-export const DESTINATION_TYPES: DestinationType[] = ["discord", "slack", "telegram", "ntfy"];
+export const DESTINATION_TYPES: DestinationType[] = ["discord", "slack", "telegram", "ntfy", "webhook"];
 export const MAX_DESTINATIONS_PER_INBOX = 5;
 const SEND_TIMEOUT_MS = 5000;
+/** A message that has already passed through this many forwards is going round in circles. */
+export const MAX_HOPS = 3;
 
 // ---- config validation ------------------------------------------------------------------------
 
 export type DestinationConfig =
   | { url: string } // discord, slack
   | { token: string; chat_id: string } // telegram
-  | { server: string; topic: string; token?: string }; // ntfy
+  | { server: string; topic: string; token?: string } // ntfy
+  | { url: string; secret?: string }; // webhook
 
 export type ParsedConfig = { ok: true; config: DestinationConfig; summary: string; defaultName: string } | { ok: false; message: string; field: string };
 const bad = (field: string, message: string): ParsedConfig => ({ ok: false, field, message });
@@ -48,14 +56,25 @@ const NTFY_TOPIC = /^[A-Za-z0-9_-]{1,64}$/;
 const NTFY_TOKEN = /^tk_[A-Za-z0-9]{8,64}$/;
 export const DEFAULT_NTFY_SERVER = "https://ntfy.sh";
 
+/** An ordinary public-looking hostname: no IP literals, no local names. */
+function publicHost(h: string): boolean {
+  if (!h.includes(".") || h.endsWith(".") || h.includes(":") || /^[\d.]+$/.test(h)) return false;
+  return !(h === "localhost" || /\.(local|localhost|internal|lan|home|corp|test)$/.test(h));
+}
+
+/** Anywhere on the public web over https. A query string is allowed: many receivers put their token there. */
+function webhookUrl(raw: unknown): URL | null {
+  if (typeof raw !== "string" || raw.length > 2000) return null;
+  let u: URL;
+  try { u = new URL(raw.trim()); } catch { return null; }
+  return u.protocol === "https:" && !u.username && !u.password && !u.hash && publicHost(u.hostname) ? u : null;
+}
+
 /** A self-hosted ntfy: an ordinary public-looking hostname, at the root. */
 function ntfyServer(raw: unknown): string | null {
   const u = plainHttps(raw);
   if (!u || u.pathname !== "/") return null;
-  const h = u.hostname;
-  if (!h.includes(".") || h.endsWith(".") || h.includes(":") || /^[\d.]+$/.test(h)) return null; // no IP literals
-  if (h === "localhost" || /\.(local|localhost|internal|lan|home|corp|test)$/.test(h)) return null;
-  return u.origin;
+  return publicHost(u.hostname) ? u.origin : null;
 }
 
 export function parseDestinationConfig(type: unknown, raw: unknown): ParsedConfig {
@@ -87,8 +106,15 @@ export function parseDestinationConfig(type: unknown, raw: unknown): ParsedConfi
       if (token && !NTFY_TOKEN.test(token)) return bad("token", "An ntfy access token starts with tk_.");
       return { ok: true, config: { server, topic, ...(token ? { token } : {}) }, summary: `ntfy · ${new URL(server).hostname}/${topic.slice(0, 3)}…`, defaultName: "ntfy" };
     }
+    case "webhook": {
+      const u = webhookUrl(c.url);
+      if (!u) return bad("url", "Use an https:// address with an ordinary hostname (no IP address, local name or password in it).");
+      const secret = typeof c.secret === "string" ? c.secret.trim() : "";
+      if (secret.length > 200) return bad("secret", "The signing secret is too long (max 200).");
+      return { ok: true, config: { url: u.toString(), ...(secret ? { secret } : {}) }, summary: `Webhook · ${u.host}${secret ? " · signed" : ""}`, defaultName: "Webhook" };
+    }
     default:
-      return bad("type", "Choose Discord, Slack, Telegram or ntfy.");
+      return bad("type", "Choose Discord, Slack, Telegram, ntfy or Webhook.");
   }
 }
 
@@ -104,6 +130,8 @@ export interface Notice {
   /** Opens the message in the dashboard. */
   url: string;
   at: number;
+  /** The message itself, for webhook destinations. Missing for a test. */
+  original?: Original;
 }
 
 const BODY_FIELDS = /^(message|body|text|report|summary|comments?|details|question|feedback|description|content)$/i;
@@ -152,8 +180,23 @@ const COLOR: Record<Tone | "none", number> = { danger: 0xdc2626, warn: 0xf59e0b,
 export interface OutboundRequest { url: string; init: { method: "POST"; headers: Record<string, string>; body: string } }
 const json = (extra: Record<string, string> = {}) => ({ "content-type": "application/json", ...extra });
 
+/** Headers from the sender that say what happened. Its signature headers are deliberately not among them. */
+const PASS_ON = ["x-github-event", "x-github-delivery", "x-gitlab-event", "x-razorpay-event-id"];
+
 export function buildRequest(type: DestinationType, cfg: DestinationConfig, n: Notice): OutboundRequest {
   switch (type) {
+    case "webhook": {
+      const o = n.original;
+      const headers: Record<string, string> = { "content-type": o?.contentType ?? "application/json", "user-agent": "MailLess-Webhook" };
+      if (o) {
+        for (const name of PASS_ON) if (o.headers[name]) headers[name] = o.headers[name];
+        headers["x-mailless-message-id"] = o.messageId;
+        headers["x-mailless-hops"] = String(hopsOf(o) + 1);
+        if (o.rebuilt) headers["x-mailless-rebuilt"] = "true";
+      }
+      const body = o?.body ?? JSON.stringify({ title: n.title, message: n.body, ...Object.fromEntries(n.fields) });
+      return { url: (cfg as { url: string }).url, init: { method: "POST", headers, body } };
+    }
     case "discord": {
       // 25 fields / 6000 characters in total is Discord's ceiling; staying far under it means a long message is shortened, never refused.
       const fields = n.fields.slice(0, 8).map(([k, v]) => ({ name: clip(k, 64), value: clip(v, 256), inline: v.length < 40 }));
@@ -206,9 +249,12 @@ export function buildRequest(type: DestinationType, cfg: DestinationConfig, n: N
 // ---- delivery ---------------------------------------------------------------------------------
 
 export type Outcome = { ok: true } | { ok: false; error: string };
-const fail = (error: string): Outcome => ({ ok: false, error: error.replace(/[\u0000-\u001f]+/g, " ").trim().slice(0, 200) });
+const fail = (error: string): { ok: false; error: string } => ({ ok: false, error: error.replace(/[\u0000-\u001f]+/g, " ").trim().slice(0, 200) });
 
-function interpret(type: DestinationType, status: number, text: string): Outcome {
+/** An outcome plus what actually came back, for the delivery history. */
+export interface Attempt { outcome: Outcome; status_code: number | null; snippet: string | null }
+
+function interpret(type: Exclude<DestinationType, "webhook">, status: number, text: string): Outcome {
   let body: Record<string, unknown> = {};
   try { body = JSON.parse(text) as Record<string, unknown>; } catch { /* plain text */ }
   const name = { discord: "Discord", slack: "Slack", telegram: "Telegram", ntfy: "ntfy" }[type];
@@ -225,27 +271,61 @@ function interpret(type: DestinationType, status: number, text: string): Outcome
   }
 }
 
+function hopsOf(o: Original | undefined): number {
+  return Math.max(0, Math.floor(Number(o?.headers["x-mailless-hops"]) || 0));
+}
+
+/** The first 500 characters of a response, without reading the rest of however much an endpoint sends. */
+async function snippetOf(res: Response): Promise<string> {
+  if (!res.body) return "";
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let out = "";
+  try {
+    while (out.length < 500) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      out += decoder.decode(value, { stream: true });
+    }
+  } catch { /* what arrived is enough */ }
+  void reader.cancel().catch(() => {});
+  return out.slice(0, 500);
+}
+
 /**
  * Sends one notice. Redirects are never followed (an allowed host must not be able to bounce the request elsewhere), a slow
- * service gives up after five seconds, and a network error or 5xx is tried once more. Error text never contains the config.
+ * service gives up after five seconds, and for chat and push a network error or 5xx is tried once more. A webhook is sent
+ * exactly once: the receiver may have acted on it, and Replay is there for the rest. Error text never contains the config.
  */
-export async function deliver(env: Env, type: DestinationType, cfg: DestinationConfig, notice: Notice): Promise<Outcome> {
+export async function attempt(env: Env, type: DestinationType, cfg: DestinationConfig, notice: Notice): Promise<Attempt> {
+  const none = (error: string): Attempt => ({ outcome: fail(error), status_code: null, snippet: null });
+  if (type === "webhook" && hopsOf(notice.original) >= MAX_HOPS) return none(`Not sent: this message has already been forwarded ${MAX_HOPS} times (a loop?).`);
   const req = buildRequest(type, cfg, notice);
+  const secret = type === "webhook" ? (cfg as { secret?: string }).secret : undefined;
+  if (secret) req.init.headers["x-mailless-signature"] = `sha256=${toHex(await hmac(secret, req.init.body))}`;
   // Only for local development and tests: swap the origin *after* the address passed validation, so the validators stay under test.
-  const target = env.NOTIFY_API_BASE ? new URL(new URL(req.url).pathname, env.NOTIFY_API_BASE).toString() : req.url;
-  let last: Outcome = fail("Couldn't reach the service.");
-  for (let attempt = 0; attempt < 2; attempt++) {
+  const to = new URL(req.url);
+  const target = env.NOTIFY_API_BASE ? new URL(to.pathname + to.search, env.NOTIFY_API_BASE).toString() : req.url;
+  let last = none("Couldn't reach the service.");
+  for (let i = 0; i < (type === "webhook" ? 1 : 2); i++) {
     try {
       const res = await fetch(target, { ...req.init, redirect: "manual", signal: AbortSignal.timeout(SEND_TIMEOUT_MS) });
-      if (res.status >= 300 && res.status < 400) return fail("The service answered with a redirect, which isn't followed.");
-      const outcome = interpret(type, res.status, (await res.text().catch(() => "")).slice(0, 500));
-      if (outcome.ok || res.status < 500) return outcome;
-      last = outcome;
+      if (res.status >= 300 && res.status < 400) return { outcome: fail("The service answered with a redirect, which isn't followed."), status_code: res.status, snippet: null };
+      const snippet = await snippetOf(res);
+      const outcome: Outcome = type === "webhook"
+        ? res.status >= 200 && res.status < 300 ? { ok: true } : fail(`The endpoint answered ${res.status}${snippet ? `: ${snippet.slice(0, 80)}` : "."}`)
+        : interpret(type, res.status, snippet);
+      last = { outcome, status_code: res.status, snippet: snippet || null };
+      if (outcome.ok || res.status < 500) return last;
     } catch (e) {
-      last = fail((e as Error)?.name === "TimeoutError" ? "Timed out after 5 seconds." : "Couldn't reach the service.");
+      last = none((e as Error)?.name === "TimeoutError" ? "Timed out after 5 seconds." : "Couldn't reach the service.");
     }
   }
   return last;
+}
+
+export async function deliver(env: Env, type: DestinationType, cfg: DestinationConfig, notice: Notice): Promise<Outcome> {
+  return (await attempt(env, type, cfg, notice)).outcome;
 }
 
 // ---- stored destinations ----------------------------------------------------------------------
@@ -266,20 +346,30 @@ export async function sealConfig(env: Env, id: string, cfg: DestinationConfig): 
   return seal(env, JSON.stringify(cfg), `dest:${id}`);
 }
 
-/** Sends to one stored destination and records how it went (only when it changed, to spare D1 writes). */
-export async function deliverRow(env: Env, r: DestinationRow, notice: Notice): Promise<Outcome> {
-  let outcome: Outcome;
+/**
+ * Sends to one stored destination and records how it went: on the destination (only when it changed, to spare D1 writes)
+ * and, given a message, in that message's delivery history.
+ */
+export async function deliverRow(env: Env, r: DestinationRow, notice: Notice, history?: { messageId: string; attempt: "auto" | "replay" }): Promise<Attempt> {
+  let result: Attempt;
   const opened = await unseal(env, r.config, `dest:${r.id}`);
   let cfg: DestinationConfig | null = null;
   try { cfg = opened ? (JSON.parse(opened) as DestinationConfig) : null; } catch { cfg = null; }
-  if (!cfg) outcome = fail("The saved settings can't be read. Remove this destination and add it again.");
-  else outcome = await deliver(env, r.type as DestinationType, cfg, notice);
+  if (!cfg) result = { outcome: fail("The saved settings can't be read. Remove this destination and add it again."), status_code: null, snippet: null };
+  else result = await attempt(env, r.type as DestinationType, cfg, notice);
+  const { outcome } = result;
+  if (history) {
+    await logDelivery(env, {
+      message_id: history.messageId, target_id: r.id, type: r.type as DestinationType, name: r.name, status_code: result.status_code,
+      success: outcome.ok, response_snippet: result.snippet ?? (outcome.ok ? null : outcome.error), attempt_type: history.attempt,
+    });
+  }
   const status = outcome.ok ? "ok" : "failed";
   if (r.last_status !== status || !outcome.ok) {
     await env.DB.prepare("UPDATE destinations SET last_status = ?, last_error = ?, last_at = ? WHERE id = ?")
       .bind(status, outcome.ok ? null : outcome.error, Date.now(), r.id).run().catch((e) => console.error("couldn't record a delivery result", e));
   }
-  return outcome;
+  return result;
 }
 
 /**
@@ -295,18 +385,19 @@ export async function notifyDestinations(env: Env, inboxId: string, notice: Noti
     return { attempted: 0, failed: 0 };
   }
   const due = rows.filter((r) => opts.ignoreRules || matchesRules(storedRules(r.rules) as MatchRule[], fields));
-  const results = await Promise.allSettled(due.map((r) => deliverRow(env, r, notice)));
+  const history = opts.messageId ? { messageId: opts.messageId, attempt: "auto" as const } : undefined;
+  const results = await Promise.allSettled(due.map((r) => deliverRow(env, r, notice, history)));
   if (opts.messageId && rows.length) {
     // One write with the whole list: a write per destination would have them overwriting each other.
     const record: Delivery[] = rows.map((r) => {
       const base = { type: r.type as DestinationType, name: r.name };
       const res = results[due.indexOf(r)];
       if (!res) return { ...base, status: "held" };
-      if (res.status === "fulfilled" && res.value.ok) return { ...base, status: "sent" };
-      return { ...base, status: "failed", error: res.status === "fulfilled" && !res.value.ok ? res.value.error : "Couldn't deliver." };
+      if (res.status === "fulfilled" && res.value.outcome.ok) return { ...base, status: "sent" };
+      return { ...base, status: "failed", error: res.status === "fulfilled" && !res.value.outcome.ok ? res.value.outcome.error : "Couldn't deliver." };
     });
     await env.DB.prepare("UPDATE messages SET deliveries = ? WHERE id = ?").bind(JSON.stringify(record), opts.messageId)
       .run().catch((e) => console.error("couldn't record where a message went", e));
   }
-  return { attempted: due.length, failed: results.filter((x) => x.status === "rejected" || !x.value.ok).length };
+  return { attempted: due.length, failed: results.filter((x) => x.status === "rejected" || !x.value.outcome.ok).length };
 }

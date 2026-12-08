@@ -1,7 +1,8 @@
 import { Fragment, useEffect, useRef, useState } from "react";
 import { MessageBody } from "@/components/message-body";
+import { DeliveryPanel } from "@/components/delivery-panel";
 import { Link } from "react-router-dom";
-import { ArrowLeft, AlertTriangle, FlaskConical, Forward, Globe, KeyRound, Loader2, MailOpen, Reply, ShieldAlert, ShieldCheck, Star, Trash2 } from "lucide-react";
+import { Archive, ArchiveRestore, ArrowLeft, AlertTriangle, FlaskConical, Forward, Globe, KeyRound, Loader2, MailOpen, Reply, ShieldAlert, ShieldCheck, Star, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -30,7 +31,7 @@ export function MessageReader({ id, inboxes, onClose }: { id: string; inboxes: I
   const inbox = inboxes.find((i) => i.id === m?.inbox_id);
   const [confirmDelete, setConfirmDelete] = useState(false);
 
-  const patch = useApiMutation((body: { read?: boolean; starred?: boolean; spam?: boolean }) => api(`/messages/${id}`, { method: "PATCH", body }), MAIL_KEYS);
+  const patch = useApiMutation((body: { read?: boolean; starred?: boolean; spam?: boolean; archived?: boolean }) => api(`/messages/${id}`, { method: "PATCH", body }), MAIL_KEYS);
   const del = useApiMutation(() => api(`/messages/${id}`, { method: "DELETE" }), MAIL_KEYS);
   const forward = useApiMutation(() => api<{ forward_to: string[] }>(`/messages/${id}/forward`, { method: "POST" }), MAIL_KEYS);
 
@@ -65,6 +66,9 @@ export function MessageReader({ id, inboxes, onClose }: { id: string; inboxes: I
   const moveSpam = async (toSpam: boolean) => {
     try { await patch.mutateAsync({ spam: toSpam }); toast.success(toSpam ? "Moved to Spam" : "Moved to the inbox"); onClose(); } catch (e) { toast.error((e as Error).message); }
   };
+  const archive = async (archived: boolean) => {
+    try { await patch.mutateAsync({ archived }); toast.success(archived ? "Archived" : "Moved to the inbox"); onClose(); } catch (e) { toast.error((e as Error).message); }
+  };
   const runForward = async () => {
     try { const r = await forward.mutateAsync(undefined as never); toast.success(`Copy sent to ${r.forward_to.join(", ")}`); } catch (e) { toast.error((e as Error).message); }
   };
@@ -78,6 +82,7 @@ export function MessageReader({ id, inboxes, onClose }: { id: string; inboxes: I
         {canForward && <IconAction label="Email a copy now" onClick={runForward} disabled={forward.isPending}>{forward.isPending ? <Loader2 className="animate-spin" /> : <Forward />}</IconAction>}
         {!spam && <IconAction label={m.starred ? "Remove star" : "Star"} onClick={() => patch.mutate({ starred: !m.starred })}><Star className={m.starred ? "fill-amber-400 text-amber-500" : ""} /></IconAction>}
         {!spam && <IconAction label="Mark as unread" onClick={() => { patch.mutate({ read: false }); onClose(); }}><MailOpen /></IconAction>}
+        {!spam && <IconAction label={m.archived ? "Move to inbox" : "Archive"} onClick={() => void archive(!m.archived)} disabled={patch.isPending}>{m.archived ? <ArchiveRestore /> : <Archive />}</IconAction>}
         {!spam && <IconAction label="Mark as spam" onClick={() => void moveSpam(true)} disabled={patch.isPending}><ShieldAlert /></IconAction>}
         {spam && m.error_code !== "invalid_signature" && <IconAction label="Not spam" onClick={() => void moveSpam(false)} disabled={patch.isPending}><ShieldCheck /></IconAction>}
         <IconAction label="Delete" onClick={() => setConfirmDelete(true)}><Trash2 /></IconAction>
@@ -124,12 +129,16 @@ export function MessageReader({ id, inboxes, onClose }: { id: string; inboxes: I
               </span>
             </p>
           )}
-          {notSent.length > 0 && (
+          {notSent.length > 0 && !data?.delivery_log?.length && (
             <Alert variant="destructive"><AlertTriangle /><AlertTitle>Didn't reach {notSent.map((d) => d.name).join(", ")}</AlertTitle>
               <AlertDescription>{notSent.map((d, i) => <p key={i}>{d.name}: {d.error}</p>)}</AlertDescription></Alert>
           )}
 
           <MessageBody key={m.id} m={m} />
+
+          <DeliveryPanel m={m} log={data?.delivery_log ?? []} />
+
+          <Headers headers={m.headers ?? {}} />
 
           <Details m={m} />
         </article>
@@ -148,10 +157,24 @@ export function MessageReader({ id, inboxes, onClose }: { id: string; inboxes: I
   );
 }
 
+/** What the sender's request said about itself: handy when a signature or an event type isn't what you expected. */
+function Headers({ headers }: { headers: Record<string, string> }) {
+  const rows = Object.entries(headers);
+  if (!rows.length) return null;
+  return (
+    <details className="rounded-lg border text-sm">
+      <summary className="cursor-pointer select-none px-4 py-2 text-xs font-medium text-muted-foreground">Headers</summary>
+      <dl className="grid gap-x-3 gap-y-1.5 border-t px-4 py-3 font-mono text-xs sm:grid-cols-[180px_1fr]">
+        {rows.map(([k, v]) => (<Fragment key={k}><dt className="break-all text-muted-foreground">{k}</dt><dd className="min-w-0 break-all">{v}</dd></Fragment>))}
+      </dl>
+    </details>
+  );
+}
+
 function Details({ m }: { m: MessageRecord }) {
   const rows: [string, React.ReactNode][] = [
     ["Received via", <span className="inline-flex items-center gap-1">{m.auth_via === "api_key" || m.auth_via === "url_key" || m.auth_via === "signature" ? <KeyRound className="size-3.5" /> : <Globe className="size-3.5" />}{({ api_key: "API key", url_key: "URL key", signature: "Signed webhook", dashboard: "Dashboard" } as Record<string, string>)[m.auth_via ?? ""] ?? "Website form"}</span>],
-    ...(m.content_type ? [["Format", m.content_type === "json" ? "JSON" : "Form fields"] as [string, React.ReactNode]] : []),
+    ...(m.content_type ? [["Format", m.content_type === "json" ? "JSON" : m.content_type === "text" ? "Plain text" : "Form fields"] as [string, React.ReactNode]] : []),
     ...(m.event ? [["Event", <span className="break-all font-mono text-xs">{m.event}</span>] as [string, React.ReactNode]] : []),
     ...(m.origin ? [["Website", <span className="break-all">{m.origin}</span>] as [string, React.ReactNode]] : []),
     ...(m.country ? [["Country", m.country] as [string, React.ReactNode]] : []),

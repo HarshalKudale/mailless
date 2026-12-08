@@ -1,6 +1,6 @@
 import { useInfiniteQuery, useQuery, useMutation, useQueryClient, type UseQueryOptions } from "@tanstack/react-query";
 import type {
-  Analytics, ApiKey, Destination, DestinationAddress, Inbox, InboxWithStats, InstanceInfo, MessageRecord, ResendDomain, SendingDomain, SessionInfo,
+  Analytics, ApiKey, DeliveryLog, Destination, DestinationAddress, Inbox, InboxWithStats, InstanceInfo, MessageRecord, ResendDomain, SendingDomain, SessionInfo,
 } from "@shared/types";
 
 export class ApiError extends Error {
@@ -42,7 +42,7 @@ export const useInbox = (id: string) => q<{ inbox: Inbox; keys: ApiKey[]; destin
 export const useAnalytics = (range: string, inbox?: string) =>
   q<{ analytics: Analytics }>(["analytics", range, inbox ?? "all"], `/analytics?range=${range}${inbox ? `&inbox=${inbox}` : ""}`);
 
-export type Folder = "inbox" | "starred" | "spam";
+export type Folder = "inbox" | "starred" | "spam" | "archived" | "all";
 export interface MessageFilters { inbox?: string; folder?: Folder; unread?: boolean; search?: string }
 export interface MessagePage { messages: MessageRecord[]; next_before: number | null }
 /** The message list, newest first, loading older pages on demand. Re-checks every 20 s so new mail shows up. */
@@ -65,7 +65,7 @@ export function useMessages(f: MessageFilters) {
   });
 }
 export const useMessage = (id: string | null) =>
-  useQuery<{ message: MessageRecord }>({ queryKey: ["message", id], queryFn: () => api(`/messages/${id}`), enabled: !!id, retry: false });
+  useQuery<{ message: MessageRecord; delivery_log: DeliveryLog[] }>({ queryKey: ["message", id], queryFn: () => api(`/messages/${id}`), enabled: !!id, retry: false });
 
 /** Everything that depends on what's in the mailbox. */
 export const MAIL_KEYS: unknown[][] = [["messages"], ["message"], ["inboxes"], ["analytics"]];

@@ -30,7 +30,7 @@ truth, and a failed email never loses a message.
 Every inbox is just a URL that accepts a POST. Make a **server** inbox, give its URL and secret key to an automation, a CI job or a cron script, and it gets its own inbox for reports and notifications.
 
 ```bash
-curl -X POST https://YOUR-WORKER.workers.dev/v1/send/INBOX_ID \
+curl -X POST https://YOUR-WORKER.workers.dev/v1/in/INBOX_ID \
   -H "Authorization: Bearer cmfr_…" -H "Content-Type: application/json" \
   -d '{"title":"Nightly report","message":"All 42 checks passed.","results":{"passed":42,"failed":0}}'
 ```
@@ -46,16 +46,17 @@ Three ways in, for a server inbox (all under **Connect**):
 | Way | Use it for | Notes |
 | --- | --- | --- |
 | **Send key** in `Authorization: Bearer …` | Your own code, CI, scripts | The default. |
-| **Signed webhooks** | GitHub, and anything following [Standard Webhooks](https://github.com/standard-webhooks/standard-webhooks) (Svix, Resend and others) | You choose the scheme on the inbox; the sender can't pick a weaker one. The secret is stored encrypted and shown once. A request carrying a signature is checked and **never** falls back to another credential if it fails. Signed bodies up to 512 KB are accepted. |
-| **URL key** (`…/v1/send/ID?key=cmfr_…`) | Services that can only call a URL | A separate kind of key: it can post but not read, doesn't work in a header, and can be revoked on its own. Web addresses end up in logs and provider dashboards, so use it only when nothing else works. |
+| **Signed webhooks** | GitHub, Stripe, Razorpay (or any HMAC-SHA256 of the body), and anything following [Standard Webhooks](https://github.com/standard-webhooks/standard-webhooks) (Svix, Resend and others) | You choose the scheme on the inbox; the sender can't pick a weaker one. The secret is stored encrypted and shown once. A request carrying a signature is checked and **never** falls back to another credential if it fails. Signed bodies up to 512 KB are accepted. |
+| **URL key** (`…/v1/in/ID?key=cmfr_…`) | Services that can only call a URL | A separate kind of key: it can post but not read, doesn't work in a header, and can be revoked on its own. Web addresses end up in logs and provider dashboards, so use it only when nothing else works. |
 
 - **Failed signatures are kept.** The sender gets a `401`, and the attempt is stored in **Spam** as "Signature failed" with the reason (mismatch, malformed header, stale timestamp), so you can see why a webhook isn't arriving. What's kept is unverified and never emailed; at most 30 per inbox per hour are stored. Requests with no credentials at all, or a wrong API key, are refused without being stored.
 - **GitHub:** turn on signed webhooks under **Connect → GitHub or similar**, then in GitHub: Settings → Webhooks → Payload URL = the inbox address, Secret = the one MailLess generated (not a send key). Either content type works. GitHub's signature has no timestamp, so a captured request could be replayed.
 - **Limits don't apply to verified payloads:** a request with a valid signature skips *max length per field* and *max links* (a GitHub payload carries dozens of links). The other filters and the rate limits still apply, and they see the whole payload.
-- **What's kept:** at most about 64 KB of text per message. Longer fields from a signed payload are cut short and marked, so a large delivery can't fill your database.
+- **What's kept:** at most about 64 KB of text per message. Longer fields from a signed payload are cut short and marked. For server inboxes the original request body is also kept, compressed, for replays (at most 64 KB compressed; bodies over 256 KB aren't kept), so a large delivery can't fill your database.
 - **Long messages are compressed.** The database keeps a gzipped copy plus a preview of about 2 KB. Opening, forwarding, reading and exporting give you the whole message; the list and **search** only look at the preview. (In a webhook's nested objects the preview picks out titles, names and text rather than ids and links.)
 - **Standard Webhooks:** the sender sends `webhook-id`, `webhook-timestamp` and `webhook-signature` (`v1,<base64>`); requests older than 5 minutes are refused. Paste the `whsec_…` secret your provider gave you, or let MailLess generate one.
-- Stripe's own signature format isn't supported yet.
+- **Stripe:** choose *Stripe*, add the inbox address as an endpoint in Stripe and paste the `whsec_…` secret Stripe shows. Requests older than 5 minutes are refused.
+- **Razorpay and others:** choose *HMAC-SHA256*. The hex HMAC of the raw body is read from `X-Razorpay-Signature`, `X-Signature-256`, `X-Signature` or `X-Webhook-Signature`. Like GitHub's, it has no timestamp.
 
 ## Kinds of inbox
 
@@ -67,21 +68,29 @@ When you create an inbox you say what it is for. The kind starts you off with se
 | **Webhook** | Secret keys, nothing required, no honeypot, no link limit, long fields allowed | The source (`source`, `service`, `app`…, else the inbox name) and a coloured badge from `status` / `level` / `severity` (error, warn, ok…) |
 | **General** | Your choice of browser or key posting, nothing required | Plain messages |
 
-## Chat and push destinations
+## Chat, push and webhook destinations
 
-Under an inbox's **Forward** tab, **Chat and push** can send each new message to **Discord**, **Slack**, **Telegram** or **ntfy** (push to your phone), next to or instead of email. Up to 5 per inbox, each with its own on/off switch, a **Test** button and optional **conditions**.
+Under an inbox's **Forward** tab, **Chat, push and webhooks** can send each new message to **Discord**, **Slack**, **Telegram**, **ntfy** (push to your phone) or **your own HTTPS endpoint**, next to or instead of email. Up to 5 per inbox, each with its own on/off switch, a **Test** button and optional **conditions**.
 
 - **Conditions** ("send only when `status` is `error`") are a short list of checks on a message's fields (is, is not, contains, doesn't contain, is filled in); capitals don't matter. Leave them empty to send everything. A destination needs all of its conditions to hold; for email copies you choose between *every condition* and *any one*.
 - **Where it went** is kept on each message: the list shows the addresses and destinations it was forwarded to, and an opened message says when conditions held it back or a destination failed. Messages received before this was added show only their email result.
-- **Safety:** only the services' own addresses are accepted (a Discord webhook must really be on discord.com, and so on), requests never follow redirects, and every webhook address, bot token and topic is stored encrypted and never shown again. Text from strangers can't ping `@everyone` or format your chat.
+- **Safety:** for chat and push, only the services' own addresses are accepted (a Discord webhook must really be on discord.com, and so on). A webhook can be any public `https://` hostname (no IP addresses or local names, and not this MailLess itself). Requests never follow redirects, and every webhook address, bot token and topic is stored encrypted and never shown again. Text from strangers can't ping `@everyone` or format your chat.
 - **What's sent:** the headline (`title`), the text (`message`) and the other fields, with a colour or priority from `status` / `level` / `severity`. Spam, filtered messages and failed signatures are never sent.
-- A failing destination never affects the sender or your email copy. It shows as failing on the destination and in the inbox header, with the service's reason. There is no automatic retry beyond one quick second attempt, and destinations are not notified of old messages.
+- A failing destination never affects the sender or your email copy. It shows as failing on the destination and in the inbox header, with the service's reason. There is no automatic retry beyond one quick second attempt for chat and push (a webhook is sent exactly once); use **Replay** for the rest.
 - **ntfy:** topics on ntfy.sh are public, so use the generated long random one.
+
+### Webhooks and replay
+
+- A **webhook** destination gets the body as the sender sent it, with its `Content-Type` and event headers (`X-GitHub-Event`, `X-Razorpay-Event-Id`…), plus `X-MailLess-Message-Id` and, if you set a secret, `X-MailLess-Signature: sha256=<hex HMAC-SHA256 of the body>`. The sender's keys and signatures are not passed on.
+- The body is **rebuilt as JSON** from the stored fields (values become text; marked `X-MailLess-Rebuilt: true`) for website forms, for inboxes with an *allowed fields* filter, for multipart bodies, bodies over 256 KB (or over 64 KB once compressed, on replay only), and for messages received before this existed.
+- Every attempt is listed on the message under **Deliveries**, with the status code and the start of the response. **Replay** sends it again to that destination. A script can do the same with `POST /api/admin/messages/:id/replay` (dashboard session), with `{"target_id":"…"}` or `{}` for every enabled webhook.
+- A message that has already been forwarded 3 times between MailLess inboxes is not sent on again.
 
 ## Reading and exporting
 
 - **Each message is laid out for what it is.** A website form shows who wrote, their message and the other fields. A GitHub event gets a title ("Issue opened: #12 …"), the repository, labels, the text and a link. Nested JSON from anything else opens as a tree, with the raw JSON one click away. Links are never clickable in Spam.
-- **Select messages** in the list (hover the avatar for a checkbox) to mark them read or unread, or delete them in bulk.
+- **Tabs:** Inbox, Unread, All, Archived and Spam. **Archive** takes a message out of the inbox without deleting it; retention still applies.
+- **Select messages** in the list (hover the avatar for a checkbox) to mark them read or unread, archive or delete them in bulk.
 - **Export** to CSV or JSON from an inbox's **Settings** tab, or everything from **Account settings → General**. The CSV has one column per field ever posted, opens in a spreadsheet, and cells that start with `=`, `+`, `-` or `@` get a leading `'` so a stranger's text can't run as a formula. The file contains no keys, tokens, secrets or posting addresses. It is built in your browser, so a large export costs the Worker almost nothing.
 - **Read over REST.** Create a **read key** on an inbox (its **Connect** tab) and a script can use the inbox as a queue:
 
@@ -97,12 +106,12 @@ Under an inbox's **Forward** tab, **Chat and push** can send each new message to
 
 ## What you get
 
-- **Inboxes**: one per form or app, each with its own address (`POST /v1/send/:id`), keys, allowed websites, limits and filters.
+- **Inboxes**: one per form or app, each with its own address (`POST /v1/in/:id`), keys, allowed websites, limits and filters.
 - **A mail client for them**: all-inboxes view, per-inbox view, unread / starred / spam, search, mark all read, reply, delete. Works on a phone.
 - **Spam you can correct**: *Mark as spam* moves a message out of the inbox, *Not spam* brings a wrongly caught one back (it isn't forwarded automatically; use **Email a copy now**). Failed signature checks can't be brought back.
 - **No Cloudflare token needed to start.** Deploy, set a password, create an inbox, paste the snippet. That's it.
 - **Optional forwarding** under each inbox's **Forward** tab. Today that is email, sent with either **Cloudflare Email** or **Resend** (see below). Other destinations can sit next to it later.
-- **Ingest API**: JSON, `application/x-www-form-urlencoded` or `multipart/form-data` (a plain HTML `<form>` works).
+- **Ingest API**: JSON, `application/x-www-form-urlencoded`, `multipart/form-data` (a plain HTML `<form>` works) or `text/plain`.
 - **Spam protection**: honeypot, Turnstile, origin allow-list, rate limits, daily cap and content filters. Blocked messages go to **Spam**, not to you.
 - **Insights**: volume over time, what was blocked, how email copies went, top websites and countries.
 - Light and dark mode.
@@ -117,7 +126,7 @@ and use the same inboxes. Download the APK from its [latest release](https://git
 1. Click **Deploy to Cloudflare** above. The form lets you name the Worker and D1 database. There are no secrets to enter.
 
    Everything else is set up from the dashboard (your password on first launch, retention under *Settings*) or, for Zero Trust, as Worker variables afterwards: see [Zero Trust](#gate-the-dashboard-with-zero-trust).
-   The D1 database is created during the deploy, and the Worker creates its own tables on the first request (no migration step to run). Old messages are purged by the Worker itself (at most every 12 h, piggybacking on traffic): no cron needed.
+   The D1 database is created during the deploy, and the Worker creates its own tables on the first request (no migration step to run). Old messages are purged by a daily cron trigger (02:00 UTC), and also at most every 12 h while there is traffic. Cloudflare limits how many cron triggers an account can have; if the deploy refuses it, delete `triggers` from `wrangler.jsonc`.
 2. Open your Worker URL.
 
    **Choose your password.** The first screen asks you to pick one (at least 12 characters). Do it right after deploying: until a password is set, whoever opens the page first chooses it. An unclaimed dashboard can't do anything harmful, but you'd be locked out of your own instance. The password is stored as a salted hash in your D1 database, and you can change it under *Account settings → Dashboard access*.
@@ -188,14 +197,14 @@ Pushing rebuilds your Worker, usually within a minute.
 
 ## Sending to an inbox
 
-An inbox is either **browser** (a public form on your website) or **server** (your backend). Pick per inbox. Each inbox has a random address, `POST /v1/send/<inbox id>`, shown in its *Connect* tab with a ready-made snippet.
+An inbox is either **browser** (a public form on your website) or **server** (your backend). Pick per inbox. Each inbox has a random address, `POST /v1/in/<inbox id>`, shown in its *Connect* tab with a ready-made snippet. The original `/v1/send/<inbox id>` works the same, except that it answers `200` where `/v1/in` answers `201`.
 
 ### Server mode: API key
 
 Keys are generated by the dashboard, shown once, and stored only as SHA-256 hashes. Rotate by creating a new key before revoking the old one.
 
 ```bash
-curl -X POST https://YOUR-WORKER.workers.dev/v1/send/INBOX_ID \
+curl -X POST https://YOUR-WORKER.workers.dev/v1/in/INBOX_ID \
   -H "Authorization: Bearer cmfr_…" \
   -H "Content-Type: application/json" \
   -d '{"name":"Ada","email":"ada@example.com","message":"Hello!"}'
@@ -204,7 +213,7 @@ curl -X POST https://YOUR-WORKER.workers.dev/v1/send/INBOX_ID \
 ### Browser mode: static sites
 
 ```html
-<form action="https://YOUR-WORKER.workers.dev/v1/send/INBOX_ID" method="POST">
+<form action="https://YOUR-WORKER.workers.dev/v1/in/INBOX_ID" method="POST">
   <input name="name" required>
   <input name="email" type="email" required>
   <textarea name="message" required></textarea>
@@ -218,7 +227,7 @@ curl -X POST https://YOUR-WORKER.workers.dev/v1/send/INBOX_ID \
 
 ### Responses
 
-`200 {"ok":true,"id":"…"}` (the message is in the inbox) · `401` bad key · `403` origin/paused/Turnstile · `404` unknown inbox · `413/415` bad payload ·
+`201 {"ok":true,"id":"…"}` (the message is in the inbox; `200` on `/v1/send`) · `401` bad key · `403` origin/paused/Turnstile · `404` unknown inbox · `413/415` bad payload ·
 `422 {"error":{"code","message"}}` filter rejected (validation messages are safe to show users) · `429` rate/daily limit (+`Retry-After`).
 A failed email copy is **not** an error here: the message is stored and you see it in the dashboard.
 
@@ -234,7 +243,7 @@ Public form endpoints can't be made "secret" — anything in a browser can be co
 | **Origin allow-list + CORS** (exact or `https://*.example.com`, never `*`) | Other *websites* and browsers embedding your endpoint. **Not** `curl`, which can fake `Origin`. | browser |
 | **Honeypot field** | Naive form-filling bots (they get a fake success; it's stored, never emailed) | browser |
 | **Cloudflare Turnstile** (per-inbox secret) | Scripts that copied the endpoint from dev tools — the only control that does | browser |
-| **Rate limits** — per visitor/key + daily cap | Floods | both |
+| **Rate limits** — at the edge (300 a minute per inbox, and per visitor on website forms; counted per Cloudflare location), per visitor/key, and a daily cap | Floods | both |
 | **Filters** — required/allowed fields, max length, max links, keywords, email-domain and IP blocklists | Spam content | both |
 | **Sanitisation** | Header injection (CR/LF stripped from subject/names), HTML injection (every value escaped in forwarded email, rendered as plain text in the dashboard), prototype pollution, oversized bodies (64 KiB / 50 fields), bidi/control characters | both |
 | **Forwarded copies: From = your domain, submitter in Reply-To** | DMARC failures / spoofing | both |

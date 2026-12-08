@@ -104,7 +104,7 @@ export default function InboxSettings() {
             <CardContent><EmailCopies d={d} set={set} /></CardContent>
           </Card>
           <Card>
-            <CardHeader><CardTitle className="text-base">Chat and push</CardTitle><CardDescription>Optional. Also send new messages to Discord, Slack, Telegram or your phone (ntfy); each destination can have its own conditions. Spam and rejected requests are never sent.</CardDescription></CardHeader>
+            <CardHeader><CardTitle className="text-base">Chat, push and webhooks</CardTitle><CardDescription>Optional. Also send new messages to Discord, Slack, Telegram, your phone (ntfy) or your own HTTPS endpoint; each destination can have its own conditions. Spam and rejected requests are never sent.</CardDescription></CardHeader>
             <CardContent><DestinationsSection inboxId={m.id} destinations={data!.destinations ?? []} /></CardContent>
           </Card>
         </TabsContent>

@@ -33,7 +33,7 @@ export function parseJson(v: string): object | null {
 
 /** The fields with their structure back. A form post has none: whatever was typed stays text. */
 export function toData(fields: Fields, contentType?: string | null): [string, unknown][] {
-  return fields.map(([k, v]) => [k, contentType === "form" ? v : parseJson(v) ?? v]);
+  return fields.map(([k, v]) => [k, contentType === "form" || contentType === "text" ? v : parseJson(v) ?? v]);
 }
 
 export function sourceOf(m: MessageShape): Source {

@@ -26,6 +26,7 @@ export const MIGRATIONS: { version: number; run: (db: D1Database) => Promise<voi
   { version: 7, run: addForwardRecord },
   { version: 8, run: addPackedPayload },
   { version: 9, run: addMessageKind },
+  { version: 10, run: addDeliveryHistory },
 ];
 
 const VERSION_KEY = "schema_version";
@@ -171,6 +172,32 @@ export async function addPackedPayload(db: D1Database): Promise<void> {
 export async function addMessageKind(db: D1Database): Promise<void> {
   const have = await columnsOf(db, "messages");
   for (const column of ["content_type", "event"]) if (!have.has(column)) await db.prepare(`ALTER TABLE messages ADD COLUMN ${column} TEXT`).run();
+}
+
+/**
+ * Version 10: archiving, what is needed to replay a message (a few request headers and the body as sent), and a history
+ * of every delivery attempt. Plain new columns and a new table: nothing existing is rewritten.
+ */
+export async function addDeliveryHistory(db: D1Database): Promise<void> {
+  const have = await columnsOf(db, "messages");
+  for (const column of ["headers TEXT", "raw_gz TEXT", "archived_at INTEGER"]) {
+    if (!have.has(column.split(" ")[0])) await db.prepare(`ALTER TABLE messages ADD COLUMN ${column}`).run();
+  }
+  await db.batch([
+    db.prepare(`CREATE TABLE IF NOT EXISTS delivery_logs (
+      id               TEXT PRIMARY KEY,
+      message_id       TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+      target_id        TEXT,                 -- destinations.id; NULL for an email copy
+      type             TEXT NOT NULL,
+      name             TEXT NOT NULL,        -- as it was named then, so history survives removing the destination
+      status_code      INTEGER,
+      success          INTEGER NOT NULL,
+      response_snippet TEXT,
+      attempt_type     TEXT NOT NULL CHECK (attempt_type IN ('auto','replay')),
+      created_at       INTEGER NOT NULL
+    )`),
+    db.prepare("CREATE INDEX IF NOT EXISTS idx_delivery_logs_message ON delivery_logs(message_id, created_at DESC)"),
+  ]);
 }
 
 export async function addSigning(db: D1Database): Promise<void> {

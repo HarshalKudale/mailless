@@ -12,7 +12,7 @@ export async function markSpam(env: Env, ids: string[]): Promise<number> {
   let moved = 0;
   for (const part of slices(ids)) {
     const res = await env.DB.prepare(
-      `UPDATE messages SET status = 'filtered', error_code = 'marked_spam', error_message = 'Marked as spam in the dashboard' WHERE status = 'received' AND id IN (${marks(part)})`,
+      `UPDATE messages SET status = 'filtered', archived_at = NULL, error_code = 'marked_spam', error_message = 'Marked as spam in the dashboard' WHERE status = 'received' AND id IN (${marks(part)})`,
     ).bind(...part).run();
     moved += res.meta.changes;
   }

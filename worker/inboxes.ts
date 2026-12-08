@@ -5,6 +5,7 @@ import { isEmail, normalizeFilters } from "./filters";
 import { normalizeOrigin } from "./origins";
 import { isValidFieldName } from "./payload";
 import { parseRules, storedRules } from "./match";
+import { SIGNING_SCHEMES } from "./signing";
 
 /** A row of the `mappings` table (the table behind inboxes; see the naming note in schema.ts). */
 export interface InboxRow {
@@ -79,7 +80,7 @@ export function rowToInbox(r: InboxRow): InternalInbox {
     _signing_secret: r.signing_secret ?? "",
     forward_rules: storedRules(r.forward_rules ?? "[]"),
     forward_match: r.forward_match === "any" ? "any" : "all",
-    signing_scheme: r.mode === "server" && (r.signing_scheme === "github" || r.signing_scheme === "standard") && r.signing_secret ? r.signing_scheme : "",
+    signing_scheme: (r.mode === "server" && r.signing_secret && SIGNING_SCHEMES.find((s) => s === r.signing_scheme)) || "",
     signing_configured: r.mode === "server" && !!r.signing_scheme && !!r.signing_secret,
   };
 }
@@ -107,7 +108,7 @@ export async function listInboxesWithStats(env: Env): Promise<InboxWithStats[]> 
     await env.DB.prepare(
       `SELECT mapping_id,
          SUM(status = 'received') AS total,
-         SUM(status = 'received' AND read_at IS NULL) AS unread,
+         SUM(status = 'received' AND read_at IS NULL AND archived_at IS NULL) AS unread,
          SUM(status <> 'received') AS spam,
          SUM(status = 'received' AND forward_status = 'failed') AS forward_failed,
          MAX(CASE WHEN status = 'received' THEN created_at END) AS last_at
