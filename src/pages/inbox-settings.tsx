@@ -26,7 +26,7 @@ export default function InboxSettings() {
   const qc = useQueryClient();
   const [params, setParams] = useSearchParams();
   const rawTab = params.get("tab");
-  const tab = rawTab === "forwarding" || rawTab === "email" ? "forward" : (rawTab ?? "connect"); // (this tab used to be called Email Copies, then Email)
+  const tab = rawTab === "forwarding" || rawTab === "email" || rawTab === "forward" ? "relay" : (rawTab ?? "connect"); // (earlier names of this tab)
   const { data, isLoading } = useInbox(id);
   const { data: instance } = useInstance();
   const [d, setD] = useState<Draft | null>(null);
@@ -90,7 +90,7 @@ export default function InboxSettings() {
       <Tabs value={tab} onValueChange={(v) => setParams({ tab: v }, { replace: true })}>
         <TabsList>
           <TabsTrigger value="connect">Connect</TabsTrigger>
-          <TabsTrigger value="forward">Forward</TabsTrigger>
+          <TabsTrigger value="relay">Relay</TabsTrigger>
           <TabsTrigger value="settings">Settings</TabsTrigger>
         </TabsList>
 
@@ -98,13 +98,14 @@ export default function InboxSettings() {
           <ConnectPanel key={m.id} inbox={m} keys={data!.keys} baseUrl={baseUrl} fresh={fresh} setFresh={(p) => setFresh((f) => ({ ...f, ...p }))} />
         </TabsContent>
 
-        <TabsContent value="forward" className="space-y-6 pt-4">
+        <TabsContent value="relay" className="space-y-6 pt-4">
+          <p className="text-sm text-muted-foreground">The inbox keeps every message. A relay also sends new ones on, all of them or only those matching its conditions. Spam is never relayed. If a relay fails it is tried again at once, after 5 minutes and after 30 more; after that, retry it from the message.</p>
           <Card>
-            <CardHeader><CardTitle className="text-base">Email</CardTitle><CardDescription>Optional. The inbox keeps every message; this also emails a copy of new ones, all of them or only those that match your conditions. Changes here are saved with “Save changes”.</CardDescription></CardHeader>
+            <CardHeader><CardTitle className="text-base">Email</CardTitle><CardDescription>Emails a copy through Cloudflare or Resend. Changes here are saved with “Save changes”.</CardDescription></CardHeader>
             <CardContent><EmailCopies d={d} set={set} /></CardContent>
           </Card>
           <Card>
-            <CardHeader><CardTitle className="text-base">Chat, push and webhooks</CardTitle><CardDescription>Optional. Also send new messages to Discord, Slack, Telegram, your phone (ntfy) or your own HTTPS endpoint; each destination can have its own conditions. Spam and rejected requests are never sent.</CardDescription></CardHeader>
+            <CardHeader><CardTitle className="text-base">Chat, push and webhooks</CardTitle><CardDescription>Discord, Slack, Telegram, your phone (ntfy) or your own HTTPS endpoint. Each can have its own conditions.</CardDescription></CardHeader>
             <CardContent><DestinationsSection inboxId={m.id} destinations={data!.destinations ?? []} /></CardContent>
           </Card>
         </TabsContent>
@@ -113,7 +114,7 @@ export default function InboxSettings() {
           <Card><CardHeader><CardTitle className="text-base">General</CardTitle></CardHeader><CardContent><BasicsSection d={d} set={set} formId={m.slug} /></CardContent></Card>
           {m.mode === "browser" && <Card><CardHeader><CardTitle className="text-base">Spam protection</CardTitle><CardDescription>Keeps bots and other websites out of your form.</CardDescription></CardHeader><CardContent><WebsiteSection d={d} set={set} /></CardContent></Card>}
           <Card><CardHeader><CardTitle className="text-base">Limits</CardTitle><CardDescription>Stops floods and oversized messages.</CardDescription></CardHeader><CardContent><LimitsSection d={d} set={set} /></CardContent></Card>
-          <Card><CardHeader><CardTitle className="text-base">Filters</CardTitle><CardDescription>Messages these reject go to Spam. Which messages get emailed is set on the Forward tab.</CardDescription></CardHeader><CardContent><FiltersSection d={d} set={set} /></CardContent></Card>
+          <Card><CardHeader><CardTitle className="text-base">Filters</CardTitle><CardDescription>Messages these reject go to Spam. Which messages get relayed is set on the Relay tab.</CardDescription></CardHeader><CardContent><FiltersSection d={d} set={set} /></CardContent></Card>
           <Card><CardHeader><CardTitle className="text-base">Subject, replies and storage</CardTitle></CardHeader><CardContent><ContentSection d={d} set={set} /></CardContent></Card>
           <ExportCard inboxId={m.id} inboxName={m.name} />
           <Card className="border-destructive/40">

@@ -6,6 +6,7 @@ import { normalizeOrigin } from "./origins";
 import { isValidFieldName } from "./payload";
 import { parseRules, storedRules } from "./match";
 import { SIGNING_SCHEMES } from "./signing";
+import { emailStateSql } from "./relay-state";
 
 /** A row of the `mappings` table (the table behind inboxes; see the naming note in schema.ts). */
 export interface InboxRow {
@@ -37,9 +38,10 @@ export interface InboxRow {
   retention_days: number | null;
   created_at: number;
   updated_at: number;
+  user_id: string;
 }
 
-export type InternalInbox = Inbox & { _turnstile_secret: string; _signing_secret: string };
+export type InternalInbox = Inbox & { _turnstile_secret: string; _signing_secret: string; _owner: string };
 
 function parseJson<T>(s: string, fallback: T): T {
   try {
@@ -78,6 +80,7 @@ export function rowToInbox(r: InboxRow): InternalInbox {
     updated_at: r.updated_at,
     _turnstile_secret: r.turnstile_secret,
     _signing_secret: r.signing_secret ?? "",
+    _owner: r.user_id ?? "",
     forward_rules: storedRules(r.forward_rules ?? "[]"),
     forward_match: r.forward_match === "any" ? "any" : "all",
     signing_scheme: (r.mode === "server" && r.signing_secret && SIGNING_SCHEMES.find((s) => s === r.signing_scheme)) || "",
@@ -87,13 +90,27 @@ export function rowToInbox(r: InboxRow): InternalInbox {
 
 /** Strips internal fields before returning to the dashboard. */
 export function publicInbox(m: InternalInbox): Inbox {
-  const { _turnstile_secret, _signing_secret, ...rest } = m;
-  void _turnstile_secret; void _signing_secret;
+  const { _turnstile_secret, _signing_secret, _owner, ...rest } = m;
+  void _turnstile_secret; void _signing_secret; void _owner;
   return rest;
 }
 
+/**
+ * The condition that keeps a query to the signed-in user's inboxes (always true without accounts). `column` is the
+ * `user_id` column as the query names it. Every dashboard query that reaches `mappings` or `messages` includes it.
+ */
+export function ownedBy(env: Env, column = "user_id"): { sql: string; args: string[] } {
+  return env.TENANT === undefined ? { sql: "1 = 1", args: [] } : { sql: `${column} = ?`, args: [env.TENANT] };
+}
+
+/** The same, for a query on `messages` that doesn't join `mappings`. */
+export function ownedMessages(env: Env, column = "mapping_id"): { sql: string; args: string[] } {
+  return env.TENANT === undefined ? { sql: "1 = 1", args: [] } : { sql: `${column} IN (SELECT id FROM mappings WHERE user_id = ?)`, args: [env.TENANT] };
+}
+
 export async function getInboxById(env: Env, id: string): Promise<InternalInbox | null> {
-  const r = await env.DB.prepare("SELECT * FROM mappings WHERE id = ?").bind(id).first<InboxRow>();
+  const mine = ownedBy(env);
+  const r = await env.DB.prepare(`SELECT * FROM mappings WHERE id = ? AND ${mine.sql}`).bind(id, ...mine.args).first<InboxRow>();
   return r ? rowToInbox(r) : null;
 }
 
@@ -103,20 +120,22 @@ export async function getInboxBySlug(env: Env, slug: string): Promise<InternalIn
 }
 
 export async function listInboxesWithStats(env: Env): Promise<InboxWithStats[]> {
-  const rows = (await env.DB.prepare("SELECT * FROM mappings ORDER BY created_at ASC").all<InboxRow>()).results;
+  const mine = ownedBy(env);
+  const theirs = ownedMessages(env);
+  const rows = (await env.DB.prepare(`SELECT * FROM mappings WHERE ${mine.sql} ORDER BY created_at ASC`).bind(...mine.args).all<InboxRow>()).results;
   const stats = (
     await env.DB.prepare(
       `SELECT mapping_id,
          SUM(status = 'received') AS total,
          SUM(status = 'received' AND read_at IS NULL AND archived_at IS NULL) AS unread,
          SUM(status <> 'received') AS spam,
-         SUM(status = 'received' AND forward_status = 'failed') AS forward_failed,
+         SUM(status = 'received' AND ${emailStateSql("messages")} = 'failed') AS forward_failed,
          MAX(CASE WHEN status = 'received' THEN created_at END) AS last_at
-       FROM messages GROUP BY mapping_id`,
-    ).all<{ mapping_id: string; total: number; unread: number; spam: number; forward_failed: number; last_at: number | null }>()
+       FROM messages WHERE ${theirs.sql} GROUP BY mapping_id`,
+    ).bind(...theirs.args).all<{ mapping_id: string; total: number; unread: number; spam: number; forward_failed: number; last_at: number | null }>()
   ).results;
   const dest = (
-    await env.DB.prepare("SELECT mapping_id, COUNT(*) AS n, SUM(last_status = 'failed') AS failed FROM destinations WHERE enabled = 1 GROUP BY mapping_id").all<{ mapping_id: string; n: number; failed: number }>()
+    await env.DB.prepare(`SELECT mapping_id, COUNT(*) AS n, SUM(last_status = 'failed') AS failed FROM destinations WHERE enabled = 1 AND ${theirs.sql} GROUP BY mapping_id`).bind(...theirs.args).all<{ mapping_id: string; n: number; failed: number }>()
   ).results;
   return rows.map((r) => {
     const s = stats.find((x) => x.mapping_id === r.id);

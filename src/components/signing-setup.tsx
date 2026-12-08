@@ -103,7 +103,7 @@ export function SigningSetup({ inbox, url, secret, onSecret }: { inbox: Inbox; u
           </ul>
         </div>
       )}
-      <p className="text-xs text-muted-foreground">Signed payloads up to 512 KB are accepted, whatever the length and link limits say. Very long fields are cut short before they're stored (about 64 KB of text per message, plus a compressed copy of the request for replays).{(active === "github" || active === "hmac_sha256") && " This signature has no timestamp, so someone who captured a request could send it again."}</p>
+      <p className="text-xs text-muted-foreground">Signed payloads up to 512 KB (256 KB on a free cloud account, 1 MB with large messages) are accepted, whatever the length and link limits say, and kept exactly as sent.{(active === "github" || active === "hmac_sha256") && " This signature has no timestamp, so someone who captured a request could send it again."}</p>
       <div className="flex flex-wrap gap-2">
         {active !== "stripe" && <Button variant="outline" size="sm" disabled={save.isPending} onClick={() => void turnOn(active)}>{save.isPending && <Loader2 className="animate-spin" />} Create a new secret</Button>}
         <Button variant="ghost" size="sm" disabled={off.isPending} onClick={async () => { try { await off.mutateAsync(undefined as never); onSecret(null); toast.success("Signed webhooks turned off"); } catch (e) { toast.error((e as Error).message); } }}>Turn off</Button>

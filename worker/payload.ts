@@ -5,8 +5,6 @@ export type Fields = [string, string][];
 export const MAX_BODY_BYTES = 64 * 1024;
 export const MAX_FIELDS = 50;
 export const HARD_VALUE_CAP = 20_000;
-/** The most text one message keeps in the database (the same ceiling a plain request body has). */
-export const MAX_STORED_CHARS = MAX_BODY_BYTES;
 const FIELD_NAME = /^[A-Za-z0-9_][A-Za-z0-9_.\- \[\]]{0,63}$/;
 // C0/C1 controls (except \t \n), DEL, and bidi override/isolate characters used for spoofing.
 // eslint-disable-next-line no-control-regex
@@ -24,20 +22,6 @@ export class PayloadError extends Error {
 
 /** The first `n` characters, without leaving half an emoji at the end. */
 export const cutAt = (v: string, n: number): string => v.slice(0, n).replace(/[\uD800-\uDBFF]$/, "");
-
-/**
- * A verified payload may be far bigger than anything worth keeping, so long values are cut before storing. Short fields
- * (`action`, a title) stay whole: only the longest ones are trimmed, as far as needed to fit, and each says it was.
- */
-export function fitForStorage(fields: Fields): Fields {
-  let cap = HARD_VALUE_CAP;
-  while (fields.reduce((n, [, v]) => n + Math.min(v.length, cap), 0) > MAX_STORED_CHARS) cap = Math.floor(cap * 0.8);
-  return fields.map(([k, v]): [string, string] => {
-    if (v.length <= cap) return [k, v];
-    const head = cutAt(v, cap);
-    return [k, `${head}\n… [cut: ${v.length - head.length} more characters not stored]`];
-  });
-}
 
 export function isValidFieldName(name: string): boolean {
   return FIELD_NAME.test(name);
@@ -106,14 +90,11 @@ export interface ParsedPayload {
   contentType: "json" | "form" | "text";
 }
 
-export async function parsePayload(req: Request, maxBytes = MAX_BODY_BYTES, maxValue = HARD_VALUE_CAP): Promise<ParsedPayload> {
-  const ct = (req.headers.get("content-type") ?? "").toLowerCase();
-  const bytes = await readCapped(req, maxBytes);
+/** The key/value pairs a body holds, by its content type. Throws a `PayloadError` when it can't be read as that. */
+export async function parseEntries(bytes: Uint8Array, contentType: string): Promise<{ entries: [string, unknown][]; kind: ParsedPayload["contentType"] }> {
+  const ct = contentType.toLowerCase();
   const entries: [string, unknown][] = [];
-  let kind: "json" | "form" | "text";
-
   if (ct.includes("application/json")) {
-    kind = "json";
     let data: unknown;
     try {
       data = JSON.parse(new TextDecoder().decode(bytes));
@@ -124,25 +105,28 @@ export async function parsePayload(req: Request, maxBytes = MAX_BODY_BYTES, maxV
       throw new PayloadError(400, "invalid_payload", "JSON body must be an object");
     }
     for (const [k, v] of Object.entries(data as Record<string, unknown>)) entries.push([k, v]);
-  } else if (ct.includes("application/x-www-form-urlencoded")) {
-    kind = "form";
+    return { entries, kind: "json" };
+  }
+  if (ct.includes("application/x-www-form-urlencoded")) {
     for (const [k, v] of new URLSearchParams(new TextDecoder().decode(bytes))) entries.push([k, v]);
-  } else if (ct.includes("multipart/form-data")) {
-    kind = "form";
+    return { entries, kind: "form" };
+  }
+  if (ct.includes("multipart/form-data")) {
     let form: FormData;
     try {
-      form = await new Response(bytes, { headers: { "content-type": req.headers.get("content-type")! } }).formData();
+      form = await new Response(bytes as Uint8Array<ArrayBuffer>, { headers: { "content-type": contentType } }).formData();
     } catch {
       throw new PayloadError(400, "invalid_form", "Malformed multipart body");
     }
     for (const [k, v] of form.entries()) if (typeof v === "string") entries.push([k, v]); // files are ignored
-  } else if (ct.startsWith("text/plain")) {
-    kind = "text";
-    entries.push(["text", new TextDecoder().decode(bytes)]);
-  } else {
-    throw new PayloadError(415, "unsupported_media_type", "Use application/json, application/x-www-form-urlencoded, multipart/form-data or text/plain");
+    return { entries, kind: "form" };
   }
+  if (ct.startsWith("text/plain")) return { entries: [["text", new TextDecoder().decode(bytes)]], kind: "text" };
+  throw new PayloadError(415, "unsupported_media_type", "Use application/json, application/x-www-form-urlencoded, multipart/form-data or text/plain");
+}
 
+/** Pairs into clean text fields. The limits are what a sender is held to; reading a stored message passes none. */
+export function toFields(entries: [string, unknown][], maxValue = Infinity, maxFields = Infinity): Fields {
   const seen = new Map<string, string>();
   for (const [rawKey, rawVal] of entries) {
     const key = rawKey.trim();
@@ -153,7 +137,13 @@ export async function parsePayload(req: Request, maxBytes = MAX_BODY_BYTES, maxV
     // Repeated keys (e.g. checkboxes in a form) are joined.
     if (prev !== undefined && val) val = prev ? `${prev}, ${val}` : val;
     seen.set(key, val);
-    if (seen.size > MAX_FIELDS) throw new PayloadError(413, "too_many_fields", `At most ${MAX_FIELDS} fields are accepted`);
+    if (seen.size > maxFields) throw new PayloadError(413, "too_many_fields", `At most ${maxFields} fields are accepted`);
   }
-  return { fields: [...seen.entries()], contentType: kind };
+  return [...seen.entries()];
+}
+
+export async function parsePayload(req: Request, maxBytes = MAX_BODY_BYTES, maxValue = HARD_VALUE_CAP): Promise<ParsedPayload> {
+  const bytes = await readCapped(req, maxBytes);
+  const { entries, kind } = await parseEntries(bytes, req.headers.get("content-type") ?? "");
+  return { fields: toFields(entries, maxValue, MAX_FIELDS), contentType: kind };
 }

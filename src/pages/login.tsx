@@ -9,6 +9,22 @@ import { Input } from "@/components/ui/input";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { api } from "@/lib/api";
 
+function Shell({ description, children }: { description: string; children: React.ReactNode }) {
+  return (
+    <div className="relative grid min-h-svh place-items-center p-4">
+      <div className="absolute right-4 top-4"><ThemeToggle /></div>
+      <Card className="w-full max-w-sm">
+        <CardHeader>
+          <div className="mb-2 flex size-10 items-center justify-center rounded-lg bg-primary text-primary-foreground"><Mail className="size-5" /></div>
+          <CardTitle>MailLess</CardTitle>
+          <CardDescription>{description}</CardDescription>
+        </CardHeader>
+        {children}
+      </Card>
+    </div>
+  );
+}
+
 export default function Login() {
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -27,29 +43,22 @@ export default function Login() {
   };
 
   return (
-    <div className="relative grid min-h-svh place-items-center p-4">
-      <div className="absolute right-4 top-4"><ThemeToggle /></div>
-      <Card className="w-full max-w-sm">
-        <form onSubmit={submit}>
-          <CardHeader>
-            <div className="mb-2 flex size-10 items-center justify-center rounded-lg bg-primary text-primary-foreground"><Mail className="size-5" /></div>
-            <CardTitle>MailLess</CardTitle>
-            <CardDescription>Enter your password.</CardDescription>
-          </CardHeader>
-          <CardContent className="mt-4">
-            <FieldGroup>
-              <Field data-invalid={!!error}>
-                <FieldLabel htmlFor="password">Password</FieldLabel>
-                <Input id="password" type="password" autoFocus autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} aria-invalid={!!error} />
-                {error ? <FieldError>{error}</FieldError> : null}
-              </Field>
-            </FieldGroup>
-          </CardContent>
-          <CardFooter className="mt-4">
-            <Button type="submit" className="w-full" disabled={busy || !password}>{busy ? <Loader2 className="animate-spin" /> : <Lock />} Sign in</Button>
-          </CardFooter>
-        </form>
-      </Card>
-    </div>
+    <Shell description="Enter your password.">
+      <form onSubmit={submit}>
+        <CardContent>
+          <FieldGroup>
+            <Field data-invalid={!!error}>
+              <FieldLabel htmlFor="password">Password</FieldLabel>
+              <Input id="password" type="password" autoFocus autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} aria-invalid={!!error} />
+              {error ? <FieldError>{error}</FieldError> : null}
+            </Field>
+          </FieldGroup>
+        </CardContent>
+        <CardFooter className="mt-4">
+          <Button type="submit" className="w-full" disabled={busy || !password}>{busy ? <Loader2 className="animate-spin" /> : <Lock />} Sign in</Button>
+        </CardFooter>
+      </form>
+    </Shell>
   );
 }
+

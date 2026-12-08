@@ -6,6 +6,8 @@ import { addDeliveryHistory, migrate } from "../worker/schema";
 import { MAX_HOPS, parseDestinationConfig } from "../worker/destinations";
 import { listInboxesWithStats } from "../worker/inboxes";
 import { verifySignature } from "../worker/signing";
+import { sweepRelays } from "../worker/sweep";
+import { claimDue } from "../worker/relays";
 import type { Env } from "../worker/env";
 import type { DeliveryLog, MessageRecord } from "../shared/types";
 import { sqliteD1 } from "./helpers/d1";
@@ -48,7 +50,7 @@ async function setup(inboxBody: Record<string, unknown> = { name: "Hooks", mode:
 function receiver(...responses: Response[]) {
   const calls: { url: string; headers: Record<string, string>; body: string }[] = [];
   vi.stubGlobal("fetch", vi.fn(async (url: string, init: RequestInit) => {
-    calls.push({ url, headers: init.headers as Record<string, string>, body: init.body as string });
+    calls.push({ url, headers: init.headers as Record<string, string>, body: typeof init.body === "string" ? init.body : new TextDecoder().decode(init.body as Uint8Array) });
     return responses[calls.length - 1] ?? new Response("ok", { status: 200 });
   }));
   return calls;
@@ -80,7 +82,7 @@ describe("the two posting addresses", () => {
 describe("forwarding to a webhook", () => {
   const BODY = '{ "event" :  "build",\n "ok": false }';
 
-  it("sends the body exactly as received, signed, without the sender's credentials", async () => {
+  it("sends the body and headers exactly as received, signed, without the sender's credentials", async () => {
     const calls = receiver();
     const { post, hook, open } = await setup();
     const d = await hook({ url: HOOK, secret: "out-secret" });
@@ -90,8 +92,8 @@ describe("forwarding to a webhook", () => {
     expect(calls).toHaveLength(1);
     expect(calls[0].url).toBe(HOOK);
     expect(calls[0].body).toBe(BODY);
-    expect(calls[0].headers).toMatchObject({ "x-mailless-message-id": body.id, "x-mailless-signature": `sha256=${hex("out-secret", BODY)}`, "x-mailless-hops": "1", "x-github-event": "push" });
-    for (const name of ["authorization", "cookie", "x-hub-signature-256"]) expect(calls[0].headers[name]).toBeUndefined();
+    expect(calls[0].headers).toMatchObject({ "x-mailless-message-id": body.id, "x-mailless-signature": `sha256=${hex("out-secret", BODY)}`, "x-mailless-hops": "1", "x-github-event": "push", "x-hub-signature-256": "sha256=abc", "content-type": "application/json" });
+    for (const name of ["authorization", "cookie", "x-mailless-rebuilt"]) expect(calls[0].headers[name]).toBeUndefined();
 
     const { message, delivery_log } = await open(body.id);
     expect(message.headers).toMatchObject({ "x-github-event": "push", "x-hub-signature-256": "sha256=abc" });
@@ -100,20 +102,20 @@ describe("forwarding to a webhook", () => {
     expect(delivery_log).toMatchObject([{ target_id: d.id, success: true, status_code: 200, response_snippet: "ok", attempt_type: "auto" }]);
   });
 
-  it("is tried once, and a replay delivers the same body and records what came back", async () => {
-    const calls = receiver(new Response("upstream down", { status: 502 }));
+  it("a retry by hand delivers the same body and records what came back", async () => {
+    const calls = receiver(new Response("upstream down", { status: 502 }), new Response("still down", { status: 502 }));
     const { post, hook, dash, open } = await setup();
     const d = await hook();
     const { body } = await post(BODY);
-    expect(calls).toHaveLength(1);
-    expect((await open(body.id)).message.deliveries).toMatchObject([{ status: "failed" }]);
+    expect(calls).toHaveLength(2); // the first try and the immediate retry
+    expect((await open(body.id)).message.deliveries).toMatchObject([{ status: "failed", relay_id: d.id, retry_at: expect.any(Number) }]);
 
     const r = await dash(`/messages/${body.id}/replay`, "POST", {});
     expect(r.body).toMatchObject({ ok: true, rebuilt: false, results: [{ target_id: d.id, success: true, status_code: 200, response_snippet: "ok" }] });
-    expect(calls[1].body).toBe(BODY);
+    expect(calls[2].body).toBe(BODY);
     const after = await open(body.id);
     expect(after.message.deliveries).toMatchObject([{ status: "sent" }]);
-    expect(after.delivery_log.map((l) => [l.attempt_type, l.status_code])).toEqual([["replay", 200], ["auto", 502]]);
+    expect(after.delivery_log.map((l) => [l.attempt_type, l.status_code])).toEqual([["replay", 200], ["auto", 502], ["auto", 502]]);
   });
 
   it("replays a switched-off destination only when named, and never replays spam", async () => {
@@ -131,22 +133,24 @@ describe("forwarding to a webhook", () => {
     expect(calls).toHaveLength(1);
   });
 
-  it("rebuilds a website form as JSON, without the honeypot or control fields", async () => {
+  it("relays a website form as it was posted", async () => {
     const calls = receiver();
-    const { post, hook, raw } = await setup({ name: "Site", mode: "browser", allowed_origins: ["https://site.example"], honeypot_field: "website" });
+    const { post, hook } = await setup({ name: "Site", mode: "browser", allowed_origins: ["https://site.example"], honeypot_field: "website" });
     await hook();
-    await post("name=Ada&message=hi&website=&_redirect=https%3A%2F%2Felsewhere.example", { "content-type": "application/x-www-form-urlencoded", origin: "https://site.example" });
-    expect(JSON.parse(calls[0].body)).toEqual({ name: "Ada", message: "hi" });
-    expect(calls[0].headers["x-mailless-rebuilt"]).toBe("true");
-    expect(raw.prepare("SELECT raw_gz FROM messages").get()).toEqual({ raw_gz: null });
+    const form = "name=Ada&message=hi+there&website=";
+    await post(form, { "content-type": "application/x-www-form-urlencoded", origin: "https://site.example" });
+    expect(calls[0].body).toBe(form);
+    expect(calls[0].headers["content-type"]).toBe("application/x-www-form-urlencoded");
+    expect(calls[0].headers).not.toHaveProperty("origin");
   });
 
-  it("doesn't keep the original body when the inbox only lets some fields through", async () => {
+  it("sends only the allowed fields on when the inbox only lets some through", async () => {
     const calls = receiver();
     const { post, hook } = await setup({ name: "Hooks", mode: "server", filters: { allowedFields: ["a"] } });
     await hook();
     await post('{"a":"1","private":"2"}');
     expect(JSON.parse(calls[0].body)).toEqual({ a: "1" });
+    expect(calls[0].headers["x-mailless-rebuilt"]).toBe("true");
   });
 
   it("stops a message that has been round too many times", async () => {
@@ -224,13 +228,115 @@ describe("storage", () => {
     await addDeliveryHistory(env.DB);
     const logs = () => (raw.prepare("SELECT COUNT(*) AS n FROM delivery_logs").get() as { n: number }).n;
     expect(logs()).toBe(1);
+    expect(raw.prepare("SELECT COUNT(*) AS n FROM relay_jobs").get()).toEqual({ n: 1 });
     await dash(`/messages/${body.id}`, "DELETE");
     expect(logs()).toBe(0);
+    expect(raw.prepare("SELECT COUNT(*) AS n FROM relay_jobs").get()).toEqual({ n: 0 });
   });
 
   it("turns a flood away at the edge before writing anything", async () => {
     const { post, raw } = await setup(undefined, { INGEST_LIMITER: { limit: async ({ key }) => ({ success: !key.startsWith("inbox:") }) } });
     expect((await post('{"a":1}')).status).toBe(429);
     expect(raw.prepare("SELECT COUNT(*) AS n FROM messages").get()).toEqual({ n: 0 });
+  });
+});
+
+describe("automatic retries", () => {
+  const MIN = 60_000;
+  const down = () => receiver(...Array.from({ length: 20 }, () => new Response("down", { status: 503 })));
+  const job = (raw: Awaited<ReturnType<typeof setup>>["raw"]) => raw.prepare("SELECT * FROM relay_jobs").get() as { state: string; attempts: number; next_attempt_at: number | null; manual: number };
+  /** Runs the cron as if this much time had passed since the retry was scheduled. */
+  const later = (env: Env, raw: Awaited<ReturnType<typeof setup>>["raw"], early = 0) => sweepRelays(env, job(raw).next_attempt_at! - early);
+
+  it("tries at once, after 5 minutes and after 30 more, then waits to be retried by hand", async () => {
+    const calls = down();
+    const { env, raw, post, hook, open } = await setup();
+    await hook();
+    const started = Date.now();
+    const { body } = await post('{"a":1}');
+    expect(calls).toHaveLength(2);
+    expect(job(raw)).toMatchObject({ state: "failed", attempts: 2 });
+    expect(job(raw).next_attempt_at! - started).toBeGreaterThanOrEqual(5 * MIN);
+    expect(job(raw).next_attempt_at! - started).toBeLessThan(6 * MIN);
+
+    expect(await later(env, raw, MIN)).toBe(0); // not due yet
+    expect(await later(env, raw)).toBe(1);
+    expect(calls).toHaveLength(3);
+    expect(job(raw)).toMatchObject({ state: "failed", attempts: 3 });
+    expect(job(raw).next_attempt_at! - Date.now()).toBeGreaterThan(29 * MIN);
+
+    expect(await later(env, raw)).toBe(1);
+    expect(calls).toHaveLength(4);
+    expect(job(raw)).toMatchObject({ state: "failed", attempts: 4, next_attempt_at: null });
+    expect(await sweepRelays(env, Date.now() + 365 * 24 * 60 * MIN)).toBe(0);
+    expect((await open(body.id)).delivery_log).toHaveLength(4);
+  });
+
+  it("looks for due jobs by their time, not through every message", async () => {
+    const { env, raw } = await setup();
+    let sql = "";
+    await claimDue({ ...env, DB: { prepare: (q: string) => env.DB.prepare((sql = q)) } as unknown as D1Database }, 5);
+    const plan = raw.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(0, 0, 5).map((r) => (r as { detail: string }).detail);
+    expect(plan.find((d) => / [jm] USING /.test(d))).toContain("idx_relay_jobs_due");
+  });
+
+  it("stops as soon as one gets through", async () => {
+    const calls = receiver(new Response("down", { status: 503 }), new Response("down", { status: 503 }), new Response("ok"));
+    const { env, raw, post, hook } = await setup();
+    await hook();
+    await post('{"a":1}');
+    await later(env, raw);
+    expect(calls).toHaveLength(3);
+    expect(job(raw)).toMatchObject({ state: "sent", next_attempt_at: null });
+    expect(calls[2].body).toBe('{"a":1}');
+  });
+
+  it("are dropped when someone retries by hand, even if that fails too", async () => {
+    const calls = down();
+    const { env, raw, post, hook, dash } = await setup();
+    await hook();
+    const { body } = await post('{"a":1}');
+    await dash(`/messages/${body.id}/replay`, "POST", {});
+    expect(job(raw)).toMatchObject({ state: "failed", manual: 1, next_attempt_at: null });
+    expect(await sweepRelays(env, Date.now() + 60 * MIN)).toBe(0);
+    expect(calls).toHaveLength(3);
+  });
+
+  it("are dropped for a message moved to Spam, and for a relay switched off", async () => {
+    const calls = down();
+    const { env, raw, post, hook, dash, inbox } = await setup();
+    const d = await hook();
+    const first = await post('{"a":1}');
+    await dash(`/messages/${first.body.id}`, "PATCH", { spam: true });
+    expect(await sweepRelays(env, Date.now() + 60 * MIN)).toBe(0);
+
+    raw.prepare("DELETE FROM messages").run();
+    await post('{"a":2}');
+    await dash(`/inboxes/${inbox.id}/destinations/${d.id}`, "PATCH", { enabled: false });
+    const before = calls.length;
+    expect(await later(env, raw)).toBe(1);
+    expect(calls).toHaveLength(before);
+    expect(job(raw)).toMatchObject({ state: "failed", next_attempt_at: null });
+  });
+
+  it("picks up a first try that never finished", async () => {
+    const calls = receiver();
+    const { env, raw, post, hook } = await setup();
+    await hook();
+    await post('{"a":1}');
+    // As if the Worker had stopped right after storing: pending, and its lease run out.
+    raw.prepare("UPDATE relay_jobs SET state = 'pending', attempts = 0, next_attempt_at = 1").run();
+    expect(await sweepRelays(env)).toBe(1);
+    expect(calls).toHaveLength(2);
+    expect(job(raw)).toMatchObject({ state: "sent", attempts: 1 });
+  });
+
+  it("a test message is tried once and never again", async () => {
+    const calls = down();
+    const { raw, hook, dash, inbox } = await setup();
+    await hook();
+    await dash(`/inboxes/${inbox.id}/send-test`, "POST", {});
+    expect(calls).toHaveLength(1);
+    expect(job(raw)).toMatchObject({ state: "failed", next_attempt_at: null });
   });
 });

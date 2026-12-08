@@ -1,6 +1,8 @@
 import type { Env } from "./env";
 import type { DestinationAddress, OnboardedDomain, SendingDnsRecord, SendingDomain, WorkersPlan } from "../shared/types";
 import { seal, unseal } from "./secret-box";
+import { settingKey } from "./settings";
+import type { SendEmailBinding } from "./env";
 
 const DEFAULT_API = "https://api.cloudflare.com/client/v4";
 
@@ -31,9 +33,24 @@ function usableToken(t: string | undefined): t is string {
   return !!t && t.trim().length > 8;
 }
 
-let tokenCache: { at: number; token: string | null; unreadable: boolean } | null = null;
+interface Caches {
+  token?: { at: number; token: string | null; oauth: boolean; unreadable: boolean };
+  zones?: { at: number; zones: Zone[] };
+  account?: { id: string; name: string | null };
+  domains?: { at: number; domains: SendingDomain[] };
+  plan?: { at: number; plan: WorkersPlan | null };
+}
 
-export type TokenSource = "env" | "dashboard" | null;
+/** Per user: one tenant's token, domains or account must never answer for another. */
+const caches = new Map<string, Caches>();
+function cacheOf(env: Env): Caches {
+  const who = env.TENANT === undefined ? "instance" : `u:${env.TENANT}`;
+  let c = caches.get(who);
+  if (!c) caches.set(who, (c = {}));
+  return c;
+}
+
+export type TokenSource = "env" | "dashboard" | "oauth" | null;
 
 async function getSetting(env: Env, key: string): Promise<string | null> {
   const row = await env.DB.prepare("SELECT value FROM settings WHERE key = ?").bind(key).first<{ value: string }>();
@@ -48,15 +65,23 @@ async function putSetting(env: Env, key: string, value: string): Promise<void> {
     .run();
 }
 
+/** `token` is null for an OAuth connection: it is fetched (and renewed) only when a call is actually made. */
 async function resolveToken(env: Env): Promise<{ token: string | null; source: TokenSource; unreadable: boolean }> {
   if (usableToken(env.CF_API_TOKEN)) return { token: env.CF_API_TOKEN.trim(), source: "env", unreadable: false };
   // Very short TTL: another isolate may have connected/disconnected since we last looked.
-  if (!tokenCache || Date.now() - tokenCache.at > 5_000) {
-    const stored = await getSetting(env, TOKEN_KEY);
-    const token = stored ? await unseal(env, stored, TOKEN_KEY) : null;
-    tokenCache = { at: Date.now(), token, unreadable: !!stored && token === null };
+  const cache = cacheOf(env);
+  if (!cache.token || Date.now() - cache.token.at > 5_000) {
+    const link = env.TENANT === undefined ? undefined : env.EXTENSION?.cloudflare;
+    const grant = link ? await link.state(env) : "none";
+    const name = settingKey(env, TOKEN_KEY);
+    const stored = grant === "connected" ? null : await getSetting(env, name);
+    const token = stored ? await unseal(env, stored, name) : null;
+    // Unreadable also covers a grant Cloudflare has withdrawn: either way, connect again.
+    cache.token = { at: Date.now(), token, oauth: grant === "connected", unreadable: !token && (grant === "dead" || !!stored) };
   }
-  return tokenCache.token ? { token: tokenCache.token, source: "dashboard", unreadable: false } : { token: null, source: null, unreadable: tokenCache.unreadable };
+  const c = cache.token;
+  if (c.oauth) return { token: null, source: "oauth", unreadable: false };
+  return c.token ? { token: c.token, source: "dashboard", unreadable: false } : { token: null, source: null, unreadable: c.unreadable };
 }
 
 export async function tokenSource(env: Env): Promise<TokenSource> {
@@ -74,15 +99,16 @@ export async function tokenUnreadable(env: Env): Promise<boolean> {
 
 /** Stored encrypted (see secret-box.ts); the account is remembered so a token that spans several accounts stays pinned to one. */
 export async function saveToken(env: Env, token: string, accountId?: string | null): Promise<void> {
-  await putSetting(env, TOKEN_KEY, await seal(env, token, TOKEN_KEY));
-  if (accountId) await putSetting(env, ACCOUNT_KEY, accountId);
-  else await env.DB.prepare("DELETE FROM settings WHERE key = ?").bind(ACCOUNT_KEY).run();
+  await putSetting(env, settingKey(env, TOKEN_KEY), await seal(env, token, settingKey(env, TOKEN_KEY)));
+  if (accountId) await putSetting(env, settingKey(env, ACCOUNT_KEY), accountId);
+  else await env.DB.prepare("DELETE FROM settings WHERE key = ?").bind(settingKey(env, ACCOUNT_KEY)).run();
   bustCaches();
 }
 
 export async function clearToken(env: Env): Promise<void> {
-  await env.DB.prepare("DELETE FROM settings WHERE key = ?").bind(TOKEN_KEY).run();
-  await env.DB.prepare("DELETE FROM settings WHERE key = ?").bind(ACCOUNT_KEY).run();
+  if (env.TENANT !== undefined) await env.EXTENSION?.cloudflare?.disconnect(env);
+  await env.DB.prepare("DELETE FROM settings WHERE key = ?").bind(settingKey(env, TOKEN_KEY)).run();
+  await env.DB.prepare("DELETE FROM settings WHERE key = ?").bind(settingKey(env, ACCOUNT_KEY)).run();
   bustCaches();
 }
 
@@ -158,8 +184,9 @@ export async function inspectToken(env: Env, token: string, accountId?: string):
 }
 
 async function cf<T>(env: Env, path: string, init?: RequestInit): Promise<CfEnvelope<T>> {
-  const { token } = await resolveToken(env);
-  if (!token) throw new CfApiError("No Cloudflare API token connected. Connect your account in Settings.", 400);
+  const found = await resolveToken(env);
+  const token = found.source === "oauth" ? ((await env.EXTENSION?.cloudflare?.token(env)) ?? null) : found.token;
+  if (!token) throw new CfApiError("Cloudflare isn't connected. Connect your account in Settings.", found.source === "oauth" ? 401 : 400);
   const res = await fetch((env.CF_API_BASE?.trim() || DEFAULT_API) + path, {
     ...init,
     headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json", ...(init?.headers ?? {}) },
@@ -183,42 +210,40 @@ interface Zone {
   account: { id: string; name: string };
 }
 
-let zonesCache: { at: number; zones: Zone[] } | null = null;
-
 async function listZones(env: Env): Promise<Zone[]> {
-  if (zonesCache && Date.now() - zonesCache.at < 60_000) return zonesCache.zones;
+  const cache = cacheOf(env);
+  if (cache.zones && Date.now() - cache.zones.at < 60_000) return cache.zones.zones;
   const zones: Zone[] = [];
   for (let page = 1; page <= 3; page++) {
     const r = await cf<Zone[]>(env, `/zones?per_page=50&page=${page}&status=active`);
     zones.push(...r.result);
     if (!r.result_info || page >= r.result_info.total_pages) break;
   }
-  zonesCache = { at: Date.now(), zones };
+  cache.zones = { at: Date.now(), zones };
   return zones;
 }
 
-let accountCache: { id: string; name: string | null } | null = null;
-
 export async function resolveAccount(env: Env): Promise<{ id: string; name: string | null }> {
   if (env.CF_ACCOUNT_ID?.trim()) return { id: env.CF_ACCOUNT_ID.trim(), name: null };
-  if (accountCache) return accountCache;
-  const pinned = await getSetting(env, ACCOUNT_KEY);
+  const cache = cacheOf(env);
+  if (cache.account) return cache.account;
+  const pinned = await getSetting(env, settingKey(env, ACCOUNT_KEY));
   // Zones carry their account (and its name), so Zone:Read is enough to discover it.
   try {
     const zones = await listZones(env);
     const accounts = new Map(zones.map((z) => [z.account.id, z.account.name] as const));
-    if (pinned) return (accountCache = { id: pinned, name: accounts.get(pinned) ?? null });
+    if (pinned) return (cache.account = { id: pinned, name: accounts.get(pinned) ?? null });
     if (accounts.size === 1) {
       const [id, name] = [...accounts][0];
-      return (accountCache = { id, name });
+      return (cache.account = { id, name });
     }
-    if (accounts.size > 1) throw new CfApiError("This token covers several Cloudflare accounts. Reconnect and pick one.", 400);
+    if (accounts.size > 1) throw new CfApiError("The connection covers several Cloudflare accounts. Pick one under Account settings → Cloudflare.", 400);
   } catch (e) {
     if (e instanceof CfApiError && e.status === 400 && /several/.test(e.message)) throw e;
-    if (pinned) return (accountCache = { id: pinned, name: null });
+    if (pinned) return (cache.account = { id: pinned, name: null });
   }
   const r = await cf<{ id: string; name: string }[]>(env, "/accounts?per_page=5");
-  if (r.result.length === 1) return (accountCache = { id: r.result[0].id, name: r.result[0].name });
+  if (r.result.length === 1) return (cache.account = { id: r.result[0].id, name: r.result[0].name });
   if (r.result.length === 0) throw new CfApiError("The API token cannot see any account. Set the CF_ACCOUNT_ID variable.", 400);
   throw new CfApiError("The API token can see several accounts. Set the CF_ACCOUNT_ID variable.", 400);
 }
@@ -266,11 +291,10 @@ export async function deleteDestination(env: Env, id: string): Promise<void> {
   await cf(env, `/accounts/${account.id}/email/routing/addresses/${encodeURIComponent(id)}`, { method: "DELETE" });
 }
 
-let domainsCache: { at: number; domains: SendingDomain[] } | null = null;
-
 /** Sending-enabled domains across the zones this token can see. */
 export async function listSendingDomains(env: Env): Promise<SendingDomain[]> {
-  if (domainsCache && Date.now() - domainsCache.at < 60_000) return domainsCache.domains;
+  const cache = cacheOf(env);
+  if (cache.domains && Date.now() - cache.domains.at < 60_000) return cache.domains.domains;
   const zones = (await listZones(env)).slice(0, 40); // stay well under the 50-subrequest Free-plan cap
   const results = await Promise.allSettled(
     zones.map((z) =>
@@ -282,7 +306,7 @@ export async function listSendingDomains(env: Env): Promise<SendingDomain[]> {
   const domains: SendingDomain[] = [];
   for (const r of results) if (r.status === "fulfilled") domains.push(...r.value);
   domains.sort((a, b) => a.name.localeCompare(b.name));
-  domainsCache = { at: Date.now(), domains };
+  cache.domains = { at: Date.now(), domains };
   return domains;
 }
 
@@ -304,7 +328,7 @@ export async function onboardSendingDomain(env: Env, domain: string): Promise<On
     method: "POST",
     body: JSON.stringify({ name }),
   });
-  domainsCache = null;
+  cacheOf(env).domains = undefined;
   let records: SendingDnsRecord[] = [];
   if (created.result.tag) {
     try {
@@ -343,11 +367,10 @@ export function readWorkersPlan(subscriptions: unknown): WorkersPlan | null {
   return "free";
 }
 
-let planCache: { at: number; plan: WorkersPlan | null } | null = null;
-
 /** What Cloudflare says about the connected account's Workers plan, or `null` when there's no token or it can't tell. Cached for 10 minutes. */
 export async function detectWorkersPlan(env: Env): Promise<WorkersPlan | null> {
-  if (planCache && Date.now() - planCache.at < 600_000) return planCache.plan;
+  const cache = cacheOf(env);
+  if (cache.plan && Date.now() - cache.plan.at < 600_000) return cache.plan.plan;
   let plan: WorkersPlan | null = null;
   try {
     if (await tokenConfigured(env)) {
@@ -358,7 +381,7 @@ export async function detectWorkersPlan(env: Env): Promise<WorkersPlan | null> {
   } catch {
     plan = null; // typically a token without billing access: fall back to the manual setting
   }
-  planCache = { at: Date.now(), plan };
+  cache.plan = { at: Date.now(), plan };
   return plan;
 }
 
@@ -367,9 +390,47 @@ export async function listZoneNames(env: Env): Promise<string[]> {
 }
 
 export function bustCaches(): void {
-  zonesCache = null;
-  domainsCache = null;
-  accountCache = null;
-  tokenCache = null;
-  planCache = null;
+  caches.clear();
+}
+
+interface SendResult { message_id?: string; delivered?: string[]; queued?: string[]; permanent_bounces?: string[] }
+
+/**
+ * Email Sending over the REST API, with the connected token. With accounts this is used in place of the Worker's `send_email`
+ * binding, which would send from the operator's own account.
+ */
+export async function sendViaCloudflare(env: Env, m: Parameters<SendEmailBinding["send"]>[0]): Promise<{ messageId: string }> {
+  const address = (a: string | { email: string; name: string }) => (typeof a === "string" ? a : { address: a.email, name: a.name });
+  const fail = (code: string, message: string) => Object.assign(new Error(message), { code });
+  if (!(await tokenConfigured(env))) throw fail("E_CF_NOT_CONNECTED", "Cloudflare isn't connected. Connect it in Account settings → Cloudflare.");
+  try {
+    const account = await resolveAccount(env);
+    const r = await cf<SendResult>(env, `/accounts/${account.id}/email/sending/send`, {
+      method: "POST",
+      body: JSON.stringify({ to: m.to, from: address(m.from), subject: m.subject, html: m.html, text: m.text, ...(m.replyTo ? { reply_to: address(m.replyTo) } : {}) }),
+    });
+    const sent = [...(r.result?.delivered ?? []), ...(r.result?.queued ?? [])];
+    if (!sent.length && r.result?.permanent_bounces?.length) throw fail("E_RECIPIENT_BOUNCED", `Every address bounced: ${r.result.permanent_bounces.join(", ")}`);
+    return { messageId: r.result?.message_id ?? "" };
+  } catch (e) {
+    if (!(e instanceof CfApiError)) throw e;
+    if (e.code === 10208) throw fail("E_RECIPIENT_PLAN_RESTRICTED", e.message);
+    if (e.status === 429) throw fail("E_RATE_LIMIT_EXCEEDED", e.message);
+    if (e.status === 401 || e.status === 403) throw fail("E_CF_REFUSED", e.message);
+    throw fail(`E_CF_${e.code ?? e.status}`, e.message);
+  }
+}
+
+/** The accounts the connection reaches (an OAuth grant, or a token, can cover several). */
+export async function listAccounts(env: Env): Promise<{ id: string; name: string | null }[]> {
+  const seen = new Map((await listZones(env)).map((z) => [z.account.id, z.account.name]));
+  return [...seen].map(([id, name]) => ({ id, name }));
+}
+
+/** Picks which of them to send through. False if it isn't one of them. */
+export async function chooseAccount(env: Env, id: string): Promise<boolean> {
+  if (!(await listAccounts(env)).some((a) => a.id === id)) return false;
+  await putSetting(env, settingKey(env, ACCOUNT_KEY), id);
+  bustCaches();
+  return true;
 }

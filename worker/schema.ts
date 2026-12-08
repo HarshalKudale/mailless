@@ -27,6 +27,9 @@ export const MIGRATIONS: { version: number; run: (db: D1Database) => Promise<voi
   { version: 8, run: addPackedPayload },
   { version: 9, run: addMessageKind },
   { version: 10, run: addDeliveryHistory },
+  { version: 11, run: addStoredRequestAndRelays },
+  { version: 12, run: addInboxOwner },
+  { version: 13, run: addBucketStorage },
 ];
 
 const VERSION_KEY = "schema_version";
@@ -200,6 +203,43 @@ export async function addDeliveryHistory(db: D1Database): Promise<void> {
   ]);
 }
 
+/**
+ * Version 11: each message keeps the request as it arrived (`body`, gzipped when `body_gz` is set) and everything shown or
+ * relayed is worked out from it. `relay_jobs` is where each message has to go and how far that got. Messages stored before
+ * this have no `body` and are still read from their old columns.
+ */
+export async function addStoredRequestAndRelays(db: D1Database): Promise<void> {
+  const have = await columnsOf(db, "messages");
+  if (!have.has("body")) await db.prepare("ALTER TABLE messages ADD COLUMN body BLOB").run();
+  if (!have.has("body_gz")) await db.prepare("ALTER TABLE messages ADD COLUMN body_gz INTEGER NOT NULL DEFAULT 0").run();
+  await db.batch([
+    db.prepare(`CREATE TABLE IF NOT EXISTS relay_jobs (
+      message_id      TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+      relay_id        TEXT NOT NULL,        -- 'email', or destinations.id
+      type            TEXT NOT NULL,
+      name            TEXT NOT NULL,
+      state           TEXT NOT NULL CHECK (state IN ('pending','sent','failed','held')),
+      attempts        INTEGER NOT NULL DEFAULT 0,
+      next_attempt_at INTEGER,              -- set while an automatic try is still to come
+      manual          INTEGER NOT NULL DEFAULT 0,
+      error_code      TEXT,
+      error           TEXT,
+      base_url        TEXT NOT NULL DEFAULT '',
+      updated_at      INTEGER NOT NULL,
+      PRIMARY KEY (message_id, relay_id)
+    )`),
+    db.prepare("CREATE INDEX IF NOT EXISTS idx_relay_jobs_due ON relay_jobs(next_attempt_at) WHERE next_attempt_at IS NOT NULL"),
+  ]);
+}
+
+/**
+ * Version 12: every inbox can have an owner, for an extension with accounts. '' (all of them, otherwise) means nobody.
+ */
+export async function addInboxOwner(db: D1Database): Promise<void> {
+  if (!(await columnsOf(db, "mappings")).has("user_id")) await db.prepare("ALTER TABLE mappings ADD COLUMN user_id TEXT NOT NULL DEFAULT ''").run();
+  await db.prepare("CREATE INDEX IF NOT EXISTS idx_mappings_user ON mappings(user_id)").run();
+}
+
 export async function addSigning(db: D1Database): Promise<void> {
   const cols = await columnsOf(db, "mappings");
   if (!cols.has("signing_scheme")) await db.prepare("ALTER TABLE mappings ADD COLUMN signing_scheme TEXT NOT NULL DEFAULT ''").run();
@@ -218,36 +258,56 @@ export async function addKindAndKeyScope(db: D1Database): Promise<void> {
   }
 }
 
-async function currentVersion(db: D1Database): Promise<number> {
+async function currentVersion(db: D1Database, key: string): Promise<number> {
   try {
-    const row = await db.prepare("SELECT value FROM settings WHERE key = ?").bind(VERSION_KEY).first<{ value: string }>();
+    const row = await db.prepare("SELECT value FROM settings WHERE key = ?").bind(key).first<{ value: string }>();
     return row ? Number(row.value) || 0 : 0;
   } catch {
     return 0; // `settings` doesn't exist yet: brand-new database
   }
 }
 
+/**
+ * Version 13: large bodies can live in R2 (`body_key`) instead of the row. The trigger lists the object of every message
+ * that is deleted, however it is deleted, so none is left behind.
+ */
+export async function addBucketStorage(db: D1Database): Promise<void> {
+  const have = await columnsOf(db, "messages");
+  if (!have.has("body_key")) await db.prepare("ALTER TABLE messages ADD COLUMN body_key TEXT").run();
+  if (!have.has("body_size")) await db.prepare("ALTER TABLE messages ADD COLUMN body_size INTEGER").run();
+  await db.batch([
+    db.prepare("CREATE TABLE IF NOT EXISTS r2_trash (key TEXT PRIMARY KEY)"),
+    db.prepare("CREATE TRIGGER IF NOT EXISTS trg_messages_body_trash AFTER DELETE ON messages WHEN OLD.body_key IS NOT NULL BEGIN INSERT OR IGNORE INTO r2_trash (key) VALUES (OLD.body_key); END"),
+  ]);
+}
+
 /** Runs every migration newer than the recorded version. Exported so tests can run it against a real SQLite. */
-export async function migrate(db: D1Database): Promise<void> {
-  let version = await currentVersion(db);
-  for (const m of MIGRATIONS) {
+export async function migrate(db: D1Database, migrations = MIGRATIONS, versionKey = VERSION_KEY): Promise<void> {
+  let version = await currentVersion(db, versionKey);
+  for (const m of migrations) {
     if (m.version <= version) continue;
     await m.run(db);
     await db
       .prepare(
         "INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
       )
-      .bind(VERSION_KEY, String(m.version), Date.now())
+      .bind(versionKey, String(m.version), Date.now())
       .run();
     version = m.version;
   }
+}
+
+/** Core's tables, then the extension's, which have a version number of their own. */
+async function migrateAll(env: Env): Promise<void> {
+  await migrate(env.DB);
+  if (env.EXTENSION?.migrations) await migrate(env.DB, env.EXTENSION.migrations, "extension_schema_version");
 }
 
 /** Idempotent and memoised per database binding, so only the first request in an isolate pays for the check. */
 export function ensureSchema(env: Env): Promise<void> {
   let p = pending.get(env.DB);
   if (!p) {
-    p = migrate(env.DB).catch((e) => {
+    p = migrateAll(env).catch((e) => {
       pending.delete(env.DB); // let the next request retry
       throw e;
     });

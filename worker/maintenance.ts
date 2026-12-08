@@ -1,6 +1,7 @@
 import type { Env } from "./env";
 import { purgeCounters } from "./ratelimit";
 import { getDefaultRetention } from "./settings";
+import { emptyTrash } from "./bodies";
 
 let lastCheck = 0;
 
@@ -15,9 +16,14 @@ export async function maybeRunMaintenance(env: Env): Promise<void> {
   await env.DB.prepare("INSERT INTO settings (key, value, updated_at) VALUES ('last_maintenance', ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at")
     .bind(String(now), now).run();
   await retentionPurge(env);
+  await emptyTrash(env); // (the cron does this too; this covers a deployment without one)
 }
 
 export async function retentionPurge(env: Env): Promise<void> {
+  if (env.EXTENSION) {
+    await env.EXTENSION.purge(env);
+    return purgeCounters(env);
+  }
   const def = await getDefaultRetention(env);
   const now = Date.now();
   // Per-inbox overrides first, then the instance default for the rest (retention 0 = keep forever).

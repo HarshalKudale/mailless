@@ -5,7 +5,7 @@
  * The "Deploy to Cloudflare" button copies the template into your own GitHub account as a brand-new
  * repository with a single commit, so `git pull` can't merge updates into it. This script instead lays the
  * latest files over your copy and keeps the two things Cloudflare wrote for you:
- *   - your Worker name and database id in wrangler.jsonc
+ *   - your Worker name and database id in wrangler.jsonc, and your R2 bucket if you added one
  *   - your Worker name in package.json
  * It never commits or pushes. You review the result with `git diff`, then commit and push yourself;
  * the push is what rebuilds and redeploys your Worker.
@@ -48,7 +48,7 @@ function walk(dir, base = dir, out = []) {
   return out;
 }
 
-/** Take the template's wrangler.jsonc, but keep this project's Worker name and database id. */
+/** Take the template's wrangler.jsonc, but keep this project's Worker name, database id and R2 bucket. */
 function mergeWrangler(latest, mine) {
   let out = latest;
   const name = mine.match(/"name"\s*:\s*"([^"]+)"/)?.[1];
@@ -59,6 +59,8 @@ function mergeWrangler(latest, mine) {
       ? out.replace(/"database_id"\s*:\s*"[^"]*"/, `"database_id": "${dbId}"`)
       : out.replace(/("database_name"\s*:\s*"[^"]+")/, `$1,\n\t\t\t"database_id": "${dbId}"`);
   }
+  const bucket = mine.replace(/^\s*\/\/.*$/gm, "").match(/"r2_buckets"\s*:\s*\[[^\]]*\]/)?.[0];
+  if (bucket) out = out.replace(/"d1_databases"\s*:/, () => `${bucket},\n\t"d1_databases":`);
   return out;
 }
 

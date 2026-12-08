@@ -194,8 +194,8 @@ function InboxStrip({ inbox }: { inbox: InboxWithStats }) {
     <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
       {inbox.status === "paused" && <Badge variant="outline" className="gap-1"><Pause className="size-3" />Paused</Badge>}
       <span className="inline-flex items-center gap-1"><Forward className="size-3" />{fwd ? `${inbox.forward_rules.length ? "Matching messages" : "Copies"} emailed to ${inbox.forward_to.length === 1 ? inbox.forward_to[0] : `${inbox.forward_to.length} addresses`}` : "Messages stay here (no email copies)"}</span>
-      {inbox.stats.destinations > 0 && <span className="inline-flex items-center gap-1"><BellRing className="size-3" />Also sent to {inbox.stats.destinations} {inbox.stats.destinations === 1 ? "destination" : "destinations"}</span>}
-      {inbox.stats.destination_failed > 0 && <Link to={`/inboxes/${inbox.id}?tab=forward`} className="inline-flex items-center gap-1 text-destructive hover:underline"><AlertTriangle className="size-3" />{inbox.stats.destination_failed} destination {inbox.stats.destination_failed === 1 ? "is" : "are"} failing</Link>}
+      {inbox.stats.destinations > 0 && <span className="inline-flex items-center gap-1"><BellRing className="size-3" />Also relayed to {inbox.stats.destinations} {inbox.stats.destinations === 1 ? "other place" : "other places"}</span>}
+      {inbox.stats.destination_failed > 0 && <Link to={`/inboxes/${inbox.id}?tab=relay`} className="inline-flex items-center gap-1 text-destructive hover:underline"><AlertTriangle className="size-3" />{inbox.stats.destination_failed} {inbox.stats.destination_failed === 1 ? "relay is" : "relays are"} failing</Link>}
       {inbox.stats.forward_failed > 0 && <span className="inline-flex items-center gap-1 text-destructive"><AlertTriangle className="size-3" />{inbox.stats.forward_failed} copy failed</span>}
     </div>
   );
@@ -237,7 +237,7 @@ function Row({ m, active, showInbox, inboxes, checked, anyPicked, onCheck, onOpe
           {m.is_test && <Badge variant="outline" className="gap-1 px-1.5 py-0 text-[11px]"><FlaskConical className="size-3" />test</Badge>}
           {m.archived && <Badge variant="outline" className="gap-1 px-1.5 py-0 text-[11px] text-muted-foreground"><Archive className="size-3" />archived</Badge>}
           {m.forward_status === "failed" && <Badge variant="outline" className="gap-1 px-1.5 py-0 text-[11px] text-destructive"><AlertTriangle className="size-3" />copy failed</Badge>}
-          {sentTo.length > 0 && <Badge variant="outline" title={`Forwarded to ${sentTo.join(", ")}`} className="max-w-full gap-1 px-1.5 py-0 text-[11px] text-muted-foreground"><Forward className="size-3" /><span className="truncate">{sentTo.join(", ")}</span></Badge>}
+          {sentTo.length > 0 && <Badge variant="outline" title={`Relayed to ${sentTo.join(", ")}`} className="max-w-full gap-1 px-1.5 py-0 text-[11px] text-muted-foreground"><Forward className="size-3" /><span className="truncate">{sentTo.join(", ")}</span></Badge>}
         </div>
       </div>
       {!spam && (

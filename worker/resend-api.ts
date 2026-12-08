@@ -1,6 +1,7 @@
 import type { Env } from "./env";
 import type { ResendDomain } from "../shared/types";
 import { seal, unseal } from "./secret-box";
+import { settingKey } from "./settings";
 
 /**
  * Resend as an email provider. It needs one thing: an API key. Mail goes out through `POST /emails` from a domain verified in the
@@ -32,8 +33,9 @@ export class ResendError extends Error {
 const usable = (k: string | undefined): k is string => !!k && k.trim().length > 8;
 const base = (env: Env) => (env.RESEND_API_BASE?.trim() || DEFAULT_API).replace(/\/$/, "");
 
-let keyCache: { at: number; key: string | null; unreadable: boolean } | null = null;
-export const bustResendCache = () => { keyCache = null; };
+/** Per user: one tenant's key must never answer for another. */
+const keyCache = new Map<string, { at: number; key: string | null; unreadable: boolean }>();
+export const bustResendCache = () => keyCache.clear();
 
 async function setting(env: Env, key: string): Promise<string | null> {
   return (await env.DB.prepare("SELECT value FROM settings WHERE key = ?").bind(key).first<{ value: string }>())?.value ?? null;
@@ -41,12 +43,15 @@ async function setting(env: Env, key: string): Promise<string | null> {
 
 async function resolveKey(env: Env): Promise<{ key: string | null; source: "env" | "dashboard" | null; unreadable: boolean }> {
   if (usable(env.RESEND_API_KEY)) return { key: env.RESEND_API_KEY.trim(), source: "env", unreadable: false };
-  if (!keyCache || Date.now() - keyCache.at > 5_000) {
-    const stored = await setting(env, KEY_SETTING);
-    const key = stored ? await unseal(env, stored, KEY_SETTING) : null;
-    keyCache = { at: Date.now(), key, unreadable: !!stored && key === null };
+  const name = settingKey(env, KEY_SETTING);
+  let cached = keyCache.get(name);
+  if (!cached || Date.now() - cached.at > 5_000) {
+    const stored = await setting(env, name);
+    const key = stored ? await unseal(env, stored, name) : null;
+    cached = { at: Date.now(), key, unreadable: !!stored && key === null };
+    keyCache.set(name, cached);
   }
-  return keyCache.key ? { key: keyCache.key, source: "dashboard", unreadable: false } : { key: null, source: null, unreadable: keyCache.unreadable };
+  return cached.key ? { key: cached.key, source: "dashboard", unreadable: false } : { key: null, source: null, unreadable: cached.unreadable };
 }
 
 export async function resendStatus(env: Env): Promise<{ configured: boolean; unreadable: boolean; source: "env" | "dashboard" | null }> {
@@ -58,12 +63,12 @@ export const resendConfigured = async (env: Env) => (await resolveKey(env)).sour
 export async function saveResendKey(env: Env, key: string): Promise<void> {
   await env.DB.prepare(
     "INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
-  ).bind(KEY_SETTING, await seal(env, key, KEY_SETTING), Date.now()).run();
+  ).bind(settingKey(env, KEY_SETTING), await seal(env, key, settingKey(env, KEY_SETTING)), Date.now()).run();
   bustResendCache();
 }
 
 export async function clearResendKey(env: Env): Promise<void> {
-  await env.DB.prepare("DELETE FROM settings WHERE key = ?").bind(KEY_SETTING).run();
+  await env.DB.prepare("DELETE FROM settings WHERE key = ?").bind(settingKey(env, KEY_SETTING)).run();
   bustResendCache();
 }
 

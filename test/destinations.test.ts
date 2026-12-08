@@ -3,7 +3,7 @@ import { ingest } from "../worker/routes/ingest";
 import { migrate } from "../worker/schema";
 import { sha256Hex } from "../worker/crypto";
 import {
-  buildRequest, clip, clipBytes, deliver, noticeFrom, notifyDestinations, parseDestinationConfig, sealConfig, type DestinationConfig, type Notice,
+  buildRequest as build, clip, clipBytes, deliver, noticeFrom, parseDestinationConfig, sealConfig, type DestinationConfig, type Notice,
 } from "../worker/destinations";
 import type { Env } from "../worker/env";
 import { sqliteD1 } from "./helpers/d1";
@@ -13,6 +13,12 @@ const DISCORD = "https://discord.com/api/webhooks/123456789012345678/abcdefghijk
 const SLACK_PATH = `T00000000/B00000000/${"X".repeat(24)}`;
 const SLACK = `https://hooks.slack.com/services/${SLACK_PATH}`;
 const TG = { token: "123456789:AAH-abcdefghijklmnopqrstuvwxyz012345", chat_id: "-1001234567890" };
+
+/** Chat and push bodies are always JSON text. */
+const buildRequest = (...args: Parameters<typeof build>) => {
+  const r = build(...args);
+  return { ...r, init: { ...r.init, body: r.init.body as string } };
+};
 
 const ok = (type: string, cfg: unknown) => parseDestinationConfig(type, cfg).ok;
 
@@ -205,22 +211,11 @@ describe("delivery", () => {
     expect(await deliver(env(), "telegram", TG, notice)).toEqual({ ok: false, error: expect.stringMatching(/chat not found.*7s/) });
   });
 
-  it("retries once on a network error or a 5xx, never on a 4xx", async () => {
-    const flaky = vi.fn().mockResolvedValueOnce(res(503)).mockResolvedValueOnce(res(204));
-    vi.stubGlobal("fetch", flaky);
-    expect((await deliver(env(), "discord", { url: DISCORD }, notice)).ok).toBe(true);
-    expect(flaky).toHaveBeenCalledTimes(2);
-
+  it("sends once (retrying is the relay job's work) and says when it can't reach the service", async () => {
     const down = vi.fn(async () => { throw new TypeError("network"); });
     vi.stubGlobal("fetch", down);
-    const r = await deliver(env(), "discord", { url: DISCORD }, notice);
-    expect(r).toEqual({ ok: false, error: "Couldn't reach the service." });
-    expect(down).toHaveBeenCalledTimes(2);
-
-    const refused = vi.fn(async () => res(400, '{"message":"bad"}'));
-    vi.stubGlobal("fetch", refused);
-    await deliver(env(), "discord", { url: DISCORD }, notice);
-    expect(refused).toHaveBeenCalledTimes(1);
+    expect(await deliver(env(), "discord", { url: DISCORD }, notice)).toEqual({ ok: false, error: "Couldn't reach the service." });
+    expect(down).toHaveBeenCalledTimes(1);
   });
 
   it("error text never contains the address, token or topic", async () => {
@@ -328,13 +323,16 @@ describe("destinations through the ingest endpoint", () => {
     expect((raw.prepare("SELECT last_at FROM destinations WHERE id = ?").get(id) as { last_at: number }).last_at).toBe(first);
   });
 
-  it("an unreadable saved config fails that destination only", async () => {
-    const { add, e, raw, row } = await setup();
-    vi.stubGlobal("fetch", vi.fn(async () => res(204)));
+  it("an unreadable saved config fails that destination only, and isn't retried", async () => {
+    const { add, post, raw, row } = await setup();
+    const f = vi.fn(async () => res(204));
+    vi.stubGlobal("fetch", f);
     const id = await add("discord", { url: DISCORD });
+    await add("discord", { url: DISCORD });
     raw.prepare("UPDATE destinations SET config = 'garbage' WHERE id = ?").run(id);
-    const out = await notifyDestinations(e, "I", notice, []);
-    expect(out).toEqual({ attempted: 1, failed: 1 });
+    await post({ title: "x" });
+    expect(f).toHaveBeenCalledTimes(1);
     expect(row(id).last_error).toMatch(/can't be read/);
+    expect(raw.prepare("SELECT state, attempts, next_attempt_at FROM relay_jobs WHERE relay_id = ?").get(id)).toMatchObject({ state: "failed", attempts: 1, next_attempt_at: null });
   });
 });

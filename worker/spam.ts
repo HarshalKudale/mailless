@@ -15,13 +15,15 @@ export async function markSpam(env: Env, ids: string[]): Promise<number> {
       `UPDATE messages SET status = 'filtered', archived_at = NULL, error_code = 'marked_spam', error_message = 'Marked as spam in the dashboard' WHERE status = 'received' AND id IN (${marks(part)})`,
     ).bind(...part).run();
     moved += res.meta.changes;
+    // Nothing in Spam is relayed, now or if it comes back out.
+    await env.DB.prepare(`UPDATE relay_jobs SET next_attempt_at = NULL, state = CASE state WHEN 'pending' THEN 'held' ELSE state END WHERE message_id IN (${marks(part)})`).bind(...part).run();
   }
   return moved;
 }
 
 /**
  * Puts messages that were wrongly caught back in the inbox. Failed signature checks stay: nobody knows who sent them.
- * A rejected message was stored without a reply address, so it is worked out now. Returns how many moved.
+ * (A rejected message stored before version 11 has no reply address on record, so it is worked out now.) Returns how many moved.
  */
 export async function releaseSpam(env: Env, ids: string[]): Promise<number> {
   let moved = 0;

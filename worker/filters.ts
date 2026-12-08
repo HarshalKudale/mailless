@@ -26,7 +26,7 @@ export function normalizeFilters(input: unknown): Filters {
   return {
     requiredFields: list(f.requiredFields, 50, 64),
     allowedFields: list(f.allowedFields, 50, 64),
-    maxFieldLength: num(f.maxFieldLength, DEFAULT_FILTERS.maxFieldLength, 1, 20000),
+    maxFieldLength: num(f.maxFieldLength, DEFAULT_FILTERS.maxFieldLength, 1, 1024 * 1024), // how large a request may be is limited separately
     maxLinks: f.maxLinks === null ? null : num(f.maxLinks, DEFAULT_FILTERS.maxLinks as number, 0, 1000),
     blockedKeywords: list(f.blockedKeywords),
     blockedEmailDomains: list(f.blockedEmailDomains).map((d) => d.toLowerCase().replace(/^@/, "")),
@@ -35,6 +35,18 @@ export function normalizeFilters(input: unknown): Filters {
     stripHtml: f.stripHtml ?? DEFAULT_FILTERS.stripHtml,
     requireValidReplyTo: f.requireValidReplyTo ?? DEFAULT_FILTERS.requireValidReplyTo,
   };
+}
+
+/** The fields an inbox shows and sends on: only the allowed ones, HTML stripped if asked, empty ones dropped. */
+export function shapeFields(input: Fields, filters: Filters): Fields {
+  let fields = input;
+  if (filters.allowedFields.length) {
+    const allow = new Set(filters.allowedFields.map((f) => f.toLowerCase()));
+    fields = fields.filter(([k]) => allow.has(k.toLowerCase()));
+  }
+  if (filters.stripHtml) fields = fields.map(([k, v]) => [k, stripTags(v).trim()] as [string, string]);
+  // Drop empty values so the email only lists what was provided.
+  return fields.filter(([, v]) => v !== "");
 }
 
 /**
@@ -53,15 +65,7 @@ export function applyFilters(
     return { ok: false, kind: "spam", code: "blocked_ip", message: "Submission rejected" };
   }
 
-  let fields = input;
-  if (filters.allowedFields.length) {
-    const allow = new Set(filters.allowedFields.map((f) => f.toLowerCase()));
-    fields = fields.filter(([k]) => allow.has(k.toLowerCase()));
-  }
-  if (filters.stripHtml) fields = fields.map(([k, v]) => [k, stripTags(v).trim()] as [string, string]);
-  // Drop empty values so the email only lists what was provided.
-  fields = fields.filter(([, v]) => v !== "");
-
+  const fields = shapeFields(input, filters);
   const get = (name: string) => fields.find(([k]) => k.toLowerCase() === name.toLowerCase())?.[1];
 
   for (const req of filters.requiredFields) {

@@ -39,7 +39,7 @@ function AddDialog({ inboxId, open, onOpenChange }: { inboxId: string; open: boo
     e.preventDefault();
     try {
       await create.mutateAsync({ type, name, config: cfg, rules });
-      toast.success("Destination added");
+      toast.success("Relay added");
       reset();
       onOpenChange(false);
     } catch (err) {
@@ -52,8 +52,8 @@ function AddDialog({ inboxId, open, onOpenChange }: { inboxId: string; open: boo
       <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-lg">
         <form onSubmit={submit} className="space-y-4">
           <DialogHeader>
-            <DialogTitle>Add a destination</DialogTitle>
-            <DialogDescription>New messages are pushed here as they arrive. The inbox keeps every message either way.</DialogDescription>
+            <DialogTitle>Add a relay</DialogTitle>
+            <DialogDescription>New messages are sent here as they arrive. The inbox keeps every message either way.</DialogDescription>
           </DialogHeader>
           <FieldGroup>
             <Field>
@@ -77,7 +77,7 @@ function AddDialog({ inboxId, open, onOpenChange }: { inboxId: string; open: boo
                 <Field data-invalid={bad("url")}>
                   <FieldLabel htmlFor="dest-hook">Endpoint URL</FieldLabel>
                   <Input id="dest-hook" autoComplete="off" spellCheck={false} placeholder="https://api.example.com/hooks/mailless" value={cfg.url ?? ""} onChange={(e) => set("url", e.target.value)} aria-invalid={bad("url")} />
-                  {bad("url") ? <FieldError>{error!.message}</FieldError> : <FieldDescription>Each message is POSTed here once, as it was sent (website forms: as JSON). Stored encrypted. If it fails, use Replay on the message.</FieldDescription>}
+                  {bad("url") ? <FieldError>{error!.message}</FieldError> : <FieldDescription>Each message is POSTed here as it arrived: the same body and headers (never your keys or cookies). If the inbox only allows some fields, just those are sent, as JSON. Stored encrypted.</FieldDescription>}
                 </Field>
                 <Field data-invalid={bad("secret")}>
                   <FieldLabel htmlFor="dest-secret">Signing secret <span className="text-muted-foreground">(optional)</span></FieldLabel>
@@ -137,7 +137,7 @@ function AddDialog({ inboxId, open, onOpenChange }: { inboxId: string; open: boo
           {error && !error.field && <p className="text-sm text-destructive">{error.message}</p>}
           <DialogFooter>
             <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>
-            <Button type="submit" disabled={create.isPending}>{create.isPending && <Loader2 className="animate-spin" />} Add destination</Button>
+            <Button type="submit" disabled={create.isPending}>{create.isPending && <Loader2 className="animate-spin" />} Add relay</Button>
           </DialogFooter>
         </form>
       </DialogContent>
@@ -195,7 +195,7 @@ export function DestinationsSection({ inboxId, destinations }: { inboxId: string
         <ul className="space-y-3">{destinations.map((d) => <Row key={d.id} d={d} inboxId={inboxId} />)}</ul>
       )}
       <div className="flex flex-wrap items-center gap-3">
-        <Button size="sm" onClick={() => setAdding(true)} disabled={destinations.length >= 5}><Plus /> Add destination</Button>
+        <Button size="sm" onClick={() => setAdding(true)} disabled={destinations.length >= 5}><Plus /> Add relay</Button>
         <span className="text-xs text-muted-foreground">Saved as soon as you add or change one: no need for “Save changes”.{destinations.length >= 5 && " (5 is the most per inbox.)"}</span>
       </div>
       <AddDialog inboxId={inboxId} open={adding} onOpenChange={setAdding} />

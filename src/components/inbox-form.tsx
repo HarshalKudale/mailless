@@ -10,7 +10,7 @@ import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { InputGroup, InputGroupAddon, InputGroupInput, InputGroupText } from "@/components/ui/input-group";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { TagInput } from "@/components/tag-input";
-import { useDomains, useResendDomains } from "@/lib/api";
+import { useDomains, useInstance, useResendDomains } from "@/lib/api";
 import { DEFAULT_FILTERS, type Filters, type ForwardProvider, type Inbox, type InboxKind, type InboxMode, type MatchMode, type MatchRule } from "@shared/types";
 import { KINDS } from "@/lib/kinds";
 import { cn } from "@/lib/utils";
@@ -213,6 +213,8 @@ export function WebsiteSection({ d, set }: SectionProps) {
 
 /** How often, and how big. */
 export function LimitsSection({ d, set }: SectionProps) {
+  const largest = useInstance().data?.instance.storage.max_message_bytes ?? 0;
+  const maxLength = largest > 64 * 1024 ? largest : 20000;
   const f = d.filters;
   const patch = (p: Partial<Filters>) => set({ filters: { ...f, ...p } });
   return (
@@ -234,7 +236,7 @@ export function LimitsSection({ d, set }: SectionProps) {
       <div className="grid gap-4 sm:grid-cols-2">
         <Field>
           <FieldLabel htmlFor="maxlen">Max length per field</FieldLabel>
-          <Input id="maxlen" type="number" min={1} max={20000} value={f.maxFieldLength} onChange={(e) => patch({ maxFieldLength: Number(e.target.value) || 5000 })} />
+          <Input id="maxlen" type="number" min={1} max={maxLength} value={f.maxFieldLength} onChange={(e) => patch({ maxFieldLength: Number(e.target.value) || 5000 })} />
         </Field>
         <Field>
           <FieldLabel htmlFor="maxlinks">Max links in a message</FieldLabel>

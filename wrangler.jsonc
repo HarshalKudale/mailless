@@ -21,6 +21,9 @@
 			"database_name": "mailless-inbox-db"
 		}
 	],
+	// Optional, for large messages: create a bucket (`npx wrangler r2 bucket create mailless-messages`), take the comment marks
+	// off the lines below, redeploy, then switch it on under Account settings → General. `npm run update` keeps it.
+	// "r2_buckets": [{ "binding": "BUCKET", "bucket_name": "mailless-messages" }],
 	"send_email": [
 		{
 			"name": "EMAIL"
@@ -34,6 +37,6 @@
 			"simple": { "limit": 300, "period": 60 }
 		}
 	],
-	// Daily clean-up of messages past their retention.
-	"triggers": { "crons": ["0 2 * * *"] }
+	// Every minute: relay retries that have come due. The retention clean-up piggybacks on it, twice a day at most.
+	"triggers": { "crons": ["* * * * *"] }
 }

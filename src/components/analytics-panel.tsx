@@ -60,7 +60,7 @@ export function AnalyticsPanel({ inboxId, showBreakdown = true }: { inboxId?: st
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
             <Stat icon={Activity} label="Submissions" value={t.total.toLocaleString()} hint={`last ${ranges.find((r) => r[0] === range)?.[1]}`} />
             <Stat icon={Inbox} label="In your inboxes" value={t.received.toLocaleString()} hint="accepted and stored" tone="var(--chart-1)" />
-            <Stat icon={Forward} label="Emailed copies" value={t.forwarded.toLocaleString()} hint={t.forward_failed ? `${t.forward_failed} failed, open the message to retry` : t.forwarded ? "all sent" : "forwarding is optional"} tone={t.forward_failed ? "var(--chart-2)" : undefined} />
+            <Stat icon={Forward} label="Emailed copies" value={t.forwarded.toLocaleString()} hint={t.forward_failed ? `${t.forward_failed} failed, open the message to retry` : t.forwarded ? "all sent" : "relays are optional"} tone={t.forward_failed ? "var(--chart-2)" : undefined} />
             <Stat icon={ShieldBan} label="Blocked as spam" value={(t.filtered + t.honeypot).toLocaleString()} hint={`${t.honeypot} spam trap · ${t.filtered} filtered`} tone="var(--chart-3)" />
           </div>
 

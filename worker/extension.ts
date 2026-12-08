@@ -1,0 +1,54 @@
+// How another project builds on this one: many accounts instead of one owner. Nothing here is switched on by a setting.
+// MailLess on its own has no extension, and is a dashboard for one person.
+//
+// An extension supplies who is signed in and what each account may do. Core keeps the isolation: inboxes carry their
+// owner, and everything done for an account runs with `scopedEnv` (tenant.ts).
+
+import type { Context, Hono } from "hono";
+import type { Env } from "./env";
+import type { PlanUsage } from "../shared/types";
+
+export interface Account { id: string; email: string; name: string }
+
+export interface AccountLimits {
+  inboxes: number;
+  /** Largest message. Above 64 KB needs the R2 bucket. */
+  messageBytes: number;
+  /** Shown on the account's settings page. `retention_limit_days` is also enforced on its retention setting. */
+  usage: PlanUsage;
+}
+
+/** A way of connecting an account's Cloudflare besides pasting an API token. */
+export interface CloudflareLink {
+  available(env: Env): boolean;
+  /** `dead`: it was connected, and has to be connected again. */
+  state(env: Env): Promise<"none" | "connected" | "dead">;
+  /** A token that works now, or null. */
+  token(env: Env): Promise<string | null>;
+  disconnect(env: Env): Promise<void>;
+}
+
+export interface Extension {
+  /** Who this request is signed in as. Signing in is the extension's job, with its own routes. */
+  account(c: Context<{ Bindings: Env }>): Promise<Account | null>;
+  /** Removes whatever `account` reads. */
+  signOut(c: Context<{ Bindings: Env }>): void;
+  /** Extra facts for the signed-out pages, sent with `/api/admin/session`. */
+  sessionInfo?(env: Env): Record<string, unknown>;
+
+  limits(env: Env, accountId: string): Promise<AccountLimits>;
+  /** Counts one message against the account's allowance; false once it is used up. */
+  allowance(env: Env, accountId: string, kind: "message" | "spam"): Promise<boolean>;
+  /** Deletes the messages each account's retention no longer covers. */
+  purge(env: Env): Promise<void>;
+
+  cloudflare?: CloudflareLink;
+  /** Routes of its own. Anything under `/api/admin/` is behind the same sign-in check as the dashboard's routes. */
+  routes?(app: Hono<{ Bindings: Env }>): void;
+  /** Tables of its own, versioned apart from core's. */
+  migrations?: { version: number; run: (db: D1Database) => Promise<void> }[];
+  /** Answers a request for a page or file instead of the built dashboard. */
+  page?(request: Request, env: Env): Promise<Response>;
+  /** How many due retries one cron run may take. */
+  retriesPerRun?: number;
+}

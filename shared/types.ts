@@ -122,7 +122,17 @@ export interface MatchRule { field: string; op: "is" | "is_not" | "contains" | "
 export type MatchMode = "all" | "any";
 
 /** What happened to a message at one chat / push destination. `held`: its conditions didn't match, so nothing was sent. */
-export interface Delivery { type: DestinationType; name: string; status: "sent" | "failed" | "held"; error?: string }
+export interface Delivery {
+  /** The destination. Missing on messages stored before relays had jobs. */
+  relay_id?: string;
+  type: DestinationType;
+  name: string;
+  /** `held`: the relay's conditions didn't match. `pending`: being sent. */
+  status: "sent" | "failed" | "held" | "pending";
+  error?: string;
+  /** When the next automatic retry is due, if one is. */
+  retry_at?: number;
+}
 
 export type DestinationType = "discord" | "slack" | "telegram" | "ntfy" | "webhook";
 
@@ -197,6 +207,8 @@ export interface MessageRecord {
   forward_error_message: string | null;
   /** Email forwarding was on, but the message didn't match the inbox's conditions. */
   forward_held: boolean;
+  /** When the next automatic retry of the email is due, if one is. */
+  forward_retry_at?: number | null;
   /** Chat / push destinations this message was offered to, as they were named at the time. */
   deliveries: Delivery[];
   email_id: string | null;
@@ -212,19 +224,36 @@ export interface MessageRecord {
   created_at: number;
 }
 
+
+/** With accounts: the signed-in account's plan. A null limit means none. */
+export interface PlanUsage {
+  name: string;
+  inboxes_limit: number | null;
+  messages_limit: number | null;
+  messages_used: number;
+  retention_limit_days: number | null;
+}
+
 export interface SessionInfo {
-  /** `setup`: no password has been chosen yet, so the first-launch setup page is shown. */
-  mode: "password" | "access" | "setup";
+  /** `setup`: no password has been chosen yet, so the first-launch setup page is shown. `accounts`: many people, each with their own account (an extension). */
+  mode: "password" | "access" | "setup" | "accounts";
+  /** Whatever the extension sends to its signed-out pages. */
+  extension?: Record<string, unknown>;
+  name?: string;
   authenticated: boolean;
   email?: string;
   version: string;
 }
 
 export interface InstanceInfo {
-  auth_mode: "password" | "access";
+  auth_mode: "password" | "access" | "accounts";
+  /** With accounts only. */
+  usage?: PlanUsage;
+  /** Where large messages go, and how large one may be. `r2_available`: self-hosted with a bucket bound. */
+  storage: { r2_available: boolean; r2_enabled: boolean; max_message_bytes: number };
   base_url: string;
   default_retention_days: number;
-  cloudflare: { token_configured: boolean; token_unreadable: boolean; token_source: "env" | "dashboard" | null; account_id: string | null; account_name: string | null };
+  cloudflare: { oauth_available: boolean; token_configured: boolean; token_unreadable: boolean; token_source: "env" | "dashboard" | "oauth" | null; account_id: string | null; account_name: string | null };
   resend: { configured: boolean; unreadable: boolean; source: "env" | "dashboard" | null };
   forwarding: {
     /** What the dashboard setting says. */

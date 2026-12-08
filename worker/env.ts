@@ -1,3 +1,5 @@
+import type { Extension } from "./extension";
+
 export interface SendEmailBinding {
   send(message: {
     to: string | string[];
@@ -14,12 +16,19 @@ export interface Env {
   DB: D1Database;
   ASSETS: Fetcher;
   EMAIL: SendEmailBinding;
+  /** Optional R2 bucket for large message bodies (see bodies.ts). */
+  BUCKET?: R2Bucket;
   INGEST_LIMITER?: { limit(opts: { key: string }): Promise<{ success: boolean }> };
 
   // Secrets
   CF_API_TOKEN?: string;
   /** Optional: use this Resend API key instead of connecting one from the dashboard. */
   RESEND_API_KEY?: string;
+
+  /** Set by `createWorker`, never configured: another project's accounts, plans and sign-in (extension.ts). */
+  EXTENSION?: Extension;
+  /** Set by `scopedEnv`, never configured: the account on whose behalf this request runs (with an extension). */
+  TENANT?: string;
 
   // Vars
   ACCESS_TEAM_DOMAIN?: string;

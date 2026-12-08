@@ -4,15 +4,16 @@ import type { Env } from "../env";
 import { hashVisitor, randomToken, sha256Hex } from "../crypto";
 import { getInboxBySlug } from "../inboxes";
 import { originAllowed, requestOrigin } from "../origins";
-import { MAX_BODY_BYTES, PayloadError, cleanLine, fitForStorage, parsePayload, readCapped, type Fields } from "../payload";
-import { keptHeaders, originalOf, rawText } from "../capture";
+import { HARD_VALUE_CAP, MAX_BODY_BYTES, MAX_FIELDS, PayloadError, parseEntries, readCapped, toFields, type Fields } from "../payload";
+import { keptHeaders, type Received } from "../stored";
+import { unwrapGithub } from "../view";
 import { unseal } from "../secret-box";
-import { matchesRules } from "../match";
-import { noticeFrom, notifyDestinations } from "../destinations";
-import { SIGNED_MAX_BODY_BYTES, SIGNING_SCHEMES, signatureHeaderPresent, verifySignature } from "../signing";
+import { SIGNING_SCHEMES, signatureHeaderPresent, verifySignature } from "../signing";
 import { applyFilters } from "../filters";
 import { hit } from "../ratelimit";
-import { canForward, forwardSubmission, recordMessage, storeSubmission, type SubmissionMeta } from "../pipeline";
+import { acceptMessage, recordMessage, type SubmissionMeta } from "../pipeline";
+import { envFor } from "../tenant";
+import { limitsFor } from "../bodies";
 import { maybeRunMaintenance } from "../maintenance";
 
 export const ingest = new Hono<{ Bindings: Env }>();
@@ -35,33 +36,6 @@ main{background:#fff;border:1px solid #e5e5e5;border-radius:12px;padding:32px 36
 h1{font-size:20px;margin:0 0 8px;color:${ok ? "#15803d" : "#b91c1c"}}p{margin:0;color:#555}
 @media(prefers-color-scheme:dark){body{background:#111;color:#eee}main{background:#1b1b1b;border-color:#333}p{color:#aaa}}</style>
 <main><h1>${esc(title)}</h1><p>${esc(message)}</p></main>`;
-}
-
-/** What the sender says happened, from its event header: "github:issues", "gitlab:Push Hook". Only used for display. */
-function eventOf(headers: Headers): string | null {
-  for (const [source, name] of [["github", "x-github-event"], ["gitlab", "x-gitlab-event"]]) {
-    const value = cleanLine(headers.get(name) ?? "", 50);
-    if (value) return `${source}:${value}`;
-  }
-  return null;
-}
-
-/**
- * Bytes already read, as a fresh request, so the parser sees exactly what was signed (and what is kept). GitHub's default
- * content type wraps its JSON in a single form field called `payload`; that is unwrapped here (after verification), so
- * either choice in GitHub gives the same message.
- */
-function requestFrom(req: Request, body: Uint8Array, scheme: string): Request {
-  const headers = new Headers(req.headers);
-  headers.delete("content-length");
-  if (scheme === "github" && (headers.get("content-type") ?? "").toLowerCase().includes("application/x-www-form-urlencoded")) {
-    const form = [...new URLSearchParams(new TextDecoder().decode(body))];
-    if (form.length === 1 && form[0][0] === "payload" && form[0][1].startsWith("{")) {
-      headers.set("content-type", "application/json");
-      return new Request(req.url, { method: "POST", headers, body: form[0][1] });
-    }
-  }
-  return new Request(req.url, { method: "POST", headers, body });
 }
 
 /**
@@ -150,10 +124,17 @@ const preflight = async (c: Ctx) => {
 
 const receive = async (c: Ctx) => {
   const startedAt = Date.now();
-  const env = c.env;
-  c.executionCtx.waitUntil(maybeRunMaintenance(env).catch((e) => console.error("maintenance failed", e)));
-  const inbox = await getInboxBySlug(env, c.req.param("slug") ?? "");
+  c.executionCtx.waitUntil(maybeRunMaintenance(c.env).catch((e) => console.error("maintenance failed", e)));
+  const inbox = await getInboxBySlug(c.env, c.req.param("slug") ?? "");
   if (!inbox) return reply(c, { status: 404, code: "not_found", message: "Form not found." });
+  // Whatever happens next (storing, relaying) happens on behalf of the inbox's owner.
+  const env = envFor(c.env, inbox._owner);
+  /** With accounts: whether the owner's allowance has room to keep one more. */
+  const room = (kind: "message" | "spam") => (env.TENANT && env.EXTENSION ? env.EXTENSION.allowance(env, env.TENANT, kind) : Promise.resolve(true));
+  // Looked up before anything is read: how much may be read depends on it.
+  const limits = await limitsFor(env);
+  // Website forms are posted by strangers' browsers and never need to be large.
+  const keyLimit = inbox.mode === "browser" ? MAX_BODY_BYTES : limits.maxBytes;
 
   const ip = c.req.header("CF-Connecting-IP") ?? "";
   const country = c.req.header("CF-IPCountry") ?? null;
@@ -177,7 +158,7 @@ const receive = async (c: Ctx) => {
       // A signature header means "check the signature": a failure is final and never falls back to another credential.
       let bytes: Uint8Array;
       try {
-        bytes = await readCapped(c.req.raw, SIGNED_MAX_BODY_BYTES);
+        bytes = await readCapped(c.req.raw, limits.signedBytes);
       } catch (e) {
         if (e instanceof PayloadError) return reply(c, { status: e.status, code: e.code, message: e.message });
         throw e;
@@ -190,13 +171,12 @@ const receive = async (c: Ctx) => {
         // The sender is told no, and the attempt is kept in Spam with the reason so a misconfigured webhook can be diagnosed from the
         // dashboard. What's kept is unverified, so it's capped (an attacker shouldn't be able to fill the database) and never emailed.
         const failures = await hit(env, `sigfail:${inbox.id}`, 3600);
-        if (failures.count <= MAX_RECORDED_SIGNATURE_FAILURES_PER_HOUR) {
-          let fields: Fields = [];
-          let contentType: SubmissionMeta["contentType"];
-          try { ({ fields, contentType } = await parsePayload(requestFrom(c.req.raw, bytes, scheme), SIGNED_MAX_BODY_BYTES)); } catch { /* keep what we can: the reason matters more than the body */ }
+        if (failures.count <= MAX_RECORDED_SIGNATURE_FAILURES_PER_HOUR && (await room("spam"))) {
           await recordMessage(env, {
-            inbox, status: "filtered", fields: fitForStorage(fields), subject: "Signature check failed", error: { code: "invalid_signature", message: result.reason },
-            meta: { visitorHash: ip ? await hashVisitor(env, ip) : null, country, origin: c.req.header("Origin") ?? null, userAgent: c.req.header("User-Agent") ?? null, authVia: "signature", contentType, event: eventOf(c.req.raw.headers), headers: keptHeaders(c.req.raw.headers), startedAt },
+            inbox, status: "filtered", error: { code: "invalid_signature", message: result.reason },
+            // Anyone can make these up, so only a modest body is worth keeping; the reason matters more than the body.
+            received: { bytes: bytes.length <= MAX_BODY_BYTES ? bytes : new Uint8Array(0), headers: keptHeaders(c.req.raw.headers) },
+            meta: { visitorHash: ip ? await hashVisitor(env, ip) : null, country, origin: c.req.header("Origin") ?? null, userAgent: c.req.header("User-Agent") ?? null, authVia: "signature", startedAt },
           });
         }
         return reply(c, { status: 401, code: "invalid_signature", message: result.reason });
@@ -265,32 +245,26 @@ const receive = async (c: Ctx) => {
     origin: origin ?? null,
     userAgent: c.req.header("User-Agent") ?? null,
     authVia,
-    event: authVia === "origin" ? null : eventOf(c.req.raw.headers),
-    headers: keptHeaders(c.req.raw.headers),
+    toR2: limits.r2,
     startedAt,
   };
 
-  // The forward-loop counter only means something from a backend. A website visitor must not be able to set it.
-  if (inbox.mode === "browser") delete meta.headers?.["x-mailless-hops"];
-
-  // 4) Parse + sanitise.
+  // 4) Read the body. It is stored exactly as it arrived; parsing it here is only to check and filter it.
   let fields: Fields;
-  let body: Uint8Array;
+  let received: Received;
   try {
-    body = signedBody ?? (await readCapped(c.req.raw, MAX_BODY_BYTES));
+    received = { bytes: signedBody ?? (await readCapped(c.req.raw, keyLimit)), headers: keptHeaders(c.req.raw.headers) };
+    // The relay-loop counter only means something from a backend. A website visitor must not be able to set it.
+    if (inbox.mode === "browser") delete received.headers["x-mailless-hops"];
+    const { bytes, contentType } = unwrapGithub(received, authVia);
     // A verified payload is bounded by its total size only: one of GitHub's objects can be far longer than a form field.
-    ({ fields, contentType: meta.contentType } = signedBody
-      ? await parsePayload(requestFrom(c.req.raw, body, inbox.signing_scheme), SIGNED_MAX_BODY_BYTES, SIGNED_MAX_BODY_BYTES)
-      : await parsePayload(requestFrom(c.req.raw, body, "")));
+    fields = toFields((await parseEntries(bytes, contentType)).entries, signedBody ? limits.signedBytes : Math.max(HARD_VALUE_CAP, limits.r2 ? keyLimit : 0), MAX_FIELDS);
   } catch (e) {
     if (e instanceof PayloadError) return withCors({ status: e.status, code: e.code, message: e.message });
     throw e;
   }
 
-  /** What goes in the database. Only a signed payload can be big enough to need cutting. */
-  const fit = (f: Fields): Fields => (signedBody ? fitForStorage(f) : f);
-
-  // Control fields are never stored or forwarded.
+  // Control fields are for MailLess: filters don't see them and the message doesn't show them (view.ts).
   const take = (name: string): string => {
     const i = fields.findIndex(([k]) => k.toLowerCase() === name.toLowerCase());
     if (i < 0) return "";
@@ -317,7 +291,7 @@ const receive = async (c: Ctx) => {
 
   // 5) Honeypot: look successful to the bot, keep it in Spam, forward nothing.
   if (honeypotValue) {
-    await recordMessage(env, { inbox, status: "honeypot", fields: fit([...fields, [inbox.honeypot_field, honeypotValue.slice(0, 200)]]), meta, error: { code: "honeypot", message: "Honeypot field was filled" } });
+    if (await room("spam")) await recordMessage(env, { inbox, status: "honeypot", received, meta, error: { code: "honeypot", message: "Honeypot field was filled" } });
     return success({ id: crypto.randomUUID() });
   }
 
@@ -331,12 +305,9 @@ const receive = async (c: Ctx) => {
   // 7) Filters.
   const filtered = applyFilters(fields, inbox.filters, { ip, replyToField: inbox.reply_to_field, signed: !!signedBody });
   if (!filtered.ok) {
-    await recordMessage(env, { inbox, status: "filtered", fields: fit(fields), meta, error: { code: filtered.code, message: filtered.message } });
+    if (await room("spam")) await recordMessage(env, { inbox, status: "filtered", received, meta, error: { code: filtered.code, message: filtered.message } });
     return withCors({ status: 422, code: filtered.code, message: filtered.message });
   }
-
-  // The filters saw everything; what is kept (and forwarded) is bounded.
-  const kept = fit(filtered.fields);
 
   // 8) Daily cap keeps floods that slip past the other checks from filling the inbox (and the forwarding addresses).
   if (inbox.daily_limit > 0) {
@@ -346,26 +317,15 @@ const receive = async (c: Ctx) => {
     }
   }
 
-  // 9) Store it. That is what the sender is told about: once it's in the inbox, the message is safe.
-  // Email only for messages that match its rules (none = all). One that doesn't is marked as held back.
-  const emails = canForward(inbox);
-  const forwardHeld = emails && !matchesRules(inbox.forward_rules, kept, inbox.forward_match);
-  // The body as sent is kept for replays of backend webhooks. Not for website forms (it holds the control fields), and not
-  // when the inbox only allows some fields through: the others must not travel on.
-  if (inbox.mode === "server" && inbox.filters.allowedFields.length === 0) meta.raw = rawText(body, c.req.header("content-type") ?? "");
-  const stored = await storeSubmission(env, inbox, kept, meta, { forwardHeld });
+  if (!(await room("message"))) return withCors({ status: 429, code: "quota_exceeded", message: "This inbox has used up its messages for the month." });
 
-  // 10) Optional forwarding happens after the response. A failure is recorded on the message (and shown in the
-  // dashboard), never turned into an error for the visitor who already got through.
-  if (emails && !forwardHeld) c.executionCtx.waitUntil(forwardSubmission(env, inbox, stored.id, stored.composed));
-  // Chat / push destinations each apply their own rules.
-  const notice = noticeFrom({
-    inboxName: inbox.name, kind: inbox.kind, subject: stored.composed.subject, fields: kept, at: Date.now(),
-    url: `${new URL(c.req.url).origin}/mail/inbox/${inbox.id}?m=${stored.id}`,
-  });
-  notice.original = originalOf({ messageId: stored.id, fields: kept, contentType: meta.contentType, raw: meta.raw ?? null, headers: meta.headers ?? {} });
-  c.executionCtx.waitUntil(notifyDestinations(env, inbox.id, notice, kept, { messageId: stored.id }));
-  return success({ id: stored.id });
+  // 9) Store it, with its relays. That is what the sender is told about: once it's in the inbox, the message is safe.
+  const accepted = await acceptMessage(env, inbox, received, meta, new URL(c.req.url).origin);
+
+  // 10) Relaying happens after the response. A failure is recorded on the message (shown in the dashboard) and retried,
+  // never turned into an error for the sender who already got through.
+  c.executionCtx.waitUntil(accepted.relay());
+  return success({ id: accepted.id });
 };
 
 for (const path of PATHS) {

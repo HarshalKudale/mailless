@@ -1,0 +1,261 @@
+// Core's side of having several accounts: the isolation, and that an extension's answers are obeyed. The extension here
+// is a stand-in: a cookie says who is signed in.
+
+import { getCookie, deleteCookie } from "hono/cookie";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { createApp, createWorker } from "../worker/app";
+import { ensureSchema, migrate } from "../worker/schema";
+import { sweepRelays } from "../worker/sweep";
+import { retentionPurge } from "../worker/maintenance";
+import { bustCaches } from "../worker/cf-api";
+import { bustResendCache } from "../worker/resend-api";
+import type { Env } from "../worker/env";
+import type { Extension } from "../worker/extension";
+import { sqliteD1 } from "./helpers/d1";
+import { bigText, fakeR2 } from "./helpers/r2";
+import { ACCOUNT, ALICE_RESEND, ALICE_TOKEN, OPERATOR, client, expectNoReach, inboxFor, internet, twoAccounts, type Someone } from "./helpers/accounts";
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+  bustCaches();
+  bustResendCache();
+});
+
+function standIn() {
+  const limits = { inboxes: 5, messageBytes: 64 * 1024, messages: 1000, retentionDays: 7 };
+  const used = new Map<string, number>();
+  const linked = new Map<string, "connected" | "dead">();
+  const purge = vi.fn(async () => {});
+  const extension: Extension = {
+    account: async (c) => {
+      const id = getCookie(c, "who");
+      return id ? { id, email: `${id}@example.com`, name: id } : null;
+    },
+    signOut: (c) => void deleteCookie(c, "who"),
+    sessionInfo: () => ({ hello: "there" }),
+    limits: async () => ({ inboxes: limits.inboxes, messageBytes: limits.messageBytes, usage: { name: "test", inboxes_limit: limits.inboxes, messages_limit: limits.messages, messages_used: 0, retention_limit_days: limits.retentionDays } }),
+    allowance: async (_env, id) => {
+      used.set(id, (used.get(id) ?? 0) + 1);
+      return used.get(id)! <= limits.messages;
+    },
+    purge,
+    cloudflare: {
+      available: () => true,
+      state: async (env) => linked.get(env.TENANT!) ?? "none",
+      token: async (env) => (linked.get(env.TENANT!) === "connected" ? `linked-${env.TENANT}` : null),
+      disconnect: async (env) => void linked.delete(env.TENANT!),
+    },
+    retriesPerRun: 30,
+  };
+  return { extension, limits, linked, purge };
+}
+
+async function accounts(extra: Partial<Env> = {}) {
+  const net = internet();
+  const { d1, raw } = sqliteD1();
+  await migrate(d1);
+  const ext = standIn();
+  const operatorEmail = vi.fn(async () => ({ messageId: "operator" }));
+  const env = {
+    DB: d1, EXTENSION: ext.extension, EMAIL: { send: operatorEmail },
+    CF_API_TOKEN: OPERATOR.token, RESEND_API_KEY: OPERATOR.resend, CF_ACCOUNT_ID: "f".repeat(32),
+    ...extra,
+  } as unknown as Env;
+  const app = createApp(ext.extension);
+  const { request, as, send } = client(app, env);
+  const user = (id: string): Someone => ({ id, cookie: `who=${id}`, api: as(`who=${id}`) });
+  return { ...ext, env, app, raw, net, request, as, send, user, operatorEmail };
+}
+
+const two = async () => {
+  const w = await accounts();
+  return twoAccounts(w, w.user("alice-id"), w.user("bob-id"));
+};
+
+describe("without an extension", () => {
+  it("there is one owner, whatever the environment says", async () => {
+    const { d1 } = sqliteD1();
+    const env = { DB: d1, APP_MODE: "cloud" } as unknown as Env;
+    await ensureSchema(env);
+    const r = await createWorker().fetch(new Request("https://app.example.com/api/admin/session"), env, {} as ExecutionContext);
+    expect(await r.json()).toMatchObject({ mode: "setup", authenticated: false });
+  });
+});
+
+describe("signed out", () => {
+  it("sees the extension's session facts, and nothing else opens", async () => {
+    const w = await accounts();
+    const anon = w.as("");
+    expect((await anon("/session")).body).toMatchObject({ mode: "accounts", authenticated: false, extension: { hello: "there" } });
+    expect((await anon("/setup", "POST", { password: "a-long-test-password" })).status).toBe(409);
+    expect((await anon("/login", "POST", { password: "x" })).status).toBe(400);
+    // Records whose ids look like the open routes are not open.
+    for (const path of ["/inboxes", "/messages/setup", "/messages/session", "/inboxes/login", "/instance", "/export"]) expect((await anon(path)).status, path).toBe(401);
+    expect((await anon("/cloudflare/destinations/logout", "DELETE")).status).toBe(401);
+    expect(w.net.calls).toHaveLength(0);
+  });
+});
+
+describe("one account can't reach another's anything", () => {
+  it("on every dashboard route there is", async () => {
+    await expectNoReach(await two());
+  });
+
+  it("while each still sees their own", async () => {
+    const { alice, bob, message } = await two();
+    expect((await alice.api("/messages")).text).toContain("AliceMarkerMessage");
+    expect((await alice.api(`/messages/${message}`)).status).toBe(200);
+    expect((await alice.api("/export")).body.total).toBe(1);
+    const mine = await bob.api("/messages?folder=all");
+    expect(mine.body.messages).toHaveLength(1);
+    expect(mine.text).toContain("bobs own");
+    expect((await bob.api("/inboxes")).body.inboxes.map((i: { name: string }) => i.name)).toEqual(["Bob"]);
+    expect((await bob.api("/analytics")).body.analytics.totals.total).toBe(1);
+  });
+
+  it("through the read API either: a key opens its own inbox only", async () => {
+    const { w, bob, inbox, bobInbox, message } = await two();
+    const key = (await bob.api(`/inboxes/${bobInbox.id}/keys`, "POST", { scope: "read" })).body.api_key as string;
+    const read = (path: string) => w.request(`/v1/inbox/${path}`, { headers: { authorization: `Bearer ${key}` } });
+    expect((await read(`${inbox.slug}/messages`)).status).toBe(401);
+    expect((await read(`${bobInbox.slug}/messages/${message}`)).status).toBe(404);
+  });
+});
+
+describe("email goes out only through the owner's own connection", () => {
+  const relay = (provider: "cloudflare" | "resend") => ({ forward_enabled: true, forward_provider: provider, forward_to: ["me@example.com"], sender_email: "hello@example.com" });
+  type W = Awaited<ReturnType<typeof accounts>>;
+  const sends = (w: W, path: string) => w.net.calls.filter((c) => c.url.endsWith(path));
+
+  it("Cloudflare: the REST API with the account's token, never the Worker's binding", async () => {
+    const w = await accounts();
+    const alice = w.user("alice-id");
+    expect((await alice.api("/cloudflare/token", "PUT", { token: ALICE_TOKEN })).status).toBe(200);
+    await alice.api("/settings", "PUT", { workers_plan: "paid" });
+    const inbox = await inboxFor(alice, relay("cloudflare"));
+    await w.send(inbox.slug, inbox.key, { name: "Ada", message: "hi" });
+    const [sent] = sends(w, "/email/sending/send");
+    expect(sent.url).toContain(`/accounts/${ACCOUNT}/`);
+    expect(sent.auth).toBe(`Bearer ${ALICE_TOKEN}`);
+    expect(JSON.parse(sent.body)).toMatchObject({ to: ["me@example.com"], from: { address: "hello@example.com", name: "Hooks" } });
+    expect(w.operatorEmail).not.toHaveBeenCalled();
+    expect(w.raw.prepare("SELECT state FROM relay_jobs").get()).toEqual({ state: "sent" });
+  });
+
+  it("an extension's connection supplies the token, until it is disconnected", async () => {
+    const w = await accounts();
+    const alice = w.user("alice-id");
+    w.linked.set("alice-id", "connected");
+    await alice.api("/settings", "PUT", { workers_plan: "paid" });
+    expect((await alice.api("/instance")).body.instance.cloudflare).toMatchObject({ oauth_available: true, token_configured: true, token_source: "oauth" });
+    const inbox = await inboxFor(alice, relay("cloudflare"));
+    await w.send(inbox.slug, inbox.key, { message: "hi" });
+    expect(sends(w, "/email/sending/send")[0].auth).toBe("Bearer linked-alice-id");
+
+    w.linked.set("alice-id", "dead");
+    bustCaches();
+    expect((await alice.api("/instance")).body.instance.cloudflare).toMatchObject({ token_configured: false, token_unreadable: true });
+
+    expect((await alice.api("/cloudflare/token", "DELETE")).status).toBe(200);
+    expect(w.linked.size).toBe(0);
+  });
+
+  it("an account with nothing connected sends nothing, even though the operator has keys", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const w = await accounts();
+    const alice = w.user("alice-id");
+    const inbox = await inboxFor(alice);
+    expect((await alice.api(`/inboxes/${inbox.id}`, "PATCH", relay("resend"))).body.error.code).toBe("forwarding_needs_resend");
+    expect((await alice.api(`/inboxes/${inbox.id}`, "PATCH", relay("cloudflare"))).body.error.code).toBe("forwarding_needs_cloudflare");
+    // Even if a relay is somehow on without a connection (it was disconnected since).
+    w.raw.prepare("UPDATE mappings SET forward_enabled = 1, forward_to = '[\"me@example.com\"]', sender_email = 'a@example.com'").run();
+    await w.send(inbox.slug, inbox.key, { message: "hi" });
+    expect(w.operatorEmail).not.toHaveBeenCalled();
+    expect(w.net.calls.filter((c) => /cloudflare|resend/.test(c.url))).toHaveLength(0);
+    expect(w.raw.prepare("SELECT state, error_code FROM relay_jobs").get()).toEqual({ state: "failed", error_code: "E_CF_NOT_CONNECTED" });
+  });
+
+  it("a retry from the cron runs as the message's owner", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const w = await accounts();
+    const alice = w.user("alice-id");
+    await alice.api("/resend/key", "PUT", { key: ALICE_RESEND });
+    const inbox = await inboxFor(alice, relay("resend"));
+    await w.send(inbox.slug, inbox.key, { message: "hi" });
+    w.raw.prepare("UPDATE relay_jobs SET state = 'failed', attempts = 2, next_attempt_at = 1").run();
+    w.net.calls.length = 0;
+    expect(await sweepRelays(w.env)).toBe(1);
+    expect(sends(w, "/emails").map((c) => c.auth)).toEqual([`Bearer ${ALICE_RESEND}`]);
+  });
+});
+
+describe("the extension's limits are kept", () => {
+  it("on inboxes, messages and retention", async () => {
+    const w = await accounts();
+    Object.assign(w.limits, { inboxes: 1, messages: 1 });
+    const alice = w.user("alice-id");
+    const inbox = await inboxFor(alice);
+    expect((await alice.api("/inboxes", "POST", { name: "one more", mode: "server" })).body.error.code).toBe("plan_limit");
+    expect((await w.send(inbox.slug, inbox.key, { message: "fine" })).status).toBe(201);
+    const over = await w.send(inbox.slug, inbox.key, { message: "one too many" });
+    expect(over.status).toBe(429);
+    expect(((await over.json()) as { error: { code: string } }).error.code).toBe("quota_exceeded");
+    expect((await alice.api("/settings", "PUT", { default_retention_days: 30 })).status).toBe(400);
+    expect((await alice.api("/instance")).body.instance).toMatchObject({ auth_mode: "accounts", inboxes: 1, usage: { name: "test" }, default_retention_days: 7 });
+  });
+
+  it("leaves the clean-up to the extension", async () => {
+    const w = await accounts();
+    w.raw.prepare("INSERT INTO mappings (id, slug, name, mode, sender_email, sender_domain, receiver_email, verified_at, created_at, updated_at) VALUES ('old', 'old', 'Old', 'server', '', '', '', 0, 1, 1)").run();
+    w.raw.prepare("INSERT INTO messages (id, mapping_id, status, payload, created_at) VALUES ('m', 'old', 'received', '[]', 1)").run();
+    await retentionPurge(w.env);
+    expect(w.purge).toHaveBeenCalledOnce();
+    expect(w.raw.prepare("SELECT COUNT(*) AS n FROM messages").get()).toEqual({ n: 1 });
+  });
+
+  it("on size: large messages go to R2, and are their owner's only", async () => {
+    const r2 = fakeR2();
+    const w = await accounts({ BUCKET: r2.bucket });
+    const alice = w.user("alice-id");
+    const bob = w.user("bob-id");
+    const inbox = await inboxFor(alice, { filters: { maxFieldLength: 1024 * 1024 } });
+    const report = { message: bigText(100) };
+    expect((await w.send(inbox.slug, inbox.key, report)).status).toBe(413);
+    expect((await alice.api("/instance")).body.instance.storage).toEqual({ r2_available: false, r2_enabled: false, max_message_bytes: 65536 });
+    expect((await alice.api("/settings", "PUT", { use_r2: true })).status).toBe(400); // not a switch with accounts
+
+    w.limits.messageBytes = 1024 * 1024;
+    const sent = await w.send(inbox.slug, inbox.key, report);
+    expect(sent.status).toBe(201);
+    const { id } = (await sent.json()) as { id: string };
+    expect([...r2.objects.keys()]).toEqual([`messages/${inbox.id}/${id}`]);
+    expect((await alice.api(`/messages/${id}`)).text).toContain("the-very-end");
+    expect((await bob.api(`/messages/${id}`)).status).toBe(404);
+    expect((await bob.api("/export")).text).not.toContain("the-very-end");
+    expect((await bob.api(`/messages/${id}/replay`, "POST", {})).status).toBe(404);
+  });
+});
+
+describe("an extension's own pieces", () => {
+  it("routes under the dashboard API are behind sign-in, and run as the account", async () => {
+    const { extension } = standIn();
+    extension.routes = (app) => app.get("/api/admin/mine", (c) => c.json({ tenant: c.env.TENANT, operator: c.env.CF_API_TOKEN ?? null }));
+    const { d1 } = sqliteD1();
+    await migrate(d1);
+    const { as } = client(createApp(extension), { DB: d1, EXTENSION: extension, CF_API_TOKEN: OPERATOR.token } as unknown as Env);
+    expect((await as("")("/mine")).status).toBe(401);
+    expect((await as("who=alice-id")("/mine")).body).toEqual({ tenant: "alice-id", operator: null });
+  });
+
+  it("tables are created after core's, with a version of their own", async () => {
+    const { extension } = standIn();
+    extension.migrations = [{ version: 1, run: async (db) => void (await db.prepare("CREATE TABLE theirs (inbox TEXT REFERENCES mappings(id))").run()) }];
+    const { d1, raw } = sqliteD1();
+    await ensureSchema({ DB: d1, EXTENSION: extension } as unknown as Env);
+    expect(raw.prepare("SELECT key, value FROM settings WHERE key LIKE '%schema_version' ORDER BY key").all()).toEqual([
+      { key: "extension_schema_version", value: "1" },
+      { key: "schema_version", value: "13" },
+    ]);
+  });
+});

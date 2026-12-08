@@ -114,6 +114,8 @@ export const ERROR_HINTS: Record<string, string> = {
   E_EMAIL_SENDING_NOT_READY: "Domain onboarding is still in progress. Retry in a few minutes.",
   E_RATE_LIMIT_EXCEEDED: "Cloudflare's per-zone sending rate limit was hit. Retry shortly.",
   E_DAILY_LIMIT_EXCEEDED: "Cloudflare's daily sending quota was reached.",
+  E_CF_NOT_CONNECTED: "Connect Cloudflare in Account settings, or switch the email relay to Resend.",
+  E_CF_REFUSED: "Cloudflare refused the token. It needs the Email Sending permission; reconnect it in Account settings.",
   E_RECIPIENT_SUPPRESSED: "An address is on Cloudflare's suppression list.",
   E_RESEND_DOMAIN_NOT_VERIFIED: "The sender domain isn't verified in Resend. Add the DNS records Resend shows for it, then try again.",
   E_RESEND_TEST_DOMAIN: "Resend only lets its test domain send to your own address. Use a domain you've verified in Resend.",

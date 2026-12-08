@@ -1,26 +1,22 @@
 import type { Env } from "./env";
-import type { ForwardStatus, MessageStatus } from "../shared/types";
+import type { MessageStatus } from "../shared/types";
 import type { InternalInbox } from "./inboxes";
-import type { Fields } from "./payload";
-import { composeSubmission, describeError, subjectFor, sendMail, ERROR_HINTS, type Composed, type DeliveryError } from "./mail";
 import { uuid } from "./crypto";
-import { packPayload } from "./storage";
-import { packRaw } from "./capture";
-import { logDelivery } from "./delivery-log";
+import { packBody, type Received } from "./stored";
+import { placeBody } from "./bodies";
+import { viewOf, type View } from "./view";
+import { dispatch, planRelays, jobStatements, type RelayResult } from "./relays";
 
+/** What is recorded about a receipt, beside the request itself. */
 export interface SubmissionMeta {
   visitorHash: string | null;
   country: string | null;
   origin: string | null;
   userAgent: string | null;
   authVia: "api_key" | "url_key" | "signature" | "origin" | "dashboard";
-  contentType?: "json" | "form" | "text";
-  /** The request headers worth keeping, and (server inboxes) the body as sent. See capture.ts. */
-  headers?: Record<string, string>;
-  raw?: string | null;
-  /** The sender's event header, e.g. "github:issues". */
-  event?: string | null;
   isTest?: boolean;
+  /** Large bodies may go to the R2 bucket (see bodies.ts). */
+  toR2?: boolean;
   startedAt: number;
 }
 
@@ -28,120 +24,78 @@ export interface RecordInput {
   id?: string;
   inbox: InternalInbox;
   status: MessageStatus;
-  fields: Fields;
+  received: Received;
   meta: SubmissionMeta;
-  subject?: string;
-  replyTo?: string | null;
   /** Why a message was rejected as spam. */
   error?: { code: string; message: string } | null;
-  /** Email forwarding is on, but this message doesn't match the inbox's conditions. */
-  forwardHeld?: boolean;
 }
 
-/** Stores one message. The Spam folder gets `filtered` / `honeypot`; everything accepted is `received` and starts unread. */
-export async function recordMessage(env: Env, r: RecordInput): Promise<string> {
-  const id = r.id ?? uuid();
-  const stored = await packPayload(r.fields);
-  await env.DB.prepare(
-    `INSERT INTO messages (id, mapping_id, status, is_test, error_code, error_message, subject, reply_to, payload,
-       visitor_hash, country, origin, user_agent, auth_via, duration_ms, created_at, forward_held, payload_gz, content_type, event, headers, raw_gz)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-  )
-    .bind(
-      id,
-      r.inbox.id,
-      r.status,
-      r.meta.isTest ? 1 : 0,
-      r.error?.code ?? null,
-      r.error?.message ?? null,
-      (r.subject ?? subjectFor(r.inbox, r.fields, r.meta.event)).slice(0, 300),
-      r.replyTo ?? null,
-      stored.payload,
-      r.meta.visitorHash,
-      r.meta.country,
-      r.meta.origin?.slice(0, 200) ?? null,
-      r.meta.userAgent?.slice(0, 300) ?? null,
-      r.meta.authVia,
-      Date.now() - r.meta.startedAt,
-      Date.now(),
-      r.forwardHeld ? 1 : 0,
-      stored.payload_gz,
-      r.meta.contentType ?? null,
-      r.meta.event ?? null,
-      r.meta.headers ? JSON.stringify(r.meta.headers) : null,
-      await packRaw(r.meta.raw),
-    )
-    .run();
-  return id;
+/** The row for one message: the request as it arrived, and the facts of its receipt. Nothing derived from the body. */
+async function insertMessage(env: Env, id: string, r: RecordInput, at: number): Promise<{ statement: D1PreparedStatement; key: string | null }> {
+  const stored = await placeBody(env, !!r.meta.toR2, r.inbox.id, id, await packBody(r.received.bytes));
+  const statement = env.DB.prepare(
+    `INSERT INTO messages (id, mapping_id, status, is_test, error_code, error_message, subject, payload, headers, body, body_gz,
+       body_key, body_size, visitor_hash, country, origin, user_agent, auth_via, duration_ms, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, '', '[]', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).bind(
+    id,
+    r.inbox.id,
+    r.status,
+    r.meta.isTest ? 1 : 0,
+    r.error?.code ?? null,
+    r.error?.message ?? null,
+    JSON.stringify(r.received.headers),
+    stored.body,
+    stored.body_gz,
+    stored.body_key,
+    r.received.bytes.length,
+    r.meta.visitorHash,
+    r.meta.country,
+    r.meta.origin?.slice(0, 200) ?? null,
+    r.meta.userAgent?.slice(0, 300) ?? null,
+    r.meta.authVia,
+    at - r.meta.startedAt,
+    at,
+  );
+  return { statement, key: stored.body_key };
 }
 
-export interface StoredSubmission {
-  id: string;
-  composed: Composed;
-}
-
-/** Compose the subject / reply-to and put the message in the inbox. This is the part that must not fail silently. */
-export async function storeSubmission(env: Env, inbox: InternalInbox, fields: Fields, meta: SubmissionMeta, opts: { forwardHeld?: boolean } = {}): Promise<StoredSubmission> {
-  const id = uuid();
-  const composed = composeSubmission(inbox, fields, { recordId: id, origin: meta.origin, country: meta.country, at: Date.now(), isTest: meta.isTest, event: meta.event });
-  await recordMessage(env, { id, inbox, status: "received", fields, meta, subject: composed.subject, replyTo: composed.replyTo, forwardHeld: opts.forwardHeld });
-  return { id, composed };
-}
-
-/** Forwarding is on, there is somewhere to send to, and a sender to send from. */
-export function canForward(inbox: InternalInbox): boolean {
-  return inbox.forward_enabled && inbox.forward_to.length > 0 && !!inbox.sender_email;
-}
-
-export interface ForwardOutcome {
-  status: ForwardStatus;
-  to: string[];
-  error?: DeliveryError;
-}
-
-/**
- * Emails a stored message to the inbox's forwarding addresses and records how that went on the message. Never throws.
- * `composed` comes from `storeSubmission`, or from `composeSubmission` when an older message is forwarded again.
- */
-export async function forwardSubmission(env: Env, inbox: InternalInbox, messageId: string, composed: Composed, attempt: "auto" | "replay" = "auto"): Promise<ForwardOutcome> {
-  const to = [...inbox.forward_to];
-  const log = (success: boolean, detail: string | null) =>
-    logDelivery(env, { message_id: messageId, target_id: null, type: "email", name: to.join(", "), status_code: null, success, response_snippet: detail, attempt_type: attempt });
+/** Writes the row (and whatever goes with it). If that fails, the object just put in the bucket is taken out again. */
+async function commit(env: Env, key: string | null, statements: D1PreparedStatement[]): Promise<void> {
   try {
-    const res = await sendMail(env, { provider: inbox.forward_provider, from: inbox.sender_email, fromName: inbox.sender_name || inbox.name, to, composed });
-    await env.DB.prepare(
-      "UPDATE messages SET forward_status = 'sent', forward_from = ?, forward_to = ?, email_id = ?, forward_error_code = NULL, forward_error_message = NULL WHERE id = ?",
-    )
-      .bind(inbox.sender_email, JSON.stringify(to), res.messageId ?? null, messageId)
-      .run();
-    await log(true, null);
-    return { status: "sent", to };
+    await env.DB.batch(statements);
   } catch (e) {
-    const error = describeError(e);
-    console.error("forward failed", inbox.slug, error.code, error.message, ERROR_HINTS[error.code] ?? "");
-    try {
-      await env.DB.prepare(
-        "UPDATE messages SET forward_status = 'failed', forward_from = ?, forward_to = ?, forward_error_code = ?, forward_error_message = ? WHERE id = ?",
-      )
-        .bind(inbox.sender_email, JSON.stringify(to), error.code, error.message, messageId)
-        .run();
-    } catch (dbErr) {
-      console.error("couldn't record the forward failure", dbErr);
-    }
-    await log(false, error.message);
-    return { status: "failed", to, error };
+    if (key) await env.BUCKET?.delete(key).catch(() => {});
+    throw e;
   }
 }
 
-export interface DeliveryOutcome {
-  recordId: string;
-  /** `null` when this inbox doesn't forward by email. */
-  forward: ForwardOutcome | null;
+/** Stores one message that goes nowhere else. The Spam folder gets `filtered` / `honeypot`. */
+export async function recordMessage(env: Env, r: RecordInput): Promise<string> {
+  const id = r.id ?? uuid();
+  const { statement, key } = await insertMessage(env, id, r, Date.now());
+  await commit(env, key, [statement]);
+  return id;
 }
 
-/** Store, then forward and wait for the result. Used where the answer is shown straight away (test message, manual forward). */
-export async function deliverSubmission(env: Env, inbox: InternalInbox, fields: Fields, meta: SubmissionMeta): Promise<DeliveryOutcome> {
-  const stored = await storeSubmission(env, inbox, fields, meta);
-  const forward = canForward(inbox) ? await forwardSubmission(env, inbox, stored.id, stored.composed) : null;
-  return { recordId: stored.id, forward };
+export interface Accepted {
+  id: string;
+  view: View;
+  /** Makes the first attempts. Run it after answering the sender; `once` (tests) schedules no retries. */
+  relay(): Promise<RelayResult[]>;
+}
+
+/**
+ * Puts an accepted message in the inbox together with a job for every relay it has to go to, in one write, so a message
+ * is never stored without its relays being on the list. `baseUrl` is where the dashboard is, for links in notifications.
+ */
+export async function acceptMessage(env: Env, inbox: InternalInbox, received: Received, meta: SubmissionMeta, baseUrl: string, opts: { once?: boolean; ignoreRules?: boolean } = {}): Promise<Accepted> {
+  const id = uuid();
+  const at = Date.now();
+  const view = await viewOf(received, inbox, { status: "received", is_test: !!meta.isTest, error_code: null, auth_via: meta.authVia });
+  const jobs = await planRelays(env, inbox, view.fields, opts);
+  const insert = await insertMessage(env, id, { inbox, status: "received", received, meta }, at);
+  await commit(env, insert.key, [insert.statement, ...jobStatements(env, id, jobs, baseUrl, opts.once)]);
+  const message = { id, inbox, view, received, at, isTest: !!meta.isTest, origin: meta.origin, country: meta.country };
+  return { id, view, relay: () => dispatch(env, message, jobs, baseUrl, opts.once) };
 }

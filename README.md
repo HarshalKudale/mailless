@@ -3,7 +3,7 @@
 # MailLess
 
 **An inbox for your contact forms and webhooks. No email account in the middle.**
-Anything that can POST to a URL lands in a mail-style inbox in your own Cloudflare account. Email copies are optional.
+Anything that can POST to a URL lands in a mail-style inbox in your own Cloudflare account, and can be relayed on from there.
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/HarshalKudale/mailless)
 
@@ -18,12 +18,12 @@ domain and a pile of "someone filled in the form" mail mixed in with everything 
 
 MailLess skips that. You make an **inbox** (*Portfolio*, *Support*, *Bug reports*…), get a URL, and point your form at it.
 Messages are stored in a D1 database in **your own** Cloudflare account and read in a dashboard that looks and works like a mail
-client: folders, unread counts, search, a reading pane, stars, a spam folder, reply by email. There is no shared service and no
-third party.
+client: folders, unread counts, search, a reading pane, stars, a spam folder, reply by email. Self-hosted, there is no shared service and
+no third party.
 
-**Email is optional.** If you also want a copy in your real mailbox, turn on *Forward → Email* for an inbox and pick the addresses.
-Add conditions and only the messages that matter reach that mailbox; everything else stays here. The inbox stays the source of
-truth, and a failed email never loses a message.
+**Relays are optional.** Anything an inbox receives can be sent on by email (Cloudflare or Resend), to another webhook, or to
+Discord, Slack, Telegram or ntfy, all of it or only what matches your conditions. The inbox stays the source of truth, and a
+failed relay never loses a message.
 
 ## Not just forms: webhooks
 
@@ -49,11 +49,9 @@ Three ways in, for a server inbox (all under **Connect**):
 | **Signed webhooks** | GitHub, Stripe, Razorpay (or any HMAC-SHA256 of the body), and anything following [Standard Webhooks](https://github.com/standard-webhooks/standard-webhooks) (Svix, Resend and others) | You choose the scheme on the inbox; the sender can't pick a weaker one. The secret is stored encrypted and shown once. A request carrying a signature is checked and **never** falls back to another credential if it fails. Signed bodies up to 512 KB are accepted. |
 | **URL key** (`…/v1/in/ID?key=cmfr_…`) | Services that can only call a URL | A separate kind of key: it can post but not read, doesn't work in a header, and can be revoked on its own. Web addresses end up in logs and provider dashboards, so use it only when nothing else works. |
 
-- **Failed signatures are kept.** The sender gets a `401`, and the attempt is stored in **Spam** as "Signature failed" with the reason (mismatch, malformed header, stale timestamp), so you can see why a webhook isn't arriving. What's kept is unverified and never emailed; at most 30 per inbox per hour are stored. Requests with no credentials at all, or a wrong API key, are refused without being stored.
+- **Failed signatures are kept.** The sender gets a `401`, and the attempt is stored in **Spam** as "Signature failed" with the reason (mismatch, malformed header, stale timestamp), so you can see why a webhook isn't arriving. What's kept is unverified and never relayed; at most 30 per inbox per hour are stored. Requests with no credentials at all, or a wrong API key, are refused without being stored.
 - **GitHub:** turn on signed webhooks under **Connect → GitHub or similar**, then in GitHub: Settings → Webhooks → Payload URL = the inbox address, Secret = the one MailLess generated (not a send key). Either content type works. GitHub's signature has no timestamp, so a captured request could be replayed.
 - **Limits don't apply to verified payloads:** a request with a valid signature skips *max length per field* and *max links* (a GitHub payload carries dozens of links). The other filters and the rate limits still apply, and they see the whole payload.
-- **What's kept:** at most about 64 KB of text per message. Longer fields from a signed payload are cut short and marked. For server inboxes the original request body is also kept, compressed, for replays (at most 64 KB compressed; bodies over 256 KB aren't kept), so a large delivery can't fill your database.
-- **Long messages are compressed.** The database keeps a gzipped copy plus a preview of about 2 KB. Opening, forwarding, reading and exporting give you the whole message; the list and **search** only look at the preview. (In a webhook's nested objects the preview picks out titles, names and text rather than ids and links.)
 - **Standard Webhooks:** the sender sends `webhook-id`, `webhook-timestamp` and `webhook-signature` (`v1,<base64>`); requests older than 5 minutes are refused. Paste the `whsec_…` secret your provider gave you, or let MailLess generate one.
 - **Stripe:** choose *Stripe*, add the inbox address as an endpoint in Stripe and paste the `whsec_…` secret Stripe shows. Requests older than 5 minutes are refused.
 - **Razorpay and others:** choose *HMAC-SHA256*. The hex HMAC of the raw body is read from `X-Razorpay-Signature`, `X-Signature-256`, `X-Signature` or `X-Webhook-Signature`. Like GitHub's, it has no timestamp.
@@ -68,23 +66,31 @@ When you create an inbox you say what it is for. The kind starts you off with se
 | **Webhook** | Secret keys, nothing required, no honeypot, no link limit, long fields allowed | The source (`source`, `service`, `app`…, else the inbox name) and a coloured badge from `status` / `level` / `severity` (error, warn, ok…) |
 | **General** | Your choice of browser or key posting, nothing required | Plain messages |
 
-## Chat, push and webhook destinations
+## Relays
 
-Under an inbox's **Forward** tab, **Chat, push and webhooks** can send each new message to **Discord**, **Slack**, **Telegram**, **ntfy** (push to your phone) or **your own HTTPS endpoint**, next to or instead of email. Up to 5 per inbox, each with its own on/off switch, a **Test** button and optional **conditions**.
+Under an inbox's **Relay** tab. Email, plus up to 5 others per inbox (**Discord**, **Slack**, **Telegram**, **ntfy** or **your own HTTPS endpoint**), each with its own on/off switch, a **Test** button and optional **conditions**.
 
-- **Conditions** ("send only when `status` is `error`") are a short list of checks on a message's fields (is, is not, contains, doesn't contain, is filled in); capitals don't matter. Leave them empty to send everything. A destination needs all of its conditions to hold; for email copies you choose between *every condition* and *any one*.
-- **Where it went** is kept on each message: the list shows the addresses and destinations it was forwarded to, and an opened message says when conditions held it back or a destination failed. Messages received before this was added show only their email result.
+- **Conditions** ("send only when `status` is `error`") are a short list of checks on a message's fields (is, is not, contains, doesn't contain, is filled in); capitals don't matter. Leave them empty to send everything. A relay needs all of its conditions to hold; for email you choose between *every condition* and *any one*.
+- **Retries:** a relay that fails is tried again at once, then 5 minutes later, then 30 minutes after that. After the third retry it waits for you. Retrying by hand from the message cancels the ones still scheduled. Marking a message as spam cancels them too.
+- **Every attempt is listed** on the message under **Relays**, with the status code and the start of the response, next to when the next retry is due. A script can send again with `POST /api/admin/messages/:id/replay` (dashboard session), with `{"target_id":"…"}` (`"email"` for the email relay) or `{}` for every enabled webhook.
 - **Safety:** for chat and push, only the services' own addresses are accepted (a Discord webhook must really be on discord.com, and so on). A webhook can be any public `https://` hostname (no IP addresses or local names, and not this MailLess itself). Requests never follow redirects, and every webhook address, bot token and topic is stored encrypted and never shown again. Text from strangers can't ping `@everyone` or format your chat.
-- **What's sent:** the headline (`title`), the text (`message`) and the other fields, with a colour or priority from `status` / `level` / `severity`. Spam, filtered messages and failed signatures are never sent.
-- A failing destination never affects the sender or your email copy. It shows as failing on the destination and in the inbox header, with the service's reason. There is no automatic retry beyond one quick second attempt for chat and push (a webhook is sent exactly once); use **Replay** for the rest.
+- **Chat and push get** the headline (`title`), the text (`message`) and the other fields, with a colour or priority from `status` / `level` / `severity`. Spam, filtered messages and failed signatures are never relayed.
 - **ntfy:** topics on ntfy.sh are public, so use the generated long random one.
 
-### Webhooks and replay
+### Webhook relays
 
-- A **webhook** destination gets the body as the sender sent it, with its `Content-Type` and event headers (`X-GitHub-Event`, `X-Razorpay-Event-Id`…), plus `X-MailLess-Message-Id` and, if you set a secret, `X-MailLess-Signature: sha256=<hex HMAC-SHA256 of the body>`. The sender's keys and signatures are not passed on.
-- The body is **rebuilt as JSON** from the stored fields (values become text; marked `X-MailLess-Rebuilt: true`) for website forms, for inboxes with an *allowed fields* filter, for multipart bodies, bodies over 256 KB (or over 64 KB once compressed, on replay only), and for messages received before this existed.
-- Every attempt is listed on the message under **Deliveries**, with the status code and the start of the response. **Replay** sends it again to that destination. A script can do the same with `POST /api/admin/messages/:id/replay` (dashboard session), with `{"target_id":"…"}` or `{}` for every enabled webhook.
-- A message that has already been forwarded 3 times between MailLess inboxes is not sent on again.
+- A **webhook** gets the request as it arrived: the same bytes, with its headers (including the sender's signature headers, so your endpoint can check them itself), plus `X-MailLess-Message-Id` and, if you set a secret, `X-MailLess-Signature: sha256=<hex HMAC-SHA256 of the body>`. A website form is relayed as it was posted (form-encoded stays form-encoded). Keys, cookies and other credentials are never stored, so they are never passed on.
+- The body is **rebuilt as JSON** (marked `X-MailLess-Rebuilt: true`) in two cases: the inbox has an *allowed fields* filter, so that only those fields leave, or the message was received before requests were stored whole.
+- A message that has already been relayed 3 times between MailLess inboxes is not sent on again.
+
+## What is stored
+
+Each message is stored **once**: the request body as it arrived, and its headers without credentials. Bodies over 16 KB are gzipped when that makes them smaller; nothing else is changed. The subject, fields, reply address and event you see are worked out when you look, and relays and retries send from the same stored copy.
+
+- Changing an inbox's subject template, reply field or allowed fields changes how its stored messages are shown too.
+- **Search** does not look inside compressed messages (those over 16 KB), including any kept in R2.
+- Requests are capped at 64 KB, or 512 KB when signed, unless [large messages](#large-messages-r2) are on.
+- Only text is stored: JSON, form fields and plain text. File uploads are ignored.
 
 ## Reading and exporting
 
@@ -108,9 +114,9 @@ Under an inbox's **Forward** tab, **Chat, push and webhooks** can send each new 
 
 - **Inboxes**: one per form or app, each with its own address (`POST /v1/in/:id`), keys, allowed websites, limits and filters.
 - **A mail client for them**: all-inboxes view, per-inbox view, unread / starred / spam, search, mark all read, reply, delete. Works on a phone.
-- **Spam you can correct**: *Mark as spam* moves a message out of the inbox, *Not spam* brings a wrongly caught one back (it isn't forwarded automatically; use **Email a copy now**). Failed signature checks can't be brought back.
+- **Spam you can correct**: *Mark as spam* moves a message out of the inbox, *Not spam* brings a wrongly caught one back (it isn't relayed automatically; send it from the message). Failed signature checks can't be brought back.
 - **No Cloudflare token needed to start.** Deploy, set a password, create an inbox, paste the snippet. That's it.
-- **Optional forwarding** under each inbox's **Forward** tab. Today that is email, sent with either **Cloudflare Email** or **Resend** (see below). Other destinations can sit next to it later.
+- **Relays** under each inbox's **Relay** tab: email (Cloudflare Email or Resend), webhooks, chat and push, with automatic retries.
 - **Ingest API**: JSON, `application/x-www-form-urlencoded`, `multipart/form-data` (a plain HTML `<form>` works) or `text/plain`.
 - **Spam protection**: honeypot, Turnstile, origin allow-list, rate limits, daily cap and content filters. Blocked messages go to **Spam**, not to you.
 - **Insights**: volume over time, what was blocked, how email copies went, top websites and countries.
@@ -126,16 +132,16 @@ and use the same inboxes. Download the APK from its [latest release](https://git
 1. Click **Deploy to Cloudflare** above. The form lets you name the Worker and D1 database. There are no secrets to enter.
 
    Everything else is set up from the dashboard (your password on first launch, retention under *Settings*) or, for Zero Trust, as Worker variables afterwards: see [Zero Trust](#gate-the-dashboard-with-zero-trust).
-   The D1 database is created during the deploy, and the Worker creates its own tables on the first request (no migration step to run). Old messages are purged by a daily cron trigger (02:00 UTC), and also at most every 12 h while there is traffic. Cloudflare limits how many cron triggers an account can have; if the deploy refuses it, delete `triggers` from `wrangler.jsonc`.
+   The D1 database is created during the deploy, and the Worker creates its own tables on the first request (no migration step to run). A cron trigger runs every minute to make the retries that are due and, about twice a day, to purge old messages. Cloudflare limits how many cron triggers an account can have; if the deploy refuses it, delete `triggers` from `wrangler.jsonc`: purging still happens while there is traffic, but only the immediate retry is made.
 2. Open your Worker URL.
 
    **Choose your password.** The first screen asks you to pick one (at least 12 characters). Do it right after deploying: until a password is set, whoever opens the page first chooses it. An unclaimed dashboard can't do anything harmful, but you'd be locked out of your own instance. The password is stored as a salted hash in your D1 database, and you can change it under *Account settings → Dashboard access*.
 
-   **Create your first inbox.** Name it and enter your website. You get a snippet to paste into your site straight away, and you're live. The last screen asks if you'd also like email copies: *Open inbox* skips it, *Yes, set up email* takes you to the inbox's Email tab.
+   **Create your first inbox.** Name it and enter your website. You get a snippet to paste into your site straight away, and you're live. The last screen asks if you'd also like email copies: *Open inbox* skips it, *Yes, set up email* takes you to the inbox's Relay tab.
 
-### Forward by email (optional)
+### Relay by email (optional)
 
-Turn it on per inbox, under *Inbox settings → Forward → Email*. Choose who sends: **Cloudflare Email** or **Resend**. The **From** part (domain and sender name) is the same for both; only the **To** part depends on the provider. A provider that isn't connected shows **Configure Cloudflare** / **Configure Resend**, which takes you to *Account settings* and brings you straight back when you're done.
+Turn it on per inbox, under *Inbox settings → Relay → Email*. Choose who sends: **Cloudflare Email** or **Resend**. The **From** part (domain and sender name) is the same for both; only the **To** part depends on the provider. A provider that isn't connected shows **Configure Cloudflare** / **Configure Resend**, which takes you to *Account settings* and brings you straight back when you're done.
 
 #### With Cloudflare Email
 
@@ -157,7 +163,18 @@ Turn it on per inbox, under *Inbox settings → Forward → Email*. Choose who s
 
 **Choose which messages are emailed.** Under *Which messages*, add conditions such as `message` contains `quote`. Matching messages are emailed and marked with the addresses; the rest stay in the inbox, marked as not emailed. **Send a test message** and **Email a copy now** send regardless of the conditions.
 
-A forward never blocks a message. The visitor is told "sent" once the message is in the inbox; the email goes out afterwards, and if it fails the message shows a *copy failed* note with the reason and a **Try again** button.
+A relay never blocks a message. The visitor is told "sent" once the message is in the inbox; the email goes out afterwards, and if it fails the message shows the reason, is [retried](#relays), and has a **Retry now** button.
+
+#### Large messages (R2)
+
+Optional. By default messages live in D1. If your Cloudflare account has R2, server inboxes can take messages up to 1 MB, and those still over 16 KB once compressed are kept in a bucket instead of the database.
+
+1. `npx wrangler r2 bucket create mailless-messages`
+2. In `wrangler.jsonc`, take the comment marks off the `r2_buckets` line, then commit and push (or `npm run deploy`).
+3. Switch it on under *Account settings → General → Large messages*.
+4. Raise **Max length per field** on inboxes that should take long text (new webhook inboxes start high enough).
+
+Website forms stay at 64 KB. Deleting messages also deletes their objects, within a minute. Removing the binding later leaves those messages unreadable until it is back. Reading a 1 MB message takes more CPU than the Workers Free plan's 10 ms may allow.
 
 **Your own domain.** After deploying, add a custom domain to the Worker in the Cloudflare dashboard (Workers → your Worker → Settings → Domains & Routes). Snippets switch to the new address automatically. You can also try putting it in the deploy command field when deploying: `npm run deploy -- --domain forms.example.com` (needs a domain in your Cloudflare account; not verified against the deploy form).
 
@@ -173,6 +190,8 @@ Run `npm run update` as below. Your database upgrades itself on the first reques
 ## Updating
 
 The Deploy button copies this project into **your own GitHub account** as a new repository. That copy has no link back to this one, so it doesn't update itself. To get the latest version, run one command in your copy. Your inboxes, messages and settings live in your database and are not touched.
+
+> **Updating to the version with relays is one-way.** Messages received afterwards are stored in a new form that older versions show as blank. To keep a way back, export the database first: `npx wrangler d1 export DB --remote --output backup.sql`.
 
 ```
 git clone https://github.com/<you>/<your-copy>      # once
@@ -241,13 +260,13 @@ Public form endpoints can't be made "secret" — anything in a browser can be co
 | --- | --- | --- |
 | **API key** (hashed, per inbox, revocable) | Anyone without your backend's secret | server |
 | **Origin allow-list + CORS** (exact or `https://*.example.com`, never `*`) | Other *websites* and browsers embedding your endpoint. **Not** `curl`, which can fake `Origin`. | browser |
-| **Honeypot field** | Naive form-filling bots (they get a fake success; it's stored, never emailed) | browser |
+| **Honeypot field** | Naive form-filling bots (they get a fake success; it's stored, never relayed) | browser |
 | **Cloudflare Turnstile** (per-inbox secret) | Scripts that copied the endpoint from dev tools — the only control that does | browser |
 | **Rate limits** — at the edge (300 a minute per inbox, and per visitor on website forms; counted per Cloudflare location), per visitor/key, and a daily cap | Floods | both |
 | **Filters** — required/allowed fields, max length, max links, keywords, email-domain and IP blocklists | Spam content | both |
-| **Sanitisation** | Header injection (CR/LF stripped from subject/names), HTML injection (every value escaped in forwarded email, rendered as plain text in the dashboard), prototype pollution, oversized bodies (64 KiB / 50 fields), bidi/control characters | both |
-| **Forwarded copies: From = your domain, submitter in Reply-To** | DMARC failures / spoofing | both |
-| **Verified recipients (Workers Free)** | Forwarding copies to an address you don't control: Cloudflare only sends to addresses whose owner clicked its verification link | both |
+| **Sanitisation** | Header injection (CR/LF stripped from subject/names), HTML injection (every value escaped in relayed email, rendered as plain text in the dashboard), prototype pollution, oversized bodies (64 KiB / 50 fields), bidi/control characters | both |
+| **Relayed email: From = your domain, submitter in Reply-To** | DMARC failures / spoofing | both |
+| **Verified recipients (Workers Free)** | Relaying email to an address you don't control: Cloudflare only sends to addresses whose owner clicked its verification link | both |
 
 Dashboard: salted PBKDF2 password hash in D1, HMAC-signed `HttpOnly; Secure; SameSite=Strict` session bound to that hash (changing the password logs everyone else out), a first-password-wins setup (an unclaimed instance has no token and can't act on anything), login throttling, same-origin check on writes, strict CSP. IP addresses are stored only as a salted HMAC. Rate-limited and unauthenticated requests are not stored (they'd amplify an attack into D1 writes). Message text is only ever shown as plain text in the dashboard.
 
@@ -279,12 +298,12 @@ npm test && npm run check
 
 Open <http://localhost:5173>. The first screen asks you to pick a password, and you're in. The local database lives in `.wrangler/state` and creates its own tables on first request; delete that folder to start fresh.
 
-Locally, `send_email` is simulated: nothing is delivered. Wrangler prints each forwarded message in the terminal and writes it to `.wrangler/tmp/email`. Inboxes themselves work fully offline. Pasting a real Cloudflare token on the Connect page works locally too: domains and verified addresses come from your real account.
+Locally, `send_email` is simulated: nothing is delivered. Wrangler prints each relayed email in the terminal and writes it to `.wrangler/tmp/email`. Inboxes themselves work fully offline. Pasting a real Cloudflare token on the Connect page works locally too: domains and verified addresses come from your real account.
 
 ## Layout
 
 ```
-worker/      Hono Worker: ingest, admin API, auth, filters, optional forwarding, self-migrating schema
+worker/      Hono Worker: ingest, admin API, auth, filters, relays and retries, accounts, storage, self-migrating schema
 src/         React mail client (Vite, Tailwind v4, shadcn/ui, Recharts, TanStack Query)
 shared/      Types shared by both
 migrations/  D1 schema v1 (later versions are in worker/schema.ts: they have to inspect the tables first)
@@ -292,7 +311,7 @@ migrations/  D1 schema v1 (later versions are in worker/schema.ts: they have to 
 
 ## Limits worth knowing
 
-- Cloudflare's per-zone burst limits still apply to forwarded email.
+- Cloudflare's per-zone burst limits still apply to relayed email.
 - The Workers Free plan allows 10 ms CPU/request; the code avoids heavy hashing for that reason (hence the modest PBKDF2 cost on the password hash, 20,000 iterations).
 - Attachments/file uploads are intentionally ignored.
 

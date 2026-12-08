@@ -7,7 +7,7 @@ import { seal } from "../worker/secret-box";
 import { generateSigningSecret, validSecret, verifySignature } from "../worker/signing";
 import { publicInbox, getInboxById } from "../worker/inboxes";
 import type { Env } from "../worker/env";
-import { fullPayload } from "../worker/storage";
+import { unpackBody } from "../worker/stored";
 import { sqliteD1 } from "./helpers/d1";
 
 const ctx = { waitUntil: (p: Promise<unknown>) => void p.catch(() => {}), passThroughOnException() {} } as unknown as ExecutionContext;
@@ -102,7 +102,7 @@ async function setup(scheme: "github" | "standard", secret: string) {
   const post = (body: string | Buffer, headers: Record<string, string>, query = "") =>
     ingest.request(`/send/slug${query}`, { method: "POST", headers: { "content-type": "application/json", ...headers }, body }, env, ctx);
   const count = () => (raw.prepare("SELECT COUNT(*) AS n FROM messages WHERE status = 'received'").get() as { n: number }).n;
-  const failed = () => raw.prepare("SELECT status, error_code, error_message, subject, auth_via, payload FROM messages WHERE status <> 'received'").all() as { status: string; error_code: string; error_message: string; subject: string; auth_via: string; payload: string }[];
+  const failed = () => raw.prepare("SELECT status, error_code, error_message, subject, auth_via, body FROM messages WHERE status <> 'received'").all() as { status: string; error_code: string; error_message: string; subject: string; auth_via: string; body: string }[];
   return { env, raw, post, count, failed };
 }
 const code = async (r: Response) => ((await r.json()) as { error?: { code: string } }).error?.code;
@@ -171,9 +171,15 @@ describe("signed webhooks into an inbox", () => {
     const { post, raw } = await setup("github", GH_SECRET);
     const body = '{ "title" :  "Zoë 日本語 🎉" ,\n "message":"ok" }';
     expect((await post(Buffer.from(body), { "x-hub-signature-256": gh(GH_SECRET, Buffer.from(body)) })).status).toBe(200);
-    expect(String((raw.prepare("SELECT payload FROM messages").get() as { payload: string }).payload)).toContain("Zoë 日本語 🎉");
+    expect((await storedBodies(raw))[0]).toBe(body);
   });
 });
+
+/** The stored request bodies, unpacked. */
+async function storedBodies(raw: { prepare(sql: string): { all(): unknown[] } }, where = "1 = 1"): Promise<string[]> {
+  const rows = raw.prepare(`SELECT body, body_gz FROM messages WHERE ${where}`).all() as { body: unknown; body_gz: number }[];
+  return Promise.all(rows.map(async (r) => new TextDecoder().decode(await unpackBody(r.body, r.body_gz))));
+}
 
 describe("failed signatures are kept, with the reason", () => {
   it("a bad signature is refused to the sender and kept in Spam with why, never as a received message", async () => {
@@ -184,9 +190,9 @@ describe("failed signatures are kept, with the reason", () => {
     expect(count()).toBe(0);
     const rows = failed();
     expect(rows).toHaveLength(1);
-    expect(rows[0]).toMatchObject({ status: "filtered", error_code: "invalid_signature", auth_via: "signature", subject: "Signature check failed" });
+    expect(rows[0]).toMatchObject({ status: "filtered", error_code: "invalid_signature", auth_via: "signature" });
     expect(rows[0].error_message).toMatch(/mismatch/i);
-    expect(rows[0].payload).toContain("from an attacker"); // exactly what arrived, shown as untrusted
+    expect(rows[0].body).toBe(body); // exactly what arrived, shown as untrusted
   });
 
   it("says what was wrong for a stale Standard Webhooks timestamp", async () => {
@@ -240,41 +246,29 @@ describe("signing secret handling", () => {
 describe("verified payloads aren't held to the limits meant for strangers", () => {
   // Like a GitHub issues event: a nested object far past 20,000 characters, full of links.
   const event = JSON.stringify({ action: "opened", issue: { title: "Crash", body: "trace ".repeat(5000), links: Array.from({ length: 30 }, (_, i) => `https://example.com/${i}`) } });
-  type Raw = { prepare(sql: string): { get(): unknown; all(): unknown[] } };
-  type Row = { payload: string; payload_gz: string | null };
-  const unpack = async (r: Row) => JSON.parse(await fullPayload(r.payload, r.payload_gz)) as [string, string][];
-  const stored = (raw: Raw) => unpack(raw.prepare("SELECT payload, payload_gz FROM messages WHERE status = 'received'").get() as Row);
-  /** The most text any one message holds, once unpacked. */
-  const longest = async (raw: Raw) => Math.max(...(await Promise.all((raw.prepare("SELECT payload, payload_gz FROM messages").all() as Row[]).map(async (r) => (await fullPayload(r.payload, r.payload_gz)).length))));
+  const stored = async (raw: Parameters<typeof storedBodies>[0]) => (await storedBodies(raw, "status = 'received'"))[0];
 
-  it("accepts a long, link-filled signed payload (stored cut short), but not the same thing sent with a key", async () => {
+  it("accepts a long, link-filled signed payload and keeps it whole, but not the same thing sent with a key", async () => {
     const { post, raw } = await setup("github", GH_SECRET);
     expect((await post(event, { "x-hub-signature-256": gh(GH_SECRET, event) })).status).toBe(200);
-    const fields = await stored(raw);
-    expect(fields.map(([k]) => k)).toEqual(["action", "issue"]);
-    expect(fields[0][1]).toBe("opened"); // short fields are left alone
-    expect(fields[1][1].length).toBeLessThan(20_100);
-    expect(fields[1][1]).toMatch(/\[cut: \d+ more characters not stored\]$/);
+    expect(await stored(raw)).toBe(event);
     expect((await post(event, { authorization: "Bearer send-key" })).status).toBe(413);
   });
 
-  it("unwraps GitHub's form-encoded delivery, verified over the bytes it signed", async () => {
+  it("keeps GitHub's form-encoded delivery as sent, verified over the bytes it signed", async () => {
     const { post, raw } = await setup("github", GH_SECRET);
     const form = new URLSearchParams({ payload: event }).toString();
     const r = await post(form, { "content-type": "application/x-www-form-urlencoded", "x-hub-signature-256": gh(GH_SECRET, form) });
     expect(r.status).toBe(200);
-    expect((await stored(raw)).map(([k]) => k)).toEqual(["action", "issue"]);
+    expect(await stored(raw)).toBe(form);
   });
 
-  it("keeps at most about 64 KB of one message, and still filters on all of it", async () => {
+  it("filters on all of a big payload", async () => {
     const { post, raw } = await setup("github", GH_SECRET);
     const big = JSON.stringify({ action: "opened", ...Object.fromEntries(Array.from({ length: 20 }, (_, i) => [`f${i}`, "word ".repeat(3000)])), tail: "x ".repeat(20_000) + "casino" });
     expect((await post(big, { "x-hub-signature-256": gh(GH_SECRET, big) })).status).toBe(200);
-    expect(await longest(raw)).toBeLessThan(70_000);
     raw.prepare("UPDATE mappings SET filters = ?").run(JSON.stringify({ blockedKeywords: ["casino"] }));
-    expect((await post(big, { "x-hub-signature-256": gh(GH_SECRET, big) })).status).toBe(422); // the word is past the cut
-    // The rejected copy in Spam is bounded too.
-    expect(await longest(raw)).toBeLessThan(70_000);
+    expect((await post(big, { "x-hub-signature-256": gh(GH_SECRET, big) })).status).toBe(422);
   });
 
   it("says that signing is off when a signed request arrives at an inbox that doesn't check signatures", async () => {

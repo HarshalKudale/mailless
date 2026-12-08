@@ -1,12 +1,10 @@
 import type { Env } from "./env";
-import type { Delivery, Destination, DestinationType, MatchRule } from "../shared/types";
+import type { Destination, DestinationType } from "../shared/types";
 import type { Tone } from "../shared/severity";
 import { severityFromFields } from "../shared/severity";
-import { matchesRules, storedRules } from "./match";
+import { storedRules } from "./match";
 import { seal, unseal } from "./secret-box";
 import { hmac, toHex } from "./crypto";
-import { logDelivery } from "./delivery-log";
-import type { Original } from "./capture";
 
 /**
  * Pushing a copy of each new message to chat and push services (Discord, Slack, Telegram, ntfy), or on to any HTTPS
@@ -120,6 +118,15 @@ export function parseDestinationConfig(type: unknown, raw: unknown): ParsedConfi
 
 // ---- what is sent -----------------------------------------------------------------------------
 
+/** The message as a webhook receives it: the stored request's own bytes and headers whenever they can travel on. */
+export interface Original {
+  messageId: string;
+  body: Uint8Array | string;
+  headers: Record<string, string>;
+  /** True when the body was rebuilt from the fields (an old message, or an inbox that only lets some fields through). */
+  rebuilt: boolean;
+}
+
 /** One message, boiled down to what a chat or push notification can show. */
 export interface Notice {
   title: string;
@@ -177,19 +184,19 @@ const slackEscape = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;"
 const EMOJI: Record<Tone, string> = { danger: "🔴", warn: "🟠", success: "🟢", info: "🔵" };
 const COLOR: Record<Tone | "none", number> = { danger: 0xdc2626, warn: 0xf59e0b, success: 0x16a34a, info: 0x3b82f6, none: 0x64748b };
 
-export interface OutboundRequest { url: string; init: { method: "POST"; headers: Record<string, string>; body: string } }
+export interface OutboundRequest { url: string; init: { method: "POST"; headers: Record<string, string>; body: string | Uint8Array } }
 const json = (extra: Record<string, string> = {}) => ({ "content-type": "application/json", ...extra });
 
-/** Headers from the sender that say what happened. Its signature headers are deliberately not among them. */
-const PASS_ON = ["x-github-event", "x-github-delivery", "x-gitlab-event", "x-razorpay-event-id"];
+/** The sender's headers travel on, except those that belong to its own request to us (and our own, which are set afresh). */
+const NOT_PASSED_ON = /^(origin|referer|x-mailless-.*|sec-.*)$/;
 
 export function buildRequest(type: DestinationType, cfg: DestinationConfig, n: Notice): OutboundRequest {
   switch (type) {
     case "webhook": {
       const o = n.original;
-      const headers: Record<string, string> = { "content-type": o?.contentType ?? "application/json", "user-agent": "MailLess-Webhook" };
+      const headers: Record<string, string> = { "content-type": "application/json", "user-agent": "MailLess-Webhook" };
       if (o) {
-        for (const name of PASS_ON) if (o.headers[name]) headers[name] = o.headers[name];
+        for (const [name, value] of Object.entries(o.headers)) if (!NOT_PASSED_ON.test(name)) headers[name] = value;
         headers["x-mailless-message-id"] = o.messageId;
         headers["x-mailless-hops"] = String(hopsOf(o) + 1);
         if (o.rebuilt) headers["x-mailless-rebuilt"] = "true";
@@ -251,8 +258,8 @@ export function buildRequest(type: DestinationType, cfg: DestinationConfig, n: N
 export type Outcome = { ok: true } | { ok: false; error: string };
 const fail = (error: string): { ok: false; error: string } => ({ ok: false, error: error.replace(/[\u0000-\u001f]+/g, " ").trim().slice(0, 200) });
 
-/** An outcome plus what actually came back, for the delivery history. */
-export interface Attempt { outcome: Outcome; status_code: number | null; snippet: string | null }
+/** An outcome plus what actually came back, for the delivery history. `retryable` is false when trying again can't help. */
+export interface Attempt { outcome: Outcome; status_code: number | null; snippet: string | null; retryable: boolean }
 
 function interpret(type: Exclude<DestinationType, "webhook">, status: number, text: string): Outcome {
   let body: Record<string, unknown> = {};
@@ -293,35 +300,29 @@ async function snippetOf(res: Response): Promise<string> {
 }
 
 /**
- * Sends one notice. Redirects are never followed (an allowed host must not be able to bounce the request elsewhere), a slow
- * service gives up after five seconds, and for chat and push a network error or 5xx is tried once more. A webhook is sent
- * exactly once: the receiver may have acted on it, and Replay is there for the rest. Error text never contains the config.
+ * Sends one notice, once (retrying is relays.ts's job). Redirects are never followed (an allowed host must not be able to
+ * bounce the request elsewhere) and a slow service gives up after five seconds. Error text never contains the config.
  */
 export async function attempt(env: Env, type: DestinationType, cfg: DestinationConfig, notice: Notice): Promise<Attempt> {
-  const none = (error: string): Attempt => ({ outcome: fail(error), status_code: null, snippet: null });
-  if (type === "webhook" && hopsOf(notice.original) >= MAX_HOPS) return none(`Not sent: this message has already been forwarded ${MAX_HOPS} times (a loop?).`);
+  const none = (error: string, retryable = true): Attempt => ({ outcome: fail(error), status_code: null, snippet: null, retryable });
+  if (type === "webhook" && hopsOf(notice.original) >= MAX_HOPS) return none(`Not sent: this message has already been relayed ${MAX_HOPS} times (a loop?).`, false);
   const req = buildRequest(type, cfg, notice);
   const secret = type === "webhook" ? (cfg as { secret?: string }).secret : undefined;
   if (secret) req.init.headers["x-mailless-signature"] = `sha256=${toHex(await hmac(secret, req.init.body))}`;
   // Only for local development and tests: swap the origin *after* the address passed validation, so the validators stay under test.
   const to = new URL(req.url);
   const target = env.NOTIFY_API_BASE ? new URL(to.pathname + to.search, env.NOTIFY_API_BASE).toString() : req.url;
-  let last = none("Couldn't reach the service.");
-  for (let i = 0; i < (type === "webhook" ? 1 : 2); i++) {
-    try {
-      const res = await fetch(target, { ...req.init, redirect: "manual", signal: AbortSignal.timeout(SEND_TIMEOUT_MS) });
-      if (res.status >= 300 && res.status < 400) return { outcome: fail("The service answered with a redirect, which isn't followed."), status_code: res.status, snippet: null };
-      const snippet = await snippetOf(res);
-      const outcome: Outcome = type === "webhook"
-        ? res.status >= 200 && res.status < 300 ? { ok: true } : fail(`The endpoint answered ${res.status}${snippet ? `: ${snippet.slice(0, 80)}` : "."}`)
-        : interpret(type, res.status, snippet);
-      last = { outcome, status_code: res.status, snippet: snippet || null };
-      if (outcome.ok || res.status < 500) return last;
-    } catch (e) {
-      last = none((e as Error)?.name === "TimeoutError" ? "Timed out after 5 seconds." : "Couldn't reach the service.");
-    }
+  try {
+    const res = await fetch(target, { ...req.init, body: req.init.body as BodyInit, redirect: "manual", signal: AbortSignal.timeout(SEND_TIMEOUT_MS) });
+    if (res.status >= 300 && res.status < 400) return { outcome: fail("The service answered with a redirect, which isn't followed."), status_code: res.status, snippet: null, retryable: true };
+    const snippet = await snippetOf(res);
+    const outcome: Outcome = type === "webhook"
+      ? res.status >= 200 && res.status < 300 ? { ok: true } : fail(`The endpoint answered ${res.status}${snippet ? `: ${snippet.slice(0, 80)}` : "."}`)
+      : interpret(type, res.status, snippet);
+    return { outcome, status_code: res.status, snippet: snippet || null, retryable: true };
+  } catch (e) {
+    return none((e as Error)?.name === "TimeoutError" ? "Timed out after 5 seconds." : "Couldn't reach the service.");
   }
-  return last;
 }
 
 export async function deliver(env: Env, type: DestinationType, cfg: DestinationConfig, notice: Notice): Promise<Outcome> {
@@ -346,58 +347,19 @@ export async function sealConfig(env: Env, id: string, cfg: DestinationConfig): 
   return seal(env, JSON.stringify(cfg), `dest:${id}`);
 }
 
-/**
- * Sends to one stored destination and records how it went: on the destination (only when it changed, to spare D1 writes)
- * and, given a message, in that message's delivery history.
- */
-export async function deliverRow(env: Env, r: DestinationRow, notice: Notice, history?: { messageId: string; attempt: "auto" | "replay" }): Promise<Attempt> {
+/** Sends to one stored destination, and notes on the destination how that went (only when it changed, to spare D1 writes). */
+export async function deliverRow(env: Env, r: DestinationRow, notice: Notice): Promise<Attempt> {
   let result: Attempt;
   const opened = await unseal(env, r.config, `dest:${r.id}`);
   let cfg: DestinationConfig | null = null;
   try { cfg = opened ? (JSON.parse(opened) as DestinationConfig) : null; } catch { cfg = null; }
-  if (!cfg) result = { outcome: fail("The saved settings can't be read. Remove this destination and add it again."), status_code: null, snippet: null };
+  if (!cfg) result = { outcome: fail("The saved settings can't be read. Remove this relay and add it again."), status_code: null, snippet: null, retryable: false };
   else result = await attempt(env, r.type as DestinationType, cfg, notice);
   const { outcome } = result;
-  if (history) {
-    await logDelivery(env, {
-      message_id: history.messageId, target_id: r.id, type: r.type as DestinationType, name: r.name, status_code: result.status_code,
-      success: outcome.ok, response_snippet: result.snippet ?? (outcome.ok ? null : outcome.error), attempt_type: history.attempt,
-    });
-  }
   const status = outcome.ok ? "ok" : "failed";
   if (r.last_status !== status || !outcome.ok) {
     await env.DB.prepare("UPDATE destinations SET last_status = ?, last_error = ?, last_at = ? WHERE id = ?")
       .bind(status, outcome.ok ? null : outcome.error, Date.now(), r.id).run().catch((e) => console.error("couldn't record a delivery result", e));
   }
   return result;
-}
-
-/**
- * Pushes a new message to every enabled destination whose rules match. Never throws and never affects the sender or the email copy:
- * a failure is only recorded on the destination and, given a `messageId`, on the message (both shown in the dashboard).
- */
-export async function notifyDestinations(env: Env, inboxId: string, notice: Notice, fields: [string, string][], opts: { ignoreRules?: boolean; messageId?: string } = {}): Promise<{ attempted: number; failed: number }> {
-  let rows: DestinationRow[] = [];
-  try {
-    rows = (await env.DB.prepare("SELECT * FROM destinations WHERE mapping_id = ? AND enabled = 1 ORDER BY created_at").bind(inboxId).all<DestinationRow>()).results;
-  } catch (e) {
-    console.error("couldn't load destinations", e);
-    return { attempted: 0, failed: 0 };
-  }
-  const due = rows.filter((r) => opts.ignoreRules || matchesRules(storedRules(r.rules) as MatchRule[], fields));
-  const history = opts.messageId ? { messageId: opts.messageId, attempt: "auto" as const } : undefined;
-  const results = await Promise.allSettled(due.map((r) => deliverRow(env, r, notice, history)));
-  if (opts.messageId && rows.length) {
-    // One write with the whole list: a write per destination would have them overwriting each other.
-    const record: Delivery[] = rows.map((r) => {
-      const base = { type: r.type as DestinationType, name: r.name };
-      const res = results[due.indexOf(r)];
-      if (!res) return { ...base, status: "held" };
-      if (res.status === "fulfilled" && res.value.outcome.ok) return { ...base, status: "sent" };
-      return { ...base, status: "failed", error: res.status === "fulfilled" && !res.value.outcome.ok ? res.value.outcome.error : "Couldn't deliver." };
-    });
-    await env.DB.prepare("UPDATE messages SET deliveries = ? WHERE id = ?").bind(JSON.stringify(record), opts.messageId)
-      .run().catch((e) => console.error("couldn't record where a message went", e));
-  }
-  return { attempted: due.length, failed: results.filter((x) => x.status === "rejected" || !x.value.outcome.ok).length };
 }

@@ -11,7 +11,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { InboxDot } from "@/components/app-shell";
 import { MessageAvatar } from "@/components/message-avatar";
-import { api, MAIL_KEYS, useApiMutation, useMessage } from "@/lib/api";
+import { api, fmtTime, MAIL_KEYS, useApiMutation, useMessage } from "@/lib/api";
 import { HINTS, SPAM_LABELS } from "@/lib/hints";
 import { TONE_CLASS, displaySubject, forwardedTo, fullTime, senderOf, severityOf } from "@/lib/message";
 import type { InboxWithStats, MessageRecord } from "@shared/types";
@@ -110,13 +110,13 @@ export function MessageReader({ id, inboxes, onClose }: { id: string; inboxes: I
 
           {spam && (
             <Alert variant="destructive"><ShieldAlert /><AlertTitle>{SPAM_LABELS[m.error_code ?? ""] ?? "Blocked"}: kept in Spam</AlertTitle>
-              <AlertDescription>{m.error_code === "invalid_signature" && m.error_message ? `${m.error_message} ` : ""}{hint(m.error_code) ?? m.error_message ?? "This message was rejected by the inbox's spam protection."}{m.error_code === "invalid_signature" || m.error_code === "marked_spam" ? "" : " It was not forwarded."}</AlertDescription></Alert>
+              <AlertDescription>{m.error_code === "invalid_signature" && m.error_message ? `${m.error_message} ` : ""}{hint(m.error_code) ?? m.error_message ?? "This message was rejected by the inbox's spam protection."}{m.error_code === "invalid_signature" || m.error_code === "marked_spam" ? "" : " It was not relayed."}</AlertDescription></Alert>
           )}
           {m.forward_status === "failed" && (
             <Alert variant="destructive"><AlertTriangle /><AlertTitle className="font-mono text-xs">{m.forward_error_code ?? "forward_failed"}</AlertTitle>
               <AlertDescription>
-                <p>The message is safe in this inbox, but the email copy couldn't be sent. {hint(m.forward_error_code) ?? m.forward_error_message}</p>
-                {canForward && <Button size="sm" variant="outline" className="mt-2" onClick={runForward} disabled={forward.isPending}>{forward.isPending ? <Loader2 className="animate-spin" /> : <Forward />} Try again</Button>}
+                <p>The message is safe in this inbox, but the email copy couldn't be sent. {hint(m.forward_error_code) ?? m.forward_error_message}{m.forward_retry_at ? ` It will be retried ${fmtTime(m.forward_retry_at)}.` : ""}</p>
+                {canForward && <Button size="sm" variant="outline" className="mt-2" onClick={runForward} disabled={forward.isPending}>{forward.isPending ? <Loader2 className="animate-spin" /> : <Forward />} Retry now</Button>}
               </AlertDescription></Alert>
           )}
 
@@ -124,7 +124,7 @@ export function MessageReader({ id, inboxes, onClose }: { id: string; inboxes: I
             <p className="flex items-start gap-2 rounded-lg border px-3 py-2 text-sm text-muted-foreground">
               <Forward className="mt-0.5 size-4 shrink-0" />
               <span className="min-w-0 break-words">
-                {sentTo.length > 0 && <>Forwarded to <span className="font-medium text-foreground">{sentTo.join(", ")}</span>. </>}
+                {sentTo.length > 0 && <>Relayed to <span className="font-medium text-foreground">{sentTo.join(", ")}</span>. </>}
                 {m.forward_held && m.forward_status === null && "Not emailed: it didn't match this inbox's conditions."}
               </span>
             </p>
@@ -180,7 +180,7 @@ function Details({ m }: { m: MessageRecord }) {
     ...(m.country ? [["Country", m.country] as [string, React.ReactNode]] : []),
     ...(m.visitor_hash ? [["Visitor", <span className="font-mono text-xs">{m.visitor_hash}</span>] as [string, React.ReactNode]] : []),
     ["Email copy", m.forward_status === "sent" ? `Sent to ${m.forward_to.join(", ")}` : m.forward_status === "failed" ? "Failed" : m.forward_held ? "Held back by conditions" : "None"],
-    ...(m.deliveries.length ? [["Chat and push", <ul>{m.deliveries.map((d, i) => <li key={i}>{d.name}: {d.status === "held" ? "held back by conditions" : d.status}</li>)}</ul>] as [string, React.ReactNode]] : []),
+    ...(m.deliveries.length ? [["Relays", <ul>{m.deliveries.map((d, i) => <li key={i}>{d.name}: {d.status === "held" ? "held back by conditions" : d.status}</li>)}</ul>] as [string, React.ReactNode]] : []),
     ...(m.email_id ? [["Email ID", <span className="break-all font-mono text-xs">{m.email_id}</span>] as [string, React.ReactNode]] : []),
     ["Message ID", <span className="break-all font-mono text-xs">{m.id}</span>],
   ];

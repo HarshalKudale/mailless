@@ -49,10 +49,10 @@ export async function safeEqual(a: string, b: string): Promise<boolean> {
   return diff === 0;
 }
 
-export async function hmac(keyBytes: Uint8Array | string, data: string): Promise<ArrayBuffer> {
+export async function hmac(keyBytes: Uint8Array | string, data: string | Uint8Array): Promise<ArrayBuffer> {
   const raw = typeof keyBytes === "string" ? enc.encode(keyBytes) : keyBytes;
   const key = await crypto.subtle.importKey("raw", raw, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
-  return crypto.subtle.sign("HMAC", key, enc.encode(data));
+  return crypto.subtle.sign("HMAC", key, typeof data === "string" ? enc.encode(data) : data);
 }
 
 // ---- instance signing secret (generated once, stored in D1) -------------------------------

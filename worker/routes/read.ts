@@ -4,7 +4,7 @@ import type { Env } from "../env";
 import { sha256Hex } from "../crypto";
 import { getInboxBySlug, type InternalInbox } from "../inboxes";
 import { hit } from "../ratelimit";
-import { fullPayload } from "../storage";
+import { pageThatFits, viewRow, SOURCE_COLUMNS, type SourceRow } from "../view";
 
 /**
  * Read access over REST, so whatever posts into an inbox (a script, a job) can also consume it as a queue:
@@ -39,17 +39,13 @@ async function authorize(c: Ctx): Promise<{ inbox: InternalInbox } | Response> {
   return { inbox };
 }
 
-interface Row { id: string; subject: string; reply_to: string | null; payload: string; payload_gz: string | null; read_at: number | null; starred: number; created_at: number }
+type Row = SourceRow & { id: string; read_at: number | null; starred: number; created_at: number };
 
-/** Unpacking costs CPU, which Workers Free rations, so a page ends early rather than unpack more long messages than this. */
-const MAX_UNPACKED_PER_PAGE = 10;
-
-async function shape(r: Row) {
-  let fields: Record<string, string> = {};
-  try { fields = Object.fromEntries(JSON.parse(await fullPayload(r.payload, r.payload_gz)) as [string, string][]); } catch { /* keep empty */ }
-  return { id: r.id, received_at: new Date(r.created_at).toISOString(), subject: r.subject, reply_to: r.reply_to, read: r.read_at !== null, starred: !!r.starred, fields };
+async function shape(env: Env, r: Row, inbox: InternalInbox) {
+  const view = await viewRow(env, r, inbox);
+  return { id: r.id, received_at: new Date(r.created_at).toISOString(), subject: view.subject, reply_to: view.reply_to, read: r.read_at !== null, starred: !!r.starred, fields: Object.fromEntries(view.fields) };
 }
-const COLUMNS = "id, subject, reply_to, payload, payload_gz, read_at, starred, created_at";
+const COLUMNS = `id, read_at, starred, created_at, ${SOURCE_COLUMNS.join(", ")}`;
 
 readApi.get("/:slug/messages", async (c) => {
   const a = await authorize(c);
@@ -66,19 +62,16 @@ readApi.get("/:slug/messages", async (c) => {
   }
   const limit = Math.min(100, Math.max(1, Number(q.limit ?? 50) || 50));
   const rows = (await c.env.DB.prepare(`SELECT ${COLUMNS} FROM messages WHERE ${where.join(" AND ")} ORDER BY created_at DESC, id DESC LIMIT ?`).bind(...args, limit + 1).all<Row>()).results;
-  let page = rows.slice(0, limit);
-  let packed = 0;
-  const over = page.findIndex((r) => r.payload_gz && ++packed > MAX_UNPACKED_PER_PAGE);
-  if (over >= 0) page = page.slice(0, over);
+  const page = rows.slice(0, Math.min(limit, pageThatFits(rows)));
   const last = page[page.length - 1];
-  return done({ messages: await Promise.all(page.map(shape)), next_before: rows.length > page.length && last ? `${last.created_at}:${last.id}` : null });
+  return done({ messages: await Promise.all(page.map((r) => shape(c.env, r, a.inbox))), next_before: rows.length > page.length && last ? `${last.created_at}:${last.id}` : null });
 });
 
 readApi.get("/:slug/messages/:id", async (c) => {
   const a = await authorize(c);
   if (a instanceof Response) return a;
   const r = await c.env.DB.prepare(`SELECT ${COLUMNS} FROM messages WHERE id = ? AND mapping_id = ? AND status = 'received'`).bind(c.req.param("id"), a.inbox.id).first<Row>();
-  return r ? done({ message: await shape(r) }) : fail(404, "not_found", "Message not found.");
+  return r ? done({ message: await shape(c.env, r, a.inbox) }) : fail(404, "not_found", "Message not found.");
 });
 
 readApi.patch("/:slug/messages/:id", async (c) => {

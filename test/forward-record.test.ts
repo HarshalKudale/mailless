@@ -33,7 +33,8 @@ async function setup(opts: { match?: "all" | "any"; forwarding?: boolean } = {})
     return ((await r.json()) as { id: string }).id;
   };
   const msg = (id: string) => raw.prepare("SELECT * FROM messages WHERE id = ?").get(id) as Record<string, unknown>;
-  return { env, raw, post, msg, EMAIL };
+  const jobs = (id: string) => raw.prepare("SELECT type, name, state FROM relay_jobs WHERE message_id = ? ORDER BY rowid").all(id).map((j) => ({ ...j })) as { type: string; name: string; state: string }[];
+  return { env, raw, post, msg, jobs, EMAIL };
 }
 
 describe("any / all", () => {
@@ -58,28 +59,29 @@ describe("any / all", () => {
 
 describe("what a message records about forwarding", () => {
   it("emails only what matches, and marks the rest as held back", async () => {
-    const { post, msg, EMAIL } = await setup();
+    const { post, msg, jobs, EMAIL } = await setup();
     const sent = await post({ message: "I want to hire you" });
     const held = await post({ message: "nice site" });
     expect(EMAIL.send).toHaveBeenCalledTimes(1);
-    expect(msg(sent)).toMatchObject({ status: "received", forward_status: "sent", forward_to: '["me@example.com"]', forward_held: 0 });
-    expect(msg(held)).toMatchObject({ status: "received", forward_status: null, forward_held: 1 });
+    expect(msg(sent).status).toBe("received");
+    expect(jobs(sent)).toEqual([{ type: "email", name: "me@example.com", state: "sent" }]);
+    expect(jobs(held)).toEqual([{ type: "email", name: "me@example.com", state: "held" }]);
   });
 
   it("with all, one matching condition isn't enough", async () => {
-    const { post, msg, EMAIL } = await setup({ match: "all" });
+    const { post, jobs, EMAIL } = await setup({ match: "all" });
     const id = await post({ message: "I want to hire you" });
     expect(EMAIL.send).not.toHaveBeenCalled();
-    expect(msg(id).forward_held).toBe(1);
+    expect(jobs(id)[0].state).toBe("held");
   });
 
   it("nothing is 'held back' when email forwarding is off", async () => {
-    const { post, msg } = await setup({ forwarding: false });
-    expect(msg(await post({ message: "nice site" }))).toMatchObject({ forward_status: null, forward_held: 0, deliveries: "[]" });
+    const { post, jobs } = await setup({ forwarding: false });
+    expect(jobs(await post({ message: "nice site" }))).toEqual([]);
   });
 
   it("lists every enabled chat destination as sent, failed or held", async () => {
-    const { env, raw, post, msg } = await setup();
+    const { env, raw, post, jobs } = await setup();
     const add = async (id: string, name: string, rules: MatchRule[], url = DISCORD) =>
       raw.prepare("INSERT INTO destinations (id, mapping_id, type, name, summary, config, enabled, rules, created_at) VALUES (?, 'I', 'discord', ?, 's', ?, 1, ?, ?)")
         .run(id, name, await sealConfig(env, id, { url }), JSON.stringify(rules), Number(id.slice(1)));
@@ -88,10 +90,10 @@ describe("what a message records about forwarding", () => {
     await add("d3", "Broken", [], DISCORD.replace("123456789012345678", "999999999999999999"));
     vi.stubGlobal("fetch", vi.fn(async (url: string) => (url.includes("999999") ? new Response('{"message":"Unknown Webhook"}', { status: 404 }) : new Response(null, { status: 204 }))));
     const id = await post({ message: "nice site" });
-    expect(JSON.parse(msg(id).deliveries as string)).toEqual([
-      { type: "discord", name: "Team", status: "sent" },
-      { type: "discord", name: "Errors only", status: "held" },
-      { type: "discord", name: "Broken", status: "failed", error: expect.stringContaining("Unknown Webhook") },
+    expect(jobs(id).filter((j) => j.type === "discord")).toEqual([
+      { type: "discord", name: "Team", state: "sent" },
+      { type: "discord", name: "Errors only", state: "held" },
+      { type: "discord", name: "Broken", state: "failed" },
     ]);
   });
 });

@@ -1,3 +1,4 @@
+import { Suspense } from "react";
 import { NavLink, Outlet, useLocation } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { BarChart3, Inbox, LogOut, Mail, MailPlus, Settings, ShieldAlert, ShieldCheck, Star } from "lucide-react";
@@ -134,11 +135,11 @@ function AppSidebar() {
           <SidebarMenuItem>
             <div className="flex items-center gap-2 px-2 py-1.5 text-xs text-muted-foreground group-data-[collapsible=icon]:hidden">
               <ShieldCheck className="size-3.5" />
-              <span className="truncate">{session?.mode === "access" ? (session.email ?? "Cloudflare Access") : "Password session"}</span>
+              <span className="truncate" title={session?.email}>{session?.mode === "access" ? (session.email ?? "Cloudflare Access") : session?.mode === "accounts" ? session.email : "Password session"}</span>
               <span className="ml-auto">v{session?.version}</span>
             </div>
           </SidebarMenuItem>
-          {session?.mode === "password" && (
+          {(session?.mode === "password" || session?.mode === "accounts") && (
             <SidebarMenuItem>
               <SidebarMenuButton onClick={logout} tooltip="Sign out"><LogOut /><span>Sign out</span></SidebarMenuButton>
             </SidebarMenuItem>
@@ -169,8 +170,8 @@ export function AppShell() {
           </div>
         </header>
         {mail
-          ? <main className="min-h-0 flex-1"><Outlet /></main>
-          : <main className="mx-auto w-full max-w-6xl flex-1 space-y-6 p-4 md:p-6"><Outlet /></main>}
+          ? <main className="min-h-0 flex-1"><Suspense><Outlet /></Suspense></main>
+          : <main className="mx-auto w-full max-w-6xl flex-1 space-y-6 p-4 md:p-6"><Suspense><Outlet /></Suspense></main>}
       </SidebarInset>
     </SidebarProvider>
   );

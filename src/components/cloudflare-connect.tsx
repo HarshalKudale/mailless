@@ -72,7 +72,7 @@ function Permissions({ flag }: { flag?: "zone" | "routing" }) {
 }
 
 /** What the connected token can see. Mounted only on the "connected" view so the connect flow itself makes no extra requests. */
-function ConnectedSummary() {
+export function ConnectedSummary() {
   const domains = useDomains();
   const addresses = useDestinations();
   const verified = (addresses.data?.addresses ?? []).filter((a) => a.verified).map((a) => a.email);

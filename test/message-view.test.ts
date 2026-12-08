@@ -3,7 +3,9 @@ import { describe, expect, it } from "vitest";
 import { githubView, sourceOf, toData, type Fields } from "../shared/message-view";
 import { displaySubject, snippetOf } from "../src/lib/message";
 import type { MessageRecord } from "../shared/types";
-import { packPayload } from "../worker/storage";
+import { previewOf } from "../worker/storage";
+import { viewRow, type SourceRow } from "../worker/view";
+import { getInboxById } from "../worker/inboxes";
 import { ingest } from "../worker/routes/ingest";
 import { migrate } from "../worker/schema";
 import { seal } from "../worker/secret-box";
@@ -57,7 +59,7 @@ describe("GitHub events", () => {
 
   it("still says something useful from a long message's list preview", async () => {
     const long = nested({ action: "opened", issue: { ...issue, body: "word ".repeat(2000) }, repository, sender });
-    const preview = JSON.parse((await packPayload(long)).payload) as Fields;
+    const preview = previewOf(long);
     const m = msg(preview, { event: "github:issues", subject: "New message" });
     expect(snippetOf(m)).toMatch(/word word/);
     expect(displaySubject(m)).toContain("Crash on start");
@@ -74,7 +76,11 @@ describe("GitHub events", () => {
     const ctx = { waitUntil: (p: Promise<unknown>) => void p.catch(() => {}), passThroughOnException() {} } as unknown as ExecutionContext;
     const res = await ingest.request("/send/slug", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", "x-github-event": "issues", "x-hub-signature-256": `sha256=${createHmac("sha256", secret).update(body).digest("hex")}` }, body }, env, ctx);
     expect(res.status).toBe(200);
-    expect(raw.prepare("SELECT subject, content_type, event FROM messages").get()).toMatchObject({ subject: "[Issues] Issue opened: #12 Crash on start", content_type: "json", event: "github:issues" });
+    const row = raw.prepare("SELECT * FROM messages").get() as unknown as SourceRow;
+    // Stored as it was sent (still form-encoded); the subject and type are worked out when it is read.
+    expect([row.body, row.subject, row.content_type]).toEqual([body, "", null]);
+    const inbox = (await getInboxById(env, "I"))!;
+    expect(await viewRow({} as never, row, inbox)).toMatchObject({ subject: "[Issues] Issue opened: #12 Crash on start", content_type: "json", event: "github:issues" });
   });
 });
 

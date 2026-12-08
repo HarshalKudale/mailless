@@ -24,7 +24,7 @@ export function PlanCard() {
   const { data } = useInstance();
   const f = data?.instance.forwarding;
   const save = useApiMutation((plan: WorkersPlanSetting) => api("/settings", { method: "PUT", body: { workers_plan: plan } }), [["instance"]]);
-  if (!f) return null;
+  if (!data || !f) return null;
   const options: { value: WorkersPlanSetting; title: string; text: string }[] = [
     { value: "auto", title: "Automatic", text: f.plan_detected ? `Cloudflare reports ${PLAN_LABEL[f.plan_detected]} for the connected account.` : "Uses what Cloudflare reports for the connected account. When it can't tell, we assume Free." },
     { value: "free", title: "Workers Free", text: "Copies only go to verified addresses. Each one gets a verification link from Cloudflare." },
@@ -34,7 +34,7 @@ export function PlanCard() {
     <Card>
       <CardHeader>
         <CardTitle className="text-base">Your Cloudflare plan</CardTitle>
-        <CardDescription>Currently treated as <b>{PLAN_LABEL[f.plan]}</b>. If this is wrong, choose the right one below.</CardDescription>
+        <CardDescription>Currently treated as <b>{PLAN_LABEL[f.plan]}</b>. If this is wrong, choose the right one below.{data.instance.cloudflare.oauth_available && " We can't read your plan through this connection, so if you're on Workers Paid, say so here."}</CardDescription>
       </CardHeader>
       <CardContent>
         <RadioGroup value={f.plan_setting} onValueChange={async (v) => { try { await save.mutateAsync(v as WorkersPlanSetting); toast.success("Plan saved"); } catch (e) { toast.error((e as Error).message); } }} className="gap-2">

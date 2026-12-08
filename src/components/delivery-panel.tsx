@@ -13,7 +13,7 @@ const REASONS: Record<number, string> = {
 const result = (l: { success: boolean; status_code: number | null }) =>
   l.status_code ? `${l.status_code} ${REASONS[l.status_code] ?? ""}`.trim() : l.success ? "Sent" : "Failed";
 
-interface ReplayResult { name: string; success: boolean; status_code: number | null; error?: string }
+interface RetryResult { name: string; success: boolean; status_code: number | null; error?: string }
 
 function Outcome({ log }: { log: DeliveryLog }) {
   return (
@@ -23,31 +23,38 @@ function Outcome({ log }: { log: DeliveryLog }) {
   );
 }
 
-/** Where this message was delivered, how the latest attempt went, and a way to send it again. */
+/** Where this message was relayed, how the latest attempt went, when the next one is due, and a way to retry now. */
 export function DeliveryPanel({ m, log }: { m: MessageRecord; log: DeliveryLog[] }) {
-  const destinations = useInbox(m.inbox_id).data?.destinations ?? [];
-  const replay = useApiMutation((target_id: string) => api<{ results: ReplayResult[] }>(`/messages/${m.id}/replay`, { method: "POST", body: { target_id } }), [...MAIL_KEYS, ["inbox", m.inbox_id]]);
+  const { data } = useInbox(m.inbox_id);
+  const inbox = data?.inbox;
+  const retry = useApiMutation((target_id: string) => api<{ results: RetryResult[] }>(`/messages/${m.id}/replay`, { method: "POST", body: { target_id } }), [...MAIL_KEYS, ["inbox", m.inbox_id]]);
   const spam = m.status !== "received";
 
+  interface Target { key: string; id: string | null; name: string; last?: DeliveryLog; retryAt?: number | null }
+  const targets: Target[] = [];
+  const emailOn = !!inbox?.forward_enabled && inbox.forward_to.length > 0 && !!inbox.sender_email;
   // The log is newest first, so the first entry found for a target is its latest.
-  const targets = destinations.map((d) => ({ key: d.id, id: d.id as string | null, name: d.name, last: log.find((l) => l.target_id === d.id) }));
+  if (emailOn) targets.push({ key: "email", id: "email", name: `Email to ${inbox.forward_to.join(", ")}`, last: log.find((l) => l.type === "email"), retryAt: m.forward_retry_at });
+  for (const d of data?.destinations ?? []) {
+    targets.push({ key: d.id, id: d.id, name: d.name, last: log.find((l) => l.target_id === d.id), retryAt: m.deliveries.find((x) => x.relay_id === d.id)?.retry_at });
+  }
   for (const l of log) {
-    const key = l.target_id ?? `email:${l.name}`;
+    const key = l.target_id ?? "email";
     if (!targets.some((t) => t.key === key)) targets.push({ key, id: null, name: l.type === "email" ? `Email to ${l.name}` : `${l.name} (removed)`, last: l });
   }
   if (!targets.length || (spam && !log.length)) return null;
 
   const run = async (id: string) => {
     try {
-      const [r] = (await replay.mutateAsync(id)).results;
+      const [r] = (await retry.mutateAsync(id)).results;
       if (r.success) toast.success(`${r.name}: ${result(r)}`);
       else toast.error(`${r.name}: ${r.error ?? result(r)}`);
     } catch (e) { toast.error((e as Error).message); }
   };
 
   return (
-    <section className="rounded-lg border text-sm" aria-label="Deliveries">
-      <h3 className="border-b px-4 py-2 text-xs font-medium text-muted-foreground">Deliveries</h3>
+    <section className="rounded-lg border text-sm" aria-label="Relays">
+      <h3 className="border-b px-4 py-2 text-xs font-medium text-muted-foreground">Relays</h3>
       <ul className="divide-y">
         {targets.map((t) => (
           <li key={t.key} className="space-y-1 px-4 py-2.5">
@@ -55,12 +62,13 @@ export function DeliveryPanel({ m, log }: { m: MessageRecord; log: DeliveryLog[]
               <span className="min-w-0 flex-1 truncate font-medium">{t.name}</span>
               {t.last ? <Outcome log={t.last} /> : <span className="text-xs text-muted-foreground">Not sent</span>}
               {t.id && !spam && (
-                <Button variant="outline" size="sm" disabled={replay.isPending} onClick={() => void run(t.id!)}>
-                  {replay.isPending && replay.variables === t.id ? <Loader2 className="animate-spin" /> : <RotateCw />} {t.last ? "Replay" : "Send"}
+                <Button variant="outline" size="sm" disabled={retry.isPending} onClick={() => void run(t.id!)}>
+                  {retry.isPending && retry.variables === t.id ? <Loader2 className="animate-spin" /> : <RotateCw />} {!t.last ? "Send" : t.last.success ? "Send again" : "Retry now"}
                 </Button>
               )}
             </div>
             {t.last && !t.last.success && t.last.response_snippet && <p className="line-clamp-3 break-all font-mono text-xs text-muted-foreground">{t.last.response_snippet}</p>}
+            {t.retryAt && !spam && <p className="text-xs text-muted-foreground">Retries automatically {fmtTime(t.retryAt)}. Retrying now cancels that.</p>}
           </li>
         ))}
       </ul>
@@ -70,7 +78,7 @@ export function DeliveryPanel({ m, log }: { m: MessageRecord; log: DeliveryLog[]
           <ul className="space-y-2 px-4 pb-3 text-xs">
             {log.map((l) => (
               <li key={l.id} className="space-y-0.5">
-                <div className="flex flex-wrap items-center gap-2"><span className="tabular-nums text-muted-foreground">{fmtTime(l.created_at)}</span><span>{l.name}</span><Outcome log={l} />{l.attempt_type === "replay" && <span className="text-muted-foreground">replay</span>}</div>
+                <div className="flex flex-wrap items-center gap-2"><span className="tabular-nums text-muted-foreground">{fmtTime(l.created_at)}</span><span>{l.name}</span><Outcome log={l} />{l.attempt_type === "replay" && <span className="text-muted-foreground">by hand</span>}</div>
                 {l.response_snippet && <p className="line-clamp-3 break-all font-mono text-muted-foreground">{l.response_snippet}</p>}
               </li>
             ))}

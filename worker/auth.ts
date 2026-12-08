@@ -6,13 +6,14 @@ import { getSetting, setSetting } from "./settings";
 import { verifyPassword } from "./password";
 import type { SessionInfo } from "../shared/types";
 import { VERSION } from "./env";
+import { scopedEnv } from "./tenant";
 
 const COOKIE = "cmfr_session";
 const SESSION_TTL_S = 60 * 60 * 24 * 7;
 const PASSWORD_KEY = "admin_password_hash";
 
-/** access: Cloudflare Access in front. password: a password has been set. setup: nobody has claimed the dashboard yet. */
-export type AuthMode = "access" | "password" | "setup";
+/** accounts: many people with their own accounts (an extension provides them). access: Cloudflare Access in front. password: a password has been set. setup: nobody has claimed the dashboard yet. */
+export type AuthMode = "accounts" | "access" | "password" | "setup";
 
 export function accessConfig(env: Env): { team: string; aud: string } | null {
   const team = (env.ACCESS_TEAM_DOMAIN ?? "").trim().replace(/^https?:\/\//, "").replace(/\/+$/, "");
@@ -28,6 +29,7 @@ export interface AuthState {
 }
 
 export async function authState(env: Env): Promise<AuthState> {
+  if (env.EXTENSION) return { mode: "accounts", hash: null };
   if (accessConfig(env)) return { mode: "access", hash: null };
   const hash = await getSetting(env, PASSWORD_KEY);
   return hash ? { mode: "password", hash } : { mode: "setup", hash: null };
@@ -76,6 +78,7 @@ export async function issueSession(c: Context<{ Bindings: Env }>, hash: string):
 }
 
 export function clearSession(c: Context<{ Bindings: Env }>): void {
+  c.env.EXTENSION?.signOut(c);
   deleteCookie(c, COOKIE, { path: "/" });
 }
 
@@ -155,6 +158,10 @@ export async function verifyAccessJwt(env: Env, token: string): Promise<{ email?
 
 export async function currentSession(c: Context<{ Bindings: Env }>): Promise<SessionInfo> {
   const state = await authState(c.env);
+  if (state.mode === "accounts") {
+    const who = await c.env.EXTENSION!.account(c);
+    return { mode: "accounts", authenticated: !!who, email: who?.email, name: who?.name, extension: c.env.EXTENSION!.sessionInfo?.(c.env), version: VERSION };
+  }
   if (state.mode === "setup") return { mode: "setup", authenticated: false, version: VERSION };
   if (state.mode === "access") {
     const token = c.req.header("Cf-Access-Jwt-Assertion") ?? getCookie(c, "CF_Authorization") ?? "";
@@ -166,7 +173,8 @@ export async function currentSession(c: Context<{ Bindings: Env }>): Promise<Ses
 
 /** Guards every /api/admin/* route except session, setup, login and logout. */
 export const requireAdmin: MiddlewareHandler<{ Bindings: Env }> = async (c, next) => {
-  const session = await currentSession(c);
+  const account = c.env.EXTENSION ? await c.env.EXTENSION.account(c) : null;
+  const session: Pick<SessionInfo, "authenticated" | "mode"> = c.env.EXTENSION ? { mode: "accounts", authenticated: !!account } : await currentSession(c);
   if (!session.authenticated) {
     return c.json({ ok: false, error: { code: session.mode === "setup" ? "setup_required" : "unauthenticated", message: "Authentication required" } }, 401);
   }
@@ -177,5 +185,7 @@ export const requireAdmin: MiddlewareHandler<{ Bindings: Env }> = async (c, next
       return c.json({ ok: false, error: { code: "bad_origin", message: "Cross-origin request blocked" } }, 403);
     }
   }
+  // From here on the request is this account's: its data, its connections, none of the operator's.
+  if (account) c.env = scopedEnv(c.env, account.id);
   await next();
 };
