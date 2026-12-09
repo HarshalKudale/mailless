@@ -9,7 +9,7 @@ import { Input } from "@/components/ui/input";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
-import { api, useApiMutation, useDestinations, useInstance } from "@/lib/api";
+import { api, useApiMutation, useDestinations, useInstanceSoon } from "@/lib/api";
 import type { DestinationAddress, WorkersPlan, WorkersPlanSetting } from "@shared/types";
 import { cn } from "@/lib/utils";
 
@@ -21,7 +21,7 @@ const PLAN_LABEL: Record<WorkersPlan, string> = { free: "Workers Free", paid: "W
  * choice here always wins.
  */
 export function PlanCard() {
-  const { data } = useInstance();
+  const { data, checking } = useInstanceSoon();
   const f = data?.instance.forwarding;
   const save = useApiMutation((plan: WorkersPlanSetting) => api("/settings", { method: "PUT", body: { workers_plan: plan } }), [["instance"]]);
   if (!data || !f) return null;
@@ -34,7 +34,9 @@ export function PlanCard() {
     <Card>
       <CardHeader>
         <CardTitle className="text-base">Your Cloudflare plan</CardTitle>
-        <CardDescription>Currently treated as <b>{PLAN_LABEL[f.plan]}</b>. If this is wrong, choose the right one below.{data.instance.cloudflare.oauth_available && " We can't read your plan through this connection, so if you're on Workers Paid, say so here."}</CardDescription>
+        {checking && f.plan_setting === "auto"
+          ? <CardDescription className="flex items-center gap-1.5"><Loader2 className="size-3.5 animate-spin" /> Checking your plan with Cloudflare…</CardDescription>
+          : <CardDescription>Currently treated as <b>{PLAN_LABEL[f.plan]}</b>. If this is wrong, choose the right one below.{data.instance.cloudflare.oauth_available && " We can't read your plan through this connection, so if you're on Workers Paid, say so here."}</CardDescription>}
       </CardHeader>
       <CardContent>
         <RadioGroup value={f.plan_setting} onValueChange={async (v) => { try { await save.mutateAsync(v as WorkersPlanSetting); toast.success("Plan saved"); } catch (e) { toast.error((e as Error).message); } }} className="gap-2">
@@ -52,8 +54,8 @@ export function PlanCard() {
 
 /** The addresses Cloudflare knows (and has verified) for this account. Only shown once Cloudflare is connected. */
 export function VerifiedAddresses() {
-  const { data, isFetching, error, refetch } = useDestinations();
-  const { data: instance } = useInstance();
+  const { data, isLoading, isFetching, error, refetch } = useDestinations();
+  const { data: instance } = useInstanceSoon();
   const needsVerifying = instance?.instance.forwarding.plan !== "paid";
   const [email, setEmail] = useState("");
   const [del, setDel] = useState<DestinationAddress | null>(null);
@@ -63,6 +65,8 @@ export function VerifiedAddresses() {
   return (
     <>
       {error && <Alert variant="destructive"><AlertTriangle /><AlertTitle>Couldn't load addresses</AlertTitle><AlertDescription>{(error as Error).message}</AlertDescription></Alert>}
+
+      {isLoading && <Card><CardContent className="flex items-center gap-2 text-sm text-muted-foreground"><Loader2 className="size-4 animate-spin" /> Getting your addresses…</CardContent></Card>}
 
       {data?.configured && (
         <>

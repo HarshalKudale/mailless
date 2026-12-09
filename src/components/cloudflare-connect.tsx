@@ -5,7 +5,7 @@ import { AlertTriangle, ArrowRight, CheckCircle2, ExternalLink, Globe, Loader2, 
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { api, ApiError, useApiMutation, useDestinations, useDomains, useInstance } from "@/lib/api";
+import { api, ApiError, useApiMutation, useDestinations, useDomains, useInstanceSoon } from "@/lib/api";
 import { TOKEN_PERMISSIONS, tokenLink } from "@/lib/cloudflare-link";
 import { cn } from "@/lib/utils";
 
@@ -71,6 +71,28 @@ function Permissions({ flag }: { flag?: "zone" | "routing" }) {
   );
 }
 
+/** "Connected", and to which account, once Cloudflare has said. */
+export function ConnectedAs({ name, checking }: { name: string | null | undefined; checking: boolean }) {
+  return (
+    <div className="flex items-center gap-2 text-sm">
+      <CheckCircle2 className="size-5 text-emerald-500" /><span className="font-medium">Connected</span>
+      {name ? <span className="text-muted-foreground">· {name}</span> : checking && <span className="flex items-center gap-1.5 text-muted-foreground">· <Loader2 className="size-3.5 animate-spin" /> Getting your account…</span>}
+    </div>
+  );
+}
+
+/** One thing being fetched from Cloudflare: it says what, until it has arrived or failed. */
+function Lookup({ icon: Icon, title, loading, getting, error, children }: { icon: typeof Globe; title: string; loading: boolean; getting: string; error: Error | null; children: ReactNode }) {
+  return (
+    <li className="flex gap-4 rounded-xl border p-4">
+      {loading ? <Loader2 className="mt-0.5 size-5 shrink-0 animate-spin text-primary" /> : <Icon className={cn("mt-0.5 size-5 shrink-0", error ? "text-destructive" : "text-primary")} />}
+      <div className="min-w-0 flex-1"><div className="font-medium">{title}</div>
+        {loading ? <div className="text-sm text-muted-foreground">{getting}</div> : error ? <div className="text-sm text-destructive">{error.message}</div> : children}
+      </div>
+    </li>
+  );
+}
+
 /** What the connected token can see. Mounted only on the "connected" view so the connect flow itself makes no extra requests. */
 export function ConnectedSummary() {
   const domains = useDomains();
@@ -78,18 +100,12 @@ export function ConnectedSummary() {
   const verified = (addresses.data?.addresses ?? []).filter((a) => a.verified).map((a) => a.email);
   return (
     <ul className="space-y-3">
-      <li className="flex gap-4 rounded-xl border p-4">
-        <Globe className="mt-0.5 size-5 shrink-0 text-primary" />
-        <div className="min-w-0 flex-1"><div className="font-medium">Domains</div>
-          {domains.isLoading ? <div className="text-sm text-muted-foreground">Loading…</div> : <><div className="text-sm text-muted-foreground">{domains.data?.zones.length ?? 0} found</div><Chips items={domains.data?.zones ?? []} max={6} /></>}
-        </div>
-      </li>
-      <li className="flex gap-4 rounded-xl border p-4">
-        <MailCheck className="mt-0.5 size-5 shrink-0 text-primary" />
-        <div className="min-w-0 flex-1"><div className="font-medium">Verified addresses</div>
-          {addresses.isLoading ? <div className="text-sm text-muted-foreground">Loading…</div> : <><div className="text-sm text-muted-foreground">{verified.length ? `${verified.length} verified` : "None yet. You'll add addresses when you set up an inbox's email copies."}</div><Chips items={verified} max={6} /></>}
-        </div>
-      </li>
+      <Lookup icon={Globe} title="Domains" loading={domains.isLoading} getting="Getting your domains…" error={domains.error}>
+        <div className="text-sm text-muted-foreground">{domains.data?.zones.length ?? 0} found</div><Chips items={domains.data?.zones ?? []} max={6} />
+      </Lookup>
+      <Lookup icon={MailCheck} title="Verified addresses" loading={addresses.isLoading} getting="Getting your verified addresses…" error={addresses.error}>
+        <div className="text-sm text-muted-foreground">{verified.length ? `${verified.length} verified` : "None yet. You'll add addresses when you set up an inbox's email copies."}</div><Chips items={verified} max={6} />
+      </Lookup>
     </ul>
   );
 }
@@ -102,7 +118,7 @@ export function ConnectedSummary() {
 export function CloudflareConnect({ returnTo }: { returnTo: string | null }) {
   const navigate = useNavigate();
   const qc = useQueryClient();
-  const { data: instance } = useInstance();
+  const { data: instance, checking } = useInstanceSoon();
   const cf = instance?.instance.cloudflare;
 
   const [phase, setPhase] = useState<"auto" | "flow">("auto");
@@ -212,7 +228,7 @@ export function CloudflareConnect({ returnTo }: { returnTo: string | null }) {
   if (phase === "auto" && cf?.token_configured) {
     return (
       <div className="space-y-5">
-        <div className="flex items-center gap-2 text-sm"><CheckCircle2 className="size-5 text-emerald-500" /><span className="font-medium">Connected</span>{cf.account_name && <span className="text-muted-foreground">· {cf.account_name}</span>}</div>
+        <ConnectedAs name={cf.account_name} checking={checking} />
         <ConnectedSummary />
         <div className="flex flex-wrap gap-2">
           {returnTo && <Button onClick={goBack}>Continue <ArrowRight /></Button>}

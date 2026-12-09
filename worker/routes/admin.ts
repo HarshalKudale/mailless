@@ -170,7 +170,9 @@ admin.get("/instance", async (c) => {
   const usage = env.TENANT === undefined ? undefined : (await env.EXTENSION?.limits(env, env.TENANT))?.usage;
   let account: { id: string; name: string | null } | null = null;
   const source = await cfApi.tokenSource(env);
-  if (source || env.CF_ACCOUNT_ID) {
+  // `?local=1` answers without asking Cloudflare anything, which can take many seconds: no account, no detected plan.
+  const ask = c.req.query("local") !== "1";
+  if (ask && (source || env.CF_ACCOUNT_ID)) {
     try {
       account = await cfApi.resolveAccount(env);
     } catch {
@@ -187,7 +189,7 @@ admin.get("/instance", async (c) => {
     default_retention_days: usage?.retention_limit_days ? Math.min(usage.retention_limit_days, (await getDefaultRetention(env)) || usage.retention_limit_days) : await getDefaultRetention(env),
     cloudflare: { oauth_available: env.TENANT !== undefined && !!env.EXTENSION?.cloudflare?.available(env), token_configured: source !== null, token_unreadable: await cfApi.tokenUnreadable(env), token_source: source, account_id: account?.id ?? null, account_name: account?.name ?? null },
     resend: await resendStatus(env),
-    forwarding: await forwardingPlan(env),
+    forwarding: await forwardingPlan(env, ask),
     inboxes: count?.n ?? 0,
   };
   return c.json({ ok: true, instance: info, version: VERSION });

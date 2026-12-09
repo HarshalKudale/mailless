@@ -11,9 +11,9 @@ import { getWorkersPlanSetting } from "./settings";
  * assumes Free when it can't tell: wrongly assuming Free only costs a verification step, wrongly assuming Paid would
  * let an address be saved that Cloudflare then refuses.
  */
-export async function forwardingPlan(env: Env): Promise<InstanceInfo["forwarding"]> {
+export async function forwardingPlan(env: Env, ask = true): Promise<InstanceInfo["forwarding"]> {
   const plan_setting = await getWorkersPlanSetting(env);
-  const plan_detected = await detectWorkersPlan(env);
+  const plan_detected = ask ? await detectWorkersPlan(env) : null;
   const plan = plan_setting === "auto" ? (plan_detected ?? "free") : plan_setting;
   return { plan_setting, plan, plan_detected };
 }

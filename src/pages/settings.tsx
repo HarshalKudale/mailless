@@ -9,7 +9,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Skeleton } from "@/components/ui/skeleton";
 import { PageHeader } from "@/components/page-header";
-import { api, useApiMutation, useInstance } from "@/lib/api";
+import { api, useApiMutation, useInstanceSoon } from "@/lib/api";
 import { ChangePasswordCard } from "@/components/change-password-card";
 import { CloudflareConnect } from "@/components/cloudflare-connect";
 import { useUiExtension } from "@/lib/extension";
@@ -60,7 +60,7 @@ function PlanUsageCard({ usage, inboxes, maxBytes }: { usage: PlanUsage; inboxes
 type Tab = "general" | "access" | "cloudflare" | "resend";
 
 export default function SettingsPage() {
-  const { data } = useInstance();
+  const { data } = useInstanceSoon();
   const [params, setParams] = useSearchParams();
   const t = params.get("tab");
   const tab: Tab = t === "cloudflare" || t === "access" || t === "resend" ? t : "general";

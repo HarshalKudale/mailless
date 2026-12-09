@@ -5,7 +5,7 @@ import { AlertTriangle, ArrowRight, CheckCircle2, ExternalLink, Globe, Loader2, 
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { api, ApiError, useApiMutation, useInstance, useResendDomains } from "@/lib/api";
+import { api, ApiError, useApiMutation, useInstanceSoon, useResendDomains } from "@/lib/api";
 import type { ResendDomain } from "@shared/types";
 
 const KEYS_PAGE = "https://resend.com/api-keys";
@@ -24,7 +24,7 @@ function Domains({ list, readable }: { list: ResendDomain[]; readable: boolean }
 
 function Connected({ returnTo, onChange }: { returnTo: string | null; onChange: () => void }) {
   const navigate = useNavigate();
-  const { data: instance } = useInstance();
+  const { data: instance } = useInstanceSoon();
   const domains = useResendDomains();
   const disconnect = useApiMutation(() => api("/resend/key", { method: "DELETE" }), [["instance"], ["resend-domains"]]);
   const fromEnv = instance?.instance.resend.source === "env";
@@ -60,7 +60,7 @@ function Connected({ returnTo, onChange }: { returnTo: string | null; onChange: 
 export function ResendConnect({ returnTo }: { returnTo: string | null }) {
   const navigate = useNavigate();
   const qc = useQueryClient();
-  const { data: instance } = useInstance();
+  const { data: instance } = useInstanceSoon();
   const connected = !!instance?.instance.resend.configured;
   const [replacing, setReplacing] = useState(false);
   const [opened, setOpened] = useState(false);

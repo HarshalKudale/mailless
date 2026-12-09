@@ -33,6 +33,15 @@ export const useSession = () =>
 
 export const useInstance = () => q<{ instance: InstanceInfo; version: string }>(["instance"], "/instance");
 /**
+ * `useInstance`, with what the Worker knows by itself standing in until Cloudflare has answered, so a page can be drawn at
+ * once. While `checking`, the Cloudflare account and its Workers plan aren't known yet.
+ */
+export function useInstanceSoon() {
+  const full = useInstance();
+  const local = q<{ instance: InstanceInfo; version: string }>(["instance", "local"], "/instance?local=1", { enabled: !full.data });
+  return { data: full.data ?? local.data, checking: !full.data && full.isPending };
+}
+/**
  * Counts per inbox. Not polled: this is a GROUP BY over every message, and D1's free tier bills rows read. It refreshes on
  * window focus, after any change made here, and when the (cheap, indexed) message list notices a new message.
  */
