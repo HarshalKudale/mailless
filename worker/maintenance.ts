@@ -15,14 +15,17 @@ export async function maybeRunMaintenance(env: Env): Promise<void> {
   // Claim the slot first so concurrent isolates don't all purge.
   await env.DB.prepare("INSERT INTO settings (key, value, updated_at) VALUES ('last_maintenance', ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at")
     .bind(String(now), now).run();
-  await retentionPurge(env);
+  // With more still to delete, give the slot back: the next check carries on rather than waiting half a day.
+  if (await retentionPurge(env)) await env.DB.prepare("DELETE FROM settings WHERE key = 'last_maintenance'").run();
   await emptyTrash(env); // (the cron does this too; this covers a deployment without one)
 }
 
-export async function retentionPurge(env: Env): Promise<void> {
+/** True if there is more still to delete (only an extension's clean-up works in steps). */
+export async function retentionPurge(env: Env): Promise<boolean> {
   if (env.EXTENSION) {
-    await env.EXTENSION.purge(env);
-    return purgeCounters(env);
+    const more = await env.EXTENSION.purge(env);
+    await purgeCounters(env);
+    return more === true;
   }
   const def = await getDefaultRetention(env);
   const now = Date.now();
@@ -36,4 +39,5 @@ export async function retentionPurge(env: Env): Promise<void> {
       .bind(now - def * 86400_000).run();
   }
   await purgeCounters(env);
+  return false;
 }

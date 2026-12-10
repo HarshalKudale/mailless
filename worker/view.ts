@@ -106,6 +106,16 @@ export interface SourceRow extends Receipt {
 
 const isLegacy = (r: SourceRow) => (r.body === null || r.body === undefined) && !r.body_key;
 
+/** The preview kept beside a body in the bucket (pipeline.ts), or null for a row without one. */
+export function storedPreview(r: SourceRow): View | null {
+  if (!r.body_key || r.payload === "[]") return null;
+  try {
+    return { fields: JSON.parse(r.payload) as Fields, subject: r.subject, reply_to: r.reply_to, content_type: r.content_type as View["content_type"], event: r.event };
+  } catch {
+    return null;
+  }
+}
+
 /**
  * The request as it arrived. Null for an old message that only kept its fields. For a body kept in R2 it throws when the
  * bucket can't hand it over (`MissingBodyError` when it never will), so that nothing empty is ever sent on in its place.

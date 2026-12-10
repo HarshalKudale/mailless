@@ -6,7 +6,7 @@ import { SIGNING_SCHEMES } from "../signing";
 import { DESTINATION_TYPES, MAX_DESTINATIONS_PER_INBOX, deliverRow, noticeFrom, parseDestinationConfig, rowToDestination, sealConfig, type DestinationRow } from "../destinations";
 import { Hono, type Context } from "hono";
 import type { Env } from "../env";
-import type { Analytics, AnalyticsPoint, DestinationAddress, InstanceInfo, KeyScope, MessageRecord, WorkersPlanSetting } from "../../shared/types";
+import type { Analytics, AnalyticsPoint, DestinationAddress, DestinationType, InstanceInfo, KeyScope, MessageRecord, WorkersPlanSetting } from "../../shared/types";
 import { VERSION } from "../env";
 import {
   adminPassword, authState, changePassword, checkPassword, claimPassword, clearSession, currentSession, issueSession, requireAdmin,
@@ -45,7 +45,8 @@ import { loadForRelay } from "../messages";
 import { MissingBodyError, limitsFor } from "../bodies";
 import { emailStateSql, jobsFor, withJobs } from "../relay-state";
 import { jsonRequest, parseHeaders } from "../stored";
-import { pageThatFits, viewRow, SOURCE_COLUMNS, type SourceRow } from "../view";
+import { pageThatFits, storedPreview, viewRow, SOURCE_COLUMNS, type SourceRow } from "../view";
+import type { Feature } from "../extension";
 import { previewOf } from "../storage";
 
 export const admin = new Hono<{ Bindings: Env }>();
@@ -54,6 +55,12 @@ const DAY = 86400_000;
 
 function err(c: { json: (b: unknown, s: number) => Response }, status: number, code: string, message: string, field?: string) {
   return c.json({ ok: false, error: { code, message, field } }, status);
+}
+
+/** With accounts: refuses what the account's plan leaves out. */
+async function notIncluded(c: Context<{ Bindings: Env }>, feature: Feature): Promise<Response | null> {
+  const why = c.env.TENANT === undefined ? null : await c.env.EXTENSION?.refusal?.(c.env, c.env.TENANT, feature);
+  return why ? err(c, 403, "plan_limit", why) : null;
 }
 
 // ---- session -------------------------------------------------------------------------------
@@ -560,6 +567,8 @@ admin.post("/inboxes/:id/destinations", async (c) => {
   if (typeof body?.type !== "string" || !(DESTINATION_TYPES as string[]).includes(body.type)) return err(c, 400, "validation", "Choose Discord, Slack, Telegram, ntfy or Webhook.", "type");
   const parsed = parseDestinationConfig(body.type, body.config);
   if (!parsed.ok) return err(c, 400, "validation", parsed.message, parsed.field);
+  const refused = await notIncluded(c, `relay:${body.type as DestinationType}`);
+  if (refused) return refused;
   if (body.type === "webhook" && new URL((parsed.config as { url: string }).url).host === new URL(c.req.url).host) {
     return err(c, 400, "validation", "A webhook can't point back at this MailLess: it would send messages to itself.", "url");
   }
@@ -639,6 +648,8 @@ admin.put("/inboxes/:id/signing", async (c) => {
   const scheme = body?.scheme;
   const known = SIGNING_SCHEMES.find((s) => s === scheme);
   if (!known) return err(c, 400, "validation", `scheme must be one of ${SIGNING_SCHEMES.join(", ")}.`, "scheme");
+  const refused = await notIncluded(c, "signing");
+  if (refused) return refused;
   const pasted = typeof body?.secret === "string" ? body.secret.trim() : "";
   // Stripe makes its own secret: there is nothing to generate on this side.
   if (!pasted && known === "stripe") return err(c, 400, "validation", "Paste the signing secret Stripe shows for the endpoint (whsec_…).", "secret");
@@ -693,7 +704,7 @@ async function toRecords(env: Env, rows: MessageRow[], opts: { preview?: boolean
   return Promise.all(rows.map(async (r) => {
     const { read_at, archived_at, headers, body: _body, body_gz: _gz, body_key: _key, body_size: _size, payload_gz: _packed, ...rest } = r;
     void _body; void _gz; void _key; void _size; void _packed;
-    const view = await viewRow(env, r, inboxes.get(r.inbox_id)!);
+    const view = (opts.preview ? storedPreview(r) : null) ?? (await viewRow(env, r, inboxes.get(r.inbox_id)!));
     return {
       ...rest,
       ...(opts.headers ? { headers: parseHeaders(headers) } : {}),
@@ -743,7 +754,8 @@ admin.get("/messages", async (c) => {
   const limit = Math.min(100, Math.max(1, Number(q.limit ?? 25) || 25));
   const sql = `SELECT ${MESSAGE_COLUMNS} ${MESSAGE_FROM} WHERE ${where.join(" AND ")} ORDER BY m.created_at DESC LIMIT ?`;
   const rows = (await c.env.DB.prepare(sql).bind(...args, limit + 1).all<MessageRow>()).results;
-  const kept = rows.slice(0, Math.min(limit, pageThatFits(rows)));
+  // A row with a preview is listed from it, so its body in the bucket costs this page nothing.
+  const kept = rows.slice(0, Math.min(limit, pageThatFits(rows.map((r) => (storedPreview(r) ? { body: r.payload, body_gz: 0 } : r)))));
   const page = await toRecords(c.env, kept, { preview: true });
   return c.json({ ok: true, messages: page, next_before: rows.length > page.length ? page[page.length - 1].created_at : null });
 });
@@ -822,6 +834,8 @@ admin.post("/messages/bulk", async (c) => {
  * data. `before` is the opaque cursor from the previous page.
  */
 admin.get("/export", async (c) => {
+  const refused = await notIncluded(c, "export");
+  if (refused) return refused;
   const q = c.req.query();
   const mine = ownedMessages(c.env, "m.mapping_id");
   const where: string[] = [mine.sql];
@@ -908,6 +922,8 @@ admin.post("/messages/:id/replay", async (c) => {
   if (!relays.length) {
     return target ? err(c, 404, "not_found", "Relay not found") : err(c, 400, "no_targets", "This inbox has no webhook relay switched on. Add one in the inbox's Relay tab.");
   }
+  const refused = relays.some((p) => p.type === "webhook") ? await notIncluded(c, "replay") : null;
+  if (refused) return refused;
   const results = await retryByHand(c.env, m, relays, new URL(c.req.url).origin);
   return c.json({
     ok: true,

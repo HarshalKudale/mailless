@@ -5,6 +5,8 @@ import { uuid } from "./crypto";
 import { packBody, type Received } from "./stored";
 import { placeBody } from "./bodies";
 import { viewOf, type View } from "./view";
+import { previewOf } from "./storage";
+import { MAX_FIELDS } from "./payload";
 import { dispatch, planRelays, jobStatements, type RelayResult } from "./relays";
 
 /** What is recorded about a receipt, beside the request itself. */
@@ -30,13 +32,20 @@ export interface RecordInput {
   error?: { code: string; message: string } | null;
 }
 
-/** The row for one message: the request as it arrived, and the facts of its receipt. Nothing derived from the body. */
-async function insertMessage(env: Env, id: string, r: RecordInput, at: number): Promise<{ statement: D1PreparedStatement; key: string | null }> {
-  const stored = await placeBody(env, !!r.meta.toR2, r.inbox.id, id, await packBody(r.received.bytes));
+const viewFor = (r: RecordInput): Promise<View> =>
+  viewOf(r.received, r.inbox, { status: r.status, is_test: !!r.meta.isTest, error_code: r.error?.code ?? null, auth_via: r.meta.authVia });
+
+/**
+ * The row for one message: the request as it arrived, and the facts of its receipt. Nothing derived from the body, except
+ * that under an extension's `BucketRule` a row whose body is in the bucket keeps a preview, so a list needn't fetch it.
+ */
+async function insertMessage(env: Env, id: string, r: RecordInput, at: number, view?: View): Promise<{ statement: D1PreparedStatement; key: string | null }> {
+  const stored = await placeBody(env, !!r.meta.toR2, r.inbox.id, id, await packBody(r.received.bytes), r.received.bytes.length);
+  const preview = stored.body_key && env.TENANT !== undefined && env.EXTENSION?.bucket ? (view ?? (await viewFor(r))) : null;
   const statement = env.DB.prepare(
-    `INSERT INTO messages (id, mapping_id, status, is_test, error_code, error_message, subject, payload, headers, body, body_gz,
-       body_key, body_size, visitor_hash, country, origin, user_agent, auth_via, duration_ms, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, '', '[]', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO messages (id, mapping_id, status, is_test, error_code, error_message, subject, payload, reply_to, content_type, event,
+       headers, body, body_gz, body_key, body_size, visitor_hash, country, origin, user_agent, auth_via, duration_ms, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).bind(
     id,
     r.inbox.id,
@@ -44,6 +53,11 @@ async function insertMessage(env: Env, id: string, r: RecordInput, at: number): 
     r.meta.isTest ? 1 : 0,
     r.error?.code ?? null,
     r.error?.message ?? null,
+    preview?.subject ?? "",
+    preview ? JSON.stringify(previewOf(preview.fields.slice(0, MAX_FIELDS))) : "[]",
+    preview?.reply_to ?? null,
+    preview?.content_type ?? null,
+    preview?.event ?? null,
     JSON.stringify(r.received.headers),
     stored.body,
     stored.body_gz,
@@ -92,9 +106,10 @@ export interface Accepted {
 export async function acceptMessage(env: Env, inbox: InternalInbox, received: Received, meta: SubmissionMeta, baseUrl: string, opts: { once?: boolean; ignoreRules?: boolean } = {}): Promise<Accepted> {
   const id = uuid();
   const at = Date.now();
-  const view = await viewOf(received, inbox, { status: "received", is_test: !!meta.isTest, error_code: null, auth_via: meta.authVia });
+  const input: RecordInput = { inbox, status: "received", received, meta };
+  const view = await viewFor(input);
   const jobs = await planRelays(env, inbox, view.fields, opts);
-  const insert = await insertMessage(env, id, { inbox, status: "received", received, meta }, at);
+  const insert = await insertMessage(env, id, input, at, view);
   await commit(env, insert.key, [insert.statement, ...jobStatements(env, id, jobs, baseUrl, opts.once)]);
   const message = { id, inbox, view, received, at, isTest: !!meta.isTest, origin: meta.origin, country: meta.country };
   return { id, view, relay: () => dispatch(env, message, jobs, baseUrl, opts.once) };

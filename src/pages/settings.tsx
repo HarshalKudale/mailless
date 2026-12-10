@@ -42,6 +42,7 @@ function RetentionSetting({ days, max }: { days: number; max: number | null }) {
 }
 
 function PlanUsageCard({ usage, inboxes, maxBytes }: { usage: PlanUsage; inboxes: number; maxBytes: number }) {
+  const Actions = useUiExtension()?.PlanActions;
   const of = (used: number, limit: number | null) => (limit === null ? used.toLocaleString() : `${used.toLocaleString()} of ${limit.toLocaleString()}`);
   return (
     <Card>
@@ -52,6 +53,7 @@ function PlanUsageCard({ usage, inboxes, maxBytes }: { usage: PlanUsage; inboxes
           <dt className="text-muted-foreground">Inboxes</dt><dd className="tabular-nums">{of(inboxes, usage.inboxes_limit)}</dd>
           <dt className="text-muted-foreground">Largest message</dt><dd className="tabular-nums">{maxBytes >= 1024 * 1024 ? `${maxBytes / 1024 / 1024} MB` : `${maxBytes / 1024} KB`}</dd>
         </dl>
+        {Actions && <Actions usage={usage} />}
       </CardContent>
     </Card>
   );

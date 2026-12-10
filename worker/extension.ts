@@ -6,7 +6,7 @@
 
 import type { Context, Hono } from "hono";
 import type { Env } from "./env";
-import type { PlanUsage } from "../shared/types";
+import type { DestinationType, PlanUsage } from "../shared/types";
 
 export interface Account { id: string; email: string; name: string }
 
@@ -16,6 +16,16 @@ export interface AccountLimits {
   messageBytes: number;
   /** Shown on the account's settings page. `retention_limit_days` is also enforced on its retention setting. */
   usage: PlanUsage;
+}
+
+/** What a plan may leave out: setting up signature checks, exporting, replaying a webhook, adding a kind of relay. */
+export type Feature = "signing" | "export" | "replay" | `relay:${DestinationType}`;
+
+/** Where accounts' bodies go when there is a bucket, in place of the rule for one owner (bodies.ts). */
+export interface BucketRule {
+  /** A body of this many bytes or more, as it arrived, is kept in the bucket. Its row keeps a preview for lists. */
+  from: number;
+  key(accountId: string, inboxId: string, messageId: string): string;
 }
 
 /** A way of connecting an account's Cloudflare besides pasting an API token. */
@@ -39,8 +49,11 @@ export interface Extension {
   limits(env: Env, accountId: string): Promise<AccountLimits>;
   /** Counts one message against the account's allowance; false once it is used up. */
   allowance(env: Env, accountId: string, kind: "message" | "spam"): Promise<boolean>;
-  /** Deletes the messages each account's retention no longer covers. */
-  purge(env: Env): Promise<void>;
+  /** Deletes the messages each account's retention no longer covers. True if it stopped with more still to delete. */
+  purge(env: Env): Promise<boolean | void>;
+  /** Why the account's plan doesn't include a feature, or null if it does. Without this, every account has them all. */
+  refusal?(env: Env, accountId: string, feature: Feature): Promise<string | null>;
+  bucket?: BucketRule;
 
   cloudflare?: CloudflareLink;
   /** Routes of its own. Anything under `/api/admin/` is behind the same sign-in check as the dashboard's routes. */

@@ -133,8 +133,8 @@ const receive = async (c: Ctx) => {
   const room = (kind: "message" | "spam") => (env.TENANT && env.EXTENSION ? env.EXTENSION.allowance(env, env.TENANT, kind) : Promise.resolve(true));
   // Looked up before anything is read: how much may be read depends on it.
   const limits = await limitsFor(env);
-  // Website forms are posted by strangers' browsers and never need to be large.
-  const keyLimit = inbox.mode === "browser" ? MAX_BODY_BYTES : limits.maxBytes;
+  // Website forms are posted by strangers' browsers and never need to be large. With accounts, the plan's figure is the one.
+  const keyLimit = inbox.mode === "browser" && env.TENANT === undefined ? MAX_BODY_BYTES : limits.maxBytes;
 
   const ip = c.req.header("CF-Connecting-IP") ?? "";
   const country = c.req.header("CF-IPCountry") ?? null;
@@ -176,7 +176,7 @@ const receive = async (c: Ctx) => {
             inbox, status: "filtered", error: { code: "invalid_signature", message: result.reason },
             // Anyone can make these up, so only a modest body is worth keeping; the reason matters more than the body.
             received: { bytes: bytes.length <= MAX_BODY_BYTES ? bytes : new Uint8Array(0), headers: keptHeaders(c.req.raw.headers) },
-            meta: { visitorHash: ip ? await hashVisitor(env, ip) : null, country, origin: c.req.header("Origin") ?? null, userAgent: c.req.header("User-Agent") ?? null, authVia: "signature", startedAt },
+            meta: { visitorHash: ip ? await hashVisitor(env, ip) : null, country, origin: c.req.header("Origin") ?? null, userAgent: c.req.header("User-Agent") ?? null, authVia: "signature", toR2: limits.r2, startedAt },
           });
         }
         return reply(c, { status: 401, code: "invalid_signature", message: result.reason });

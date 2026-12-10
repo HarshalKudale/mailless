@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createApp, createWorker } from "../worker/app";
 import { ensureSchema, migrate } from "../worker/schema";
 import { sweepRelays } from "../worker/sweep";
-import { retentionPurge } from "../worker/maintenance";
+import { maybeRunMaintenance, retentionPurge } from "../worker/maintenance";
 import { bustCaches } from "../worker/cf-api";
 import { bustResendCache } from "../worker/resend-api";
 import type { Env } from "../worker/env";
@@ -234,6 +234,85 @@ describe("the extension's limits are kept", () => {
     expect((await bob.api(`/messages/${id}`)).status).toBe(404);
     expect((await bob.api("/export")).text).not.toContain("the-very-end");
     expect((await bob.api(`/messages/${id}/replay`, "POST", {})).status).toBe(404);
+  });
+});
+
+describe("what an extension's plans leave out, and where it puts bodies", () => {
+  it("refuses to set up or use a feature, and still honours what was set up before", async () => {
+    const w = await accounts();
+    const alice = w.user("alice-id");
+    const inbox = await inboxFor(alice);
+    const hook = (await alice.api(`/inboxes/${inbox.id}/destinations`, "POST", { type: "webhook", config: { url: "https://hooks.example.com/in" } })).body.destination.id as string;
+    const { id } = (await (await w.send(inbox.slug, inbox.key, { note: "hi" })).json()) as { id: string };
+
+    w.extension.refusal = async (_env, _account, feature) => (feature === "relay:discord" ? null : `No ${feature}`);
+    w.net.calls.length = 0;
+    const refused = [
+      await alice.api("/export"),
+      await alice.api(`/inboxes/${inbox.id}/signing`, "PUT", { scheme: "github" }),
+      await alice.api(`/inboxes/${inbox.id}/destinations`, "POST", { type: "webhook", config: { url: "https://hooks.example.com/two" } }),
+      await alice.api(`/messages/${id}/replay`, "POST", {}),
+      await alice.api(`/messages/${id}/replay`, "POST", { target_id: hook }),
+    ];
+    expect(refused.map((r) => [r.status, r.body.error.code])).toEqual(refused.map(() => [403, "plan_limit"]));
+    expect(w.net.calls).toEqual([]);
+    expect((await alice.api(`/inboxes/${inbox.id}/destinations`, "POST", { type: "discord", config: { url: "https://discord.com/api/webhooks/123456789012345678/abcdefghijklmnopqrstuvwxyz_-ABCDEFG" } })).status).toBe(201);
+    await w.send(inbox.slug, inbox.key, { note: "still relayed" });
+    expect(w.net.calls.some((c) => c.url === "https://hooks.example.com/in")).toBe(true);
+  });
+
+  it("keeps bodies from the rule's size in the bucket, and lists them from a preview", async () => {
+    const r2 = fakeR2();
+    const get = vi.spyOn(r2.bucket, "get");
+    const w = await accounts({ BUCKET: r2.bucket });
+    w.limits.messageBytes = 100 * 1024;
+    w.extension.bucket = { from: 4096, key: (account, inboxId, messageId) => `tenants/${account}/${inboxId}/${messageId}` };
+    const alice = w.user("alice-id");
+    const inbox = await inboxFor(alice, { filters: { maxFieldLength: 100 * 1024 } });
+    const post = async (body: unknown) => ((await (await w.send(inbox.slug, inbox.key, body)).json()) as { id: string }).id;
+    /** A request of exactly `bytes`. */
+    const sized = (bytes: number) => ({ title: "Sized", message: "x".repeat(bytes - JSON.stringify({ title: "Sized", message: "" }).length) });
+
+    const small = await post(sized(4095));
+    expect(r2.objects.size).toBe(0);
+    const large = await post(sized(4096));
+    expect([...r2.objects.keys()]).toEqual([`tenants/alice-id/${inbox.id}/${large}`]);
+    for (let i = 0; i < 12; i++) await post(sized(5000));
+
+    get.mockClear();
+    const listed = (await alice.api("/messages?limit=100")).body;
+    expect(listed.messages).toHaveLength(14); // not cut short for bodies it never fetched
+    expect(listed.messages.every((m: { subject: string }) => m.subject === "[Hooks] Sized")).toBe(true);
+    expect(get).not.toHaveBeenCalled();
+    expect((await alice.api("/messages?search=sized")).body.messages.length).toBeGreaterThan(0);
+
+    const whole = (await alice.api(`/messages/${large}`)).body.message;
+    expect(whole.payload.find(([k]: [string, string]) => k === "message")[1]).toHaveLength(sized(4096).message.length);
+    expect(get).toHaveBeenCalledOnce();
+    expect((await alice.api(`/messages/${small}`)).status).toBe(200);
+  });
+
+  it("holds website forms to the plan's size", async () => {
+    const w = await accounts({ BUCKET: fakeR2().bucket });
+    w.limits.messageBytes = 100 * 1024;
+    const form = await w.user("alice-id").api("/inboxes", "POST", { name: "Form", mode: "browser", allowed_origins: ["https://site.example"], filters: { maxFieldLength: 100 * 1024 } });
+    const post = (kb: number) => w.request(`/v1/in/${form.body.inbox.slug}`, { method: "POST", headers: { "content-type": "application/json", origin: "https://site.example" }, body: JSON.stringify({ message: bigText(kb) }) });
+    expect((await post(80)).status).toBe(201);
+    expect((await post(110)).status).toBe(413);
+  });
+
+  it("comes back soon for a clean-up it didn't finish", async () => {
+    const w = await accounts();
+    const slot = () => w.raw.prepare("SELECT value FROM settings WHERE key = 'last_maintenance'").get();
+    const clock = vi.spyOn(Date, "now");
+    clock.mockReturnValue(3_000_000_000_000); // later than any real run in this file, which would otherwise throttle this one
+    w.extension.purge = async () => true;
+    await maybeRunMaintenance(w.env);
+    expect(slot()).toBeUndefined();
+    clock.mockReturnValue(3_000_000_700_000);
+    w.extension.purge = async () => false;
+    await maybeRunMaintenance(w.env);
+    expect(slot()).toBeDefined();
   });
 });
 

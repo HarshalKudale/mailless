@@ -1,4 +1,5 @@
 // Where a message's one stored copy lives: in its row or, when it is large and R2 is in use, in the bucket. Never both.
+// With accounts, the extension may say what counts as large (`BucketRule`).
 //
 // R2 is in use when a bucket is bound and it is switched on in Account settings or, with accounts (extension.ts), the
 // owner's limits include large messages. A database trigger lists the object of every deleted message in `r2_trash`
@@ -34,11 +35,13 @@ export async function limitsFor(env: Env): Promise<SizeLimits> {
 
 export interface PlacedBody { body: string | Uint8Array | null; body_gz: 0 | 1; body_key: string | null }
 
-export async function placeBody(env: Env, toR2: boolean, inboxId: string, messageId: string, packed: PackedBody): Promise<PlacedBody> {
+/** `size` is the body as it arrived, before any compression. */
+export async function placeBody(env: Env, toR2: boolean, inboxId: string, messageId: string, packed: PackedBody, size: number): Promise<PlacedBody> {
   if (toR2 && env.BUCKET) {
+    const rule = env.TENANT === undefined ? undefined : env.EXTENSION?.bucket;
     const bytes = typeof packed.body === "string" ? new TextEncoder().encode(packed.body) : packed.body;
-    if (bytes.length > R2_OVER) {
-      const key = `messages/${inboxId}/${messageId}`;
+    if (rule ? size >= rule.from : bytes.length > R2_OVER) {
+      const key = rule ? rule.key(env.TENANT!, inboxId, messageId) : `messages/${inboxId}/${messageId}`;
       await env.BUCKET.put(key, bytes);
       return { body: null, body_gz: packed.body_gz, body_key: key };
     }
