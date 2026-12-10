@@ -242,11 +242,15 @@ export interface SessionInfo {
   name?: string;
   authenticated: boolean;
   email?: string;
+  /** Setup only: the ADMIN_PASSWORD secret is set but too weak to be used. */
+  admin_password_ignored?: boolean;
   version: string;
 }
 
 export interface InstanceInfo {
   auth_mode: "password" | "access" | "accounts";
+  /** Password sign-in only: whether the ADMIN_PASSWORD secret also works, or is set but too weak to. */
+  admin_password?: "set" | "ignored" | null;
   /** With accounts only. */
   usage?: PlanUsage;
   /** Where large messages go, and how large one may be. `r2_available`: self-hosted with a bucket bound. */

@@ -1,6 +1,7 @@
 # Nothing is required here: the dashboard password is chosen on first launch and stored in the database.
 #
 # Optional:
+# ADMIN_PASSWORD=          # a second dashboard password (12+ characters), so you can't be locked out
 # CF_API_TOKEN=            # use this Cloudflare token instead of connecting one from the dashboard
 # RESEND_API_KEY=         # use this Resend key instead of connecting one from the dashboard
 # ACCESS_TEAM_DOMAIN=      # Cloudflare Access (see README); replaces password login

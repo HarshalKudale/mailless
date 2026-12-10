@@ -22,6 +22,8 @@ export interface Env {
 
   // Secrets
   CF_API_TOKEN?: string;
+  /** Optional: a second dashboard password, beside the one saved from the dashboard (auth.ts). */
+  ADMIN_PASSWORD?: string;
   /** Optional: use this Resend API key instead of connecting one from the dashboard. */
   RESEND_API_KEY?: string;
 

@@ -1,9 +1,9 @@
 import type { Context, MiddlewareHandler } from "hono";
 import { getCookie, setCookie, deleteCookie } from "hono/cookie";
 import type { Env } from "./env";
-import { b64url, b64urlDecode, getInstanceSecret, hmac, safeEqual } from "./crypto";
+import { b64url, b64urlDecode, getInstanceSecret, hmac, safeEqual, sha256Hex } from "./crypto";
 import { getSetting, setSetting } from "./settings";
-import { verifyPassword } from "./password";
+import { validateNewPassword, verifyPassword } from "./password";
 import type { SessionInfo } from "../shared/types";
 import { VERSION } from "./env";
 import { scopedEnv } from "./tenant";
@@ -12,7 +12,7 @@ const COOKIE = "cmfr_session";
 const SESSION_TTL_S = 60 * 60 * 24 * 7;
 const PASSWORD_KEY = "admin_password_hash";
 
-/** accounts: many people with their own accounts (an extension provides them). access: Cloudflare Access in front. password: a password has been set. setup: nobody has claimed the dashboard yet. */
+/** accounts: many people with their own accounts (an extension provides them). access: Cloudflare Access in front. password: there is a password to sign in with. setup: nobody has claimed the dashboard yet. */
 export type AuthMode = "accounts" | "access" | "password" | "setup";
 
 export function accessConfig(env: Env): { team: string; aud: string } | null {
@@ -24,15 +24,29 @@ export function accessConfig(env: Env): { team: string; aud: string } | null {
 
 export interface AuthState {
   mode: AuthMode;
-  /** The stored password hash (password mode only). Sessions are bound to it, so changing the password ends them. */
+  /** The saved password's hash (password mode only); null while only the secret exists. */
   hash: string | null;
+  /** The ADMIN_PASSWORD secret (password mode only), if it is usable. */
+  secret?: string | null;
+}
+
+/**
+ * The ADMIN_PASSWORD secret: a second password beside the saved one, which only whoever holds the Cloudflare account can
+ * set or change, so they are never locked out. It is held to the same rules, since it works on the same public page.
+ */
+export function adminPassword(env: Env): { secret: string | null; status: "set" | "ignored" | null } {
+  const value = (env.ADMIN_PASSWORD ?? "").trim();
+  if (!value) return { secret: null, status: null };
+  return validateNewPassword(value) ? { secret: null, status: "ignored" } : { secret: value, status: "set" };
 }
 
 export async function authState(env: Env): Promise<AuthState> {
   if (env.EXTENSION) return { mode: "accounts", hash: null };
   if (accessConfig(env)) return { mode: "access", hash: null };
   const hash = await getSetting(env, PASSWORD_KEY);
-  return hash ? { mode: "password", hash } : { mode: "setup", hash: null };
+  const { secret } = adminPassword(env);
+  // With the secret set there is nothing to claim: a stranger can't choose the password of a new deployment.
+  return hash || secret ? { mode: "password", hash, secret } : { mode: "setup", hash: null };
 }
 
 // ---- first-launch setup --------------------------------------------------------------------
@@ -54,20 +68,21 @@ export async function changePassword(env: Env, hash: string): Promise<void> {
 
 // ---- password sessions ---------------------------------------------------------------------
 
-async function sessionKey(env: Env, hash: string): Promise<Uint8Array> {
-  // Bound to the stored password hash so changing the password invalidates every session.
-  const secret = await getInstanceSecret(env);
-  return new Uint8Array(await hmac(secret, "session-key:" + hash));
+async function sessionKey(env: Env, state: AuthState): Promise<Uint8Array> {
+  // Bound to both passwords, so changing, adding or removing either one invalidates every session.
+  const bound = state.secret ? `${state.hash ?? ""}|${await sha256Hex(state.secret)}` : state.hash;
+  return new Uint8Array(await hmac(await getInstanceSecret(env), "session-key:" + bound));
 }
 
-async function sign(env: Env, hash: string, payload: string): Promise<string> {
-  return b64url(await hmac(await sessionKey(env, hash), payload));
+async function sign(env: Env, state: AuthState, payload: string): Promise<string> {
+  return b64url(await hmac(await sessionKey(env, state), payload));
 }
 
-export async function issueSession(c: Context<{ Bindings: Env }>, hash: string): Promise<void> {
+export async function issueSession(c: Context<{ Bindings: Env }>): Promise<void> {
   const exp = Math.floor(Date.now() / 1000) + SESSION_TTL_S;
   const payload = String(exp);
-  const sig = await sign(c.env, hash, payload);
+  // Read now, not passed in: the password may just have been saved.
+  const sig = await sign(c.env, await authState(c.env), payload);
   setCookie(c, COOKIE, `${payload}.${sig}`, {
     httpOnly: true,
     secure: new URL(c.req.url).protocol === "https:",
@@ -82,18 +97,21 @@ export function clearSession(c: Context<{ Bindings: Env }>): void {
   deleteCookie(c, COOKIE, { path: "/" });
 }
 
-async function hasValidSession(c: Context<{ Bindings: Env }>, hash: string): Promise<boolean> {
+async function hasValidSession(c: Context<{ Bindings: Env }>, state: AuthState): Promise<boolean> {
   const raw = getCookie(c, COOKIE);
   if (!raw) return false;
   const [payload, sig] = raw.split(".");
   if (!payload || !sig) return false;
   const exp = Number(payload);
   if (!Number.isFinite(exp) || exp < Date.now() / 1000) return false;
-  return safeEqual(sig, await sign(c.env, hash, payload));
+  return safeEqual(sig, await sign(c.env, state, payload));
 }
 
+/** Either password will do. */
 export async function checkPassword(state: AuthState, attempt: string): Promise<boolean> {
-  return state.hash ? verifyPassword(attempt, state.hash) : false;
+  const saved = state.hash ? await verifyPassword(attempt, state.hash) : false;
+  const secret = state.secret ? await safeEqual(attempt, state.secret) : false;
+  return saved || secret;
 }
 
 // ---- Cloudflare Access JWT -----------------------------------------------------------------
@@ -162,13 +180,13 @@ export async function currentSession(c: Context<{ Bindings: Env }>): Promise<Ses
     const who = await c.env.EXTENSION!.account(c);
     return { mode: "accounts", authenticated: !!who, email: who?.email, name: who?.name, extension: c.env.EXTENSION!.sessionInfo?.(c.env), version: VERSION };
   }
-  if (state.mode === "setup") return { mode: "setup", authenticated: false, version: VERSION };
+  if (state.mode === "setup") return { mode: "setup", authenticated: false, ...(adminPassword(c.env).status === "ignored" ? { admin_password_ignored: true } : {}), version: VERSION };
   if (state.mode === "access") {
     const token = c.req.header("Cf-Access-Jwt-Assertion") ?? getCookie(c, "CF_Authorization") ?? "";
     const id = token ? await verifyAccessJwt(c.env, token) : null;
     return { mode: "access", authenticated: !!id, email: id?.email, version: VERSION };
   }
-  return { mode: "password", authenticated: await hasValidSession(c, state.hash!), version: VERSION };
+  return { mode: "password", authenticated: await hasValidSession(c, state), version: VERSION };
 }
 
 /** Guards every /api/admin/* route except session, setup, login and logout. */

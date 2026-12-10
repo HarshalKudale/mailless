@@ -9,7 +9,7 @@ import type { Env } from "../env";
 import type { Analytics, AnalyticsPoint, DestinationAddress, InstanceInfo, KeyScope, MessageRecord, WorkersPlanSetting } from "../../shared/types";
 import { VERSION } from "../env";
 import {
-  authState, changePassword, checkPassword, claimPassword, clearSession, currentSession, issueSession, requireAdmin,
+  adminPassword, authState, changePassword, checkPassword, claimPassword, clearSession, currentSession, issueSession, requireAdmin,
 } from "../auth";
 import { hashPassword, validateNewPassword } from "../password";
 import { hashVisitor, randomToken, sha256Hex, uuid } from "../crypto";
@@ -82,7 +82,7 @@ admin.post("/login", async (c) => {
   const body = (await c.req.json().catch(() => null)) as { password?: unknown } | null;
   const password = typeof body?.password === "string" ? body.password : "";
   if (!(await checkPassword(state, password))) return err(c, 401, "invalid_credentials", "Incorrect password");
-  await issueSession(c, state.hash!);
+  await issueSession(c);
   return c.json({ ok: true });
 });
 
@@ -99,7 +99,7 @@ admin.post("/setup", async (c) => {
   if (problem) return err(c, 400, "weak_password", problem, "password");
   const hash = await hashPassword(password);
   if (!(await claimPassword(c.env, hash))) return err(c, 409, "already_set_up", "This dashboard already has a password.");
-  await issueSession(c, hash);
+  await issueSession(c);
   return c.json({ ok: true });
 });
 
@@ -156,7 +156,7 @@ admin.post("/password", async (c) => {
   if (password === current) return err(c, 400, "same_password", "Choose a different password.", "password");
   const hash = await hashPassword(password);
   await changePassword(c.env, hash);
-  await issueSession(c, hash); // the old password's sessions stop working; keep this one signed in
+  await issueSession(c); // the old password's sessions stop working; keep this one signed in
   return c.json({ ok: true });
 });
 
@@ -185,6 +185,7 @@ admin.get("/instance", async (c) => {
     storage,
     auth_mode: mode === "setup" ? "password" : mode,
     ...(usage ? { usage } : {}),
+    ...(mode === "password" || mode === "setup" ? { admin_password: adminPassword(env).status } : {}),
     base_url: new URL(c.req.url).origin,
     default_retention_days: usage?.retention_limit_days ? Math.min(usage.retention_limit_days, (await getDefaultRetention(env)) || usage.retention_limit_days) : await getDefaultRetention(env),
     cloudflare: { oauth_available: env.TENANT !== undefined && !!env.EXTENSION?.cloudflare?.available(env), token_configured: source !== null, token_unreadable: await cfApi.tokenUnreadable(env), token_source: source, account_id: account?.id ?? null, account_name: account?.name ?? null },

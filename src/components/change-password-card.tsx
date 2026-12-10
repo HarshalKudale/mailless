@@ -40,7 +40,7 @@ export function ChangePasswordCard() {
             <Field data-invalid={bad("current")}>
               <FieldLabel htmlFor="current-password">Current password</FieldLabel>
               <Input id="current-password" type="password" autoComplete="current-password" value={current} onChange={(e) => setCurrent(e.target.value)} aria-invalid={bad("current")} />
-              {bad("current") ? <FieldError>{error!.message}</FieldError> : null}
+              {bad("current") ? <FieldError>{error!.message}</FieldError> : <FieldDescription>Forgot it? Your <code>ADMIN_PASSWORD</code> secret works here too.</FieldDescription>}
             </Field>
             <Field data-invalid={bad("password")}>
               <FieldLabel htmlFor="new-password">New password</FieldLabel>

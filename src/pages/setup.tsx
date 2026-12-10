@@ -6,7 +6,7 @@ import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle }
 import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { ThemeToggle } from "@/components/theme-toggle";
-import { ApiError, api } from "@/lib/api";
+import { ApiError, api, useSession } from "@/lib/api";
 
 const MIN = 12;
 
@@ -16,6 +16,7 @@ export default function Setup() {
   const [error, setError] = useState<{ field?: string; message: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const qc = useQueryClient();
+  const ignored = useSession().data?.admin_password_ignored;
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -54,6 +55,7 @@ export default function Setup() {
                 {bad("confirm") ? <FieldError>{error!.message}</FieldError> : null}
               </Field>
               {error && !error.field ? <FieldError>{error.message}</FieldError> : null}
+              {ignored ? <FieldError>Your ADMIN_PASSWORD secret is shorter than 12 characters or looks like a placeholder, so it isn't used.</FieldError> : null}
             </FieldGroup>
           </CardContent>
           <CardFooter className="mt-4">

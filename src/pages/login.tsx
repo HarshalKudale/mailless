@@ -25,7 +25,26 @@ function Shell({ description, children }: { description: string; children: React
   );
 }
 
+/** The way back in: only someone with the Cloudflare account can do this. */
+function Forgot({ back }: { back: () => void }) {
+  return (
+    <Shell description="Reset it from your Cloudflare account.">
+      <CardContent className="text-sm text-muted-foreground">
+        <ol className="list-decimal space-y-1 pl-4">
+          <li>Open your Worker, then <b>Settings → Variables and Secrets</b>.</li>
+          <li>Add or replace a <b>Secret</b> named <code>ADMIN_PASSWORD</code>, at least 12 characters, and deploy.</li>
+          <li>Sign in with it. You can then save a new password under <b>Account settings → Dashboard access</b>.</li>
+        </ol>
+      </CardContent>
+      <CardFooter className="mt-4 flex-col">
+        <Button type="button" variant="link" size="sm" onClick={back}>Back to sign in</Button>
+      </CardFooter>
+    </Shell>
+  );
+}
+
 export default function Login() {
+  const [forgot, setForgot] = useState(false);
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -42,6 +61,7 @@ export default function Login() {
     } catch (err) { setError((err as Error).message); } finally { setBusy(false); }
   };
 
+  if (forgot) return <Forgot back={() => setForgot(false)} />;
   return (
     <Shell description="Enter your password.">
       <form onSubmit={submit}>
@@ -54,8 +74,9 @@ export default function Login() {
             </Field>
           </FieldGroup>
         </CardContent>
-        <CardFooter className="mt-4">
+        <CardFooter className="mt-4 flex-col gap-2">
           <Button type="submit" className="w-full" disabled={busy || !password}>{busy ? <Loader2 className="animate-spin" /> : <Lock />} Sign in</Button>
+          <Button type="button" variant="link" size="sm" onClick={() => setForgot(true)}>Forgot password?</Button>
         </CardFooter>
       </form>
     </Shell>

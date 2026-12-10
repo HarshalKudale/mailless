@@ -63,11 +63,13 @@ export default function SettingsPage() {
   const { data } = useInstanceSoon();
   const [params, setParams] = useSearchParams();
   const t = params.get("tab");
-  const tab: Tab = t === "cloudflare" || t === "access" || t === "resend" ? t : "general";
+  const asked: Tab = t === "cloudflare" || t === "access" || t === "resend" ? t : "general";
   const returnTo = safeReturn(params.get("return"));
   const LinkCloudflare = useUiExtension()?.CloudflareConnect;
   const i = data?.instance;
   if (!i) return <Skeleton className="h-96" />;
+  // With accounts there is no dashboard password to look after, even for someone who types the tab into the address.
+  const tab: Tab = asked === "access" && i.auth_mode === "accounts" ? "general" : asked;
   return (
     <>
       <PageHeader title="Account settings" description={`${i.auth_mode === "accounts" ? "Applies to your account" : "Applies to the whole MailLess instance"} (v${data?.version}). Each inbox has its own settings.`} />
@@ -98,7 +100,8 @@ export default function SettingsPage() {
           ) : (
             <>
               <Card>
-                <CardHeader><CardTitle className="flex items-center gap-2 text-base">Sign-in <Badge variant="secondary">Password</Badge></CardTitle><CardDescription>You sign in with a password. For single sign-on, put the dashboard behind Cloudflare Access (see “Zero Trust” in the README).</CardDescription></CardHeader>
+                <CardHeader><CardTitle className="flex items-center gap-2 text-base">Sign-in <Badge variant="secondary">Password</Badge></CardTitle><CardDescription>{i.admin_password === "set" ? <>You can sign in with your saved password or with the <code>ADMIN_PASSWORD</code> secret on your Worker.</> : <>You sign in with a password. If you forget it, set an <code>ADMIN_PASSWORD</code> secret on your Worker and sign in with that.</>} For single sign-on, put the dashboard behind Cloudflare Access (see “Zero Trust” in the README).</CardDescription></CardHeader>
+                {i.admin_password === "ignored" && <CardContent><p className="text-sm text-destructive">Your <code>ADMIN_PASSWORD</code> secret is shorter than 12 characters or looks like a placeholder, so it isn't used.</p></CardContent>}
               </Card>
               <ChangePasswordCard />
             </>

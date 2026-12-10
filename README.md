@@ -135,7 +135,7 @@ and use the same inboxes. Download the APK from its [latest release](https://git
    The D1 database is created during the deploy, and the Worker creates its own tables on the first request (no migration step to run). A cron trigger runs every minute to make the retries that are due and, about twice a day, to purge old messages. Cloudflare limits how many cron triggers an account can have; if the deploy refuses it, delete `triggers` from `wrangler.jsonc`: purging still happens while there is traffic, but only the immediate retry is made.
 2. Open your Worker URL.
 
-   **Choose your password.** The first screen asks you to pick one (at least 12 characters). Do it right after deploying: until a password is set, whoever opens the page first chooses it. An unclaimed dashboard can't do anything harmful, but you'd be locked out of your own instance. The password is stored as a salted hash in your D1 database, and you can change it under *Account settings → Dashboard access*.
+   **Choose your password.** The first screen asks you to pick one (at least 12 characters). Do it right after deploying: until a password is set, whoever opens the page first chooses it. An unclaimed dashboard can't do anything harmful, but you'd be locked out of your own instance. The password is stored as a salted hash in your D1 database, and you can change it under *Account settings → Dashboard access*. If you'd rather nobody else could be first, set the [`ADMIN_PASSWORD` secret](#locked-out-reset-the-password) before opening the page.
 
    **Create your first inbox.** Name it and enter your website. You get a snippet to paste into your site straight away, and you're live. The last screen asks if you'd also like email copies: *Open inbox* skips it, *Yes, set up email* takes you to the inbox's Relay tab.
 
@@ -268,7 +268,7 @@ Public form endpoints can't be made "secret" — anything in a browser can be co
 | **Relayed email: From = your domain, submitter in Reply-To** | DMARC failures / spoofing | both |
 | **Verified recipients (Workers Free)** | Relaying email to an address you don't control: Cloudflare only sends to addresses whose owner clicked its verification link | both |
 
-Dashboard: salted PBKDF2 password hash in D1, HMAC-signed `HttpOnly; Secure; SameSite=Strict` session bound to that hash (changing the password logs everyone else out), a first-password-wins setup (an unclaimed instance has no token and can't act on anything), login throttling, same-origin check on writes, strict CSP. IP addresses are stored only as a salted HMAC. Rate-limited and unauthenticated requests are not stored (they'd amplify an attack into D1 writes). Message text is only ever shown as plain text in the dashboard.
+Dashboard: salted PBKDF2 password hash in D1, HMAC-signed `HttpOnly; Secure; SameSite=Strict` session bound to that hash and to the optional `ADMIN_PASSWORD` secret (changing either logs everyone else out), a first-password-wins setup (an unclaimed instance has no token and can't act on anything), login throttling, same-origin check on writes, strict CSP. IP addresses are stored only as a salted HMAC. Rate-limited and unauthenticated requests are not stored (they'd amplify an attack into D1 writes). Message text is only ever shown as plain text in the dashboard.
 
 ### Gate the dashboard with Zero Trust
 
@@ -280,13 +280,23 @@ When both are set the Worker verifies the Access JWT's signature, issuer, audien
 
 ## Locked out? Reset the password
 
-If someone else set the password first, or you forgot it, clear it and the setup screen comes back:
+Your Worker also accepts a second password, the `ADMIN_PASSWORD` secret. Only someone with your Cloudflare account can set it, so you can always get back in.
+
+1. In Cloudflare, open your Worker → **Settings → Variables and Secrets**, add or replace a **Secret** named `ADMIN_PASSWORD` (at least 12 characters), and deploy. Or `npx wrangler secret put ADMIN_PASSWORD`.
+2. Sign in with it.
+3. If you like, save a new password under *Account settings → Dashboard access*, giving the secret as the current one.
+
+- It works **alongside** your saved password, not instead of it. Keep it, or delete it once you're back in.
+- Changing either one signs out every device.
+- A secret shorter than 12 characters, or one that looks like a placeholder, isn't used.
+- Set before the first visit, it replaces the setup screen, so a stranger can't claim a new deployment.
+- Your inboxes, messages and Cloudflare connection are not touched.
+
+If someone else set the saved password first, sign in with the secret and change it. Or clear it, and the setup screen comes back (with the secret set, you just sign in with that):
 
 ```bash
 npx wrangler d1 execute DB --remote --command "DELETE FROM settings WHERE key = 'admin_password_hash'"
 ```
-
-Run it from your project folder (it uses the database in `wrangler.jsonc`). Your inboxes, messages and Cloudflare connection are kept, and every existing session is signed out.
 
 ## Local development
 
