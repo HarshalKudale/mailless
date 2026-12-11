@@ -295,7 +295,7 @@ Public form endpoints can't be made "secret" — anything in a browser can be co
 | **Relayed email: From = your domain, submitter in Reply-To** | DMARC failures / spoofing | both |
 | **Verified recipients (Workers Free)** | Relaying email to an address you don't control: Cloudflare only sends to addresses whose owner clicked its verification link | both |
 
-Dashboard: salted PBKDF2 password hash in D1, HMAC-signed `HttpOnly; Secure; SameSite=Strict` session bound to that hash and to the optional `ADMIN_PASSWORD` secret (changing either logs everyone else out), a first-password-wins setup (an unclaimed instance has no token and can't act on anything), login throttling, same-origin check on writes, strict CSP. IP addresses are stored only as a salted HMAC. Rate-limited and unauthenticated requests are not stored (they'd amplify an attack into D1 writes). Message text is only ever shown as plain text in the dashboard.
+Dashboard: salted PBKDF2 password hash in D1, HMAC-signed `HttpOnly; Secure; SameSite=Strict` session bound to that hash and to the optional `ADMIN_PASSWORD` secret (changing either logs everyone else out), a first-password-wins setup (an unclaimed instance has no token and can't act on anything), login throttling, same-origin check on writes, strict CSP. IP addresses are stored only as a salted HMAC. Rate-limited and unauthenticated requests are not stored (they'd amplify an attack into D1 writes). Message text is only ever shown as plain text in the dashboard. Plain http is accepted only from your own machine or network (localhost, one-word and `.lan`/`.local` names, private addresses); anywhere else a page is sent to https and anything else is refused, and https answers carry HSTS.
 
 ### Gate the dashboard with Zero Trust
 

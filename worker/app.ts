@@ -8,6 +8,7 @@ import { maybeRunMaintenance } from "./maintenance";
 import { sweepRelays } from "./sweep";
 import { emptyTrash } from "./bodies";
 import { ensureSchema } from "./schema";
+import { plainHttp, withHsts } from "./transport";
 
 export function createApp(extension?: Extension): Hono<{ Bindings: Env }> {
   const app = new Hono<{ Bindings: Env }>();
@@ -53,25 +54,33 @@ const notHere = () => Response.json({ ok: false, error: { code: "not_found", mes
 export function createWorker(extension?: Extension) {
   const app = createApp(extension);
   const extended = (env: Env): Env => (extension ? { ...env, EXTENSION: extension } : env);
+
+  async function serve(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+    const url = new URL(request.url);
+    // The ingest host is for posting to inboxes and nothing else: no dashboard, no hosted pages, no reading messages.
+    if (env.INGEST_HOST && url.hostname === env.INGEST_HOST.toLowerCase()) {
+      const path = ingestPath(url.pathname);
+      if (!path) return notHere();
+      if (path !== url.pathname) {
+        url.pathname = path;
+        request = new Request(url, request);
+      }
+    } else if (!isApiPath(url.pathname)) return extension?.page ? extension.page(request, extended(env)) : env.ASSETS.fetch(request);
+    try {
+      await ensureSchema(extended(env));
+    } catch (e) {
+      console.error("schema setup failed", e);
+      return Response.json({ ok: false, error: { code: "database_unavailable", message: "The database is not ready. Check the D1 binding named DB." } }, { status: 503 });
+    }
+    return app.fetch(request, extended(env), ctx);
+  }
+
   return {
     async fetch(request: Request, env: Env, ctx: ExecutionContext) {
-      const url = new URL(request.url);
-      // The ingest host is for posting to inboxes and nothing else: no dashboard, no hosted pages, no reading messages.
-      if (env.INGEST_HOST && url.hostname === env.INGEST_HOST.toLowerCase()) {
-        const path = ingestPath(url.pathname);
-        if (!path) return notHere();
-        if (path !== url.pathname) {
-          url.pathname = path;
-          request = new Request(url, request);
-        }
-      } else if (!isApiPath(url.pathname)) return extension?.page ? extension.page(request, extended(env)) : env.ASSETS.fetch(request);
-      try {
-        await ensureSchema(extended(env));
-      } catch (e) {
-        console.error("schema setup failed", e);
-        return Response.json({ ok: false, error: { code: "database_unavailable", message: "The database is not ready. Check the D1 binding named DB." } }, { status: 503 });
-      }
-      return app.fetch(request, extended(env), ctx);
+      // Plain http only on your own network (transport.ts).
+      const refused = plainHttp(request);
+      if (refused) return refused;
+      return withHsts(request, await serve(request, env, ctx));
     },
     // Every minute: the relay retries that have come due, and (a couple of times a day) the retention clean-up.
     async scheduled(_event: ScheduledController, env: Env, ctx: ExecutionContext) {
