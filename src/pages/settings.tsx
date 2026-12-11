@@ -31,7 +31,9 @@ const daysText = (n: number) => (n === 0 ? "Forever" : `${n} ${n === 1 ? "day" :
 function Profile({ plan, everywhere }: { plan?: string; everywhere: boolean }) {
   const { data: session } = useSession();
   const signOut = useSignOut();
-  const Methods = useUiExtension()?.SignInMethods;
+  const extension = useUiExtension();
+  const Methods = extension?.SignInMethods;
+  const Delete = extension?.DeleteAccount;
   return (
     <>
       <Panel>
@@ -46,6 +48,7 @@ function Profile({ plan, everywhere }: { plan?: string; everywhere: boolean }) {
         {everywhere && <SignOutEverywhere />}
       </Panel>
       {Methods && <Methods />}
+      {Delete && <Delete />}
     </>
   );
 }
