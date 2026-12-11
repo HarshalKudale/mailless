@@ -205,12 +205,12 @@ Website forms stay at 64 KB. Deleting messages also deletes their objects, withi
 
 #### Faster retries (Queues)
 
-Optional, Workers Paid. Without it, the every-minute cron makes the retries, 5 a run, so a long outage at one webhook can hold up the rest. With a queue, each retry comes back on its own when it is due. The cron keeps running as a backstop, and a retry is never sent twice.
+Optional. Without it, the every-minute cron makes the retries, 5 a run, so a long outage at one webhook can hold up the rest. With a queue, each retry comes back on its own when it is due. The cron keeps running as a backstop, and a retry is never sent twice.
 
 1. `npx wrangler queues create mailless-relay-retries`
 2. In `wrangler.jsonc`, take the comment marks off the `queues` block, then commit and push (or `npm run deploy`).
 
-Queues include a million operations a month on Workers Paid. Each retry uses about three.
+Each retry uses about three queue operations. Workers Free includes 10,000 a day and Workers Paid a million a month.
 
 **Your own domain.** After deploying, add a custom domain to the Worker in the Cloudflare dashboard (Workers → your Worker → Settings → Domains & Routes). Snippets switch to the new address automatically. You can also try putting it in the deploy command field when deploying: `npm run deploy -- --domain forms.example.com` (needs a domain in your Cloudflare account; not verified against the deploy form).
 

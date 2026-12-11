@@ -44,7 +44,7 @@
 		}
 	],
 	// Optional: relay retries on a queue, so they go out on time however many are due (README, "Faster retries").
-	// Workers Paid only. Create the queue first: npx wrangler queues create mailless-relay-retries
+	// Create the queue first: npx wrangler queues create mailless-relay-retries
 	// "queues": {
 	// 	"producers": [{ "queue": "mailless-relay-retries", "binding": "RELAY_QUEUE" }],
 	// 	"consumers": [{ "queue": "mailless-relay-retries", "max_batch_size": 10, "max_retries": 3 }]
