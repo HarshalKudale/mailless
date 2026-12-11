@@ -1,15 +1,40 @@
+# Checks every pull request and every push to main. Deploys are not done here:
+# Cloudflare Workers Builds deploys main from the repository connected in the
+# Worker's settings, and builds other branches without deploying them.
 name: CI
 on:
   push: { branches: [main] }
   pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  # A new push to a pull request stops its older run; runs on main always finish.
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+env:
+  WRANGLER_SEND_METRICS: "false"
 jobs:
   check:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with: { node-version: 22, cache: npm }
-      - run: npm ci
-      - run: npm test
-      - run: npm run build
-      - run: npx wrangler deploy --dry-run
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with: { node-version-file: .nvmrc, cache: npm }
+      - run: npm ci --no-audit --no-fund
+      - name: Typecheck
+        run: npm run typecheck
+      - name: Test
+        run: npm test
+      - name: Build
+        run: npm run build
+      - name: Check the Worker bundles (no deploy)
+        run: npx wrangler deploy --dry-run --outdir dist-worker
+      - name: Bundle size
+        if: always()
+        run: |
+          if [[ -d dist-worker ]]; then
+            echo "### Worker bundle" >> "$GITHUB_STEP_SUMMARY"
+            du -h dist-worker/* | sed 's/^/    /' >> "$GITHUB_STEP_SUMMARY"
+          fi
