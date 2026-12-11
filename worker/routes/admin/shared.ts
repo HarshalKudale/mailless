@@ -38,8 +38,8 @@ export const slices = (ids: string[]) => Array.from({ length: Math.ceil(ids.leng
 
 /** Which of these messages are the user's (all of them without accounts). */
 export async function ownMessageIds(env: Env, ids: string[]): Promise<string[]> {
-  if (env.TENANT === undefined) return ids;
-  const mine = ownedMessages(env);
+  const mine = ownedMessages(env); // throws with accounts and no account signed in
+  if (mine.args.length === 0) return ids;
   const out: string[] = [];
   for (const part of slices(ids)) {
     const rows = (await env.DB.prepare(`SELECT id FROM messages WHERE id IN (${part.map(() => "?").join(",")}) AND ${mine.sql}`).bind(...part, ...mine.args).all<{ id: string }>()).results;
