@@ -18,20 +18,15 @@ import { draftToBody, inboxToDraft, type Draft } from "@/components/inbox-form";
 import { api, MAIL_KEYS, useApiMutation, useInbox, useInstance, useRules } from "@/lib/api";
 import { kindMeta } from "@/lib/kinds";
 import { cn } from "@/lib/utils";
-import type { Inbox } from "@shared/types";
 
 const TABS = [["connect", "Connect"], ["rules", "Rules"], ["relays", "Relays"], ["settings", "Settings"]] as const;
 /** Earlier names of the Relays tab, still in links people have. */
 const ALIASES: Record<string, string> = { relay: "relays", forwarding: "relays", email: "relays", forward: "relays" };
 
-/** What the Connect and Settings tabs save. Rules and relays save themselves, so none of theirs is sent from here. */
-function editable(d: Draft, inbox: Inbox) {
-  const body = draftToBody(d);
-  const { name, description, kind, subject_template, reply_to_field, filters, rate_limit_max, rate_limit_window, daily_limit, retention_days, allowed_origins, turnstile_secret } = body;
-  return {
-    name, description, kind, subject_template, reply_to_field, filters, rate_limit_max, rate_limit_window, daily_limit, retention_days,
-    ...(inbox.mode === "browser" ? { allowed_origins, turnstile_secret } : {}),
-  };
+/** What the Settings tab saves. Rules and relays save themselves, so none of theirs is sent from here. */
+function editable(d: Draft) {
+  const { name, description, kind, subject_template, reply_to_field, filters, rate_limit_max, rate_limit_window, daily_limit, retention_days } = draftToBody(d);
+  return { name, description, kind, subject_template, reply_to_field, filters, rate_limit_max, rate_limit_window, daily_limit, retention_days };
 }
 
 export default function InboxSettings() {
@@ -62,16 +57,15 @@ export default function InboxSettings() {
   const saved = inboxToDraft(m);
   const d = { ...saved, ...edits };
   const set = (p: Partial<Draft>) => setEdits((x) => ({ ...x, ...p }));
-  const dirty = JSON.stringify(editable(d, m)) !== JSON.stringify(editable(saved, m));
+  const dirty = JSON.stringify(editable(d)) !== JSON.stringify(editable(saved));
   const baseUrl = instance?.instance.base_url ?? location.origin;
   const rules = ruleData?.rules ?? [];
   const targets = targetsOf(m, data!.destinations ?? []);
-  const counts: Record<string, number> = { rules: rules.length, relays: targets.length };
+  const counts: Record<string, number> = { rules: rules.length + (m.mode === "browser" ? 1 : 0), relays: targets.length };
 
   const save = async () => {
     try {
-      const body = editable(d, m);
-      await patch.mutateAsync({ ...body, turnstile_secret: d.turnstile_secret === m.turnstile_secret ? undefined : body.turnstile_secret });
+      await patch.mutateAsync(editable(d));
       await qc.invalidateQueries({ queryKey: ["inbox", id] });
       setEdits({});
       toast.success("Saved");
@@ -113,14 +107,14 @@ export default function InboxSettings() {
         </TabsList>
 
         <TabsContent value="connect" className="space-y-5">
-          <ConnectPanel key={m.id} inbox={m} keys={data!.keys} baseUrl={baseUrl} fresh={fresh} setFresh={(p) => setFresh((f) => ({ ...f, ...p }))} d={d} set={set} />
+          <ConnectPanel key={m.id} inbox={m} keys={data!.keys} baseUrl={baseUrl} fresh={fresh} setFresh={(p) => setFresh((f) => ({ ...f, ...p }))} />
         </TabsContent>
         <TabsContent value="rules" className="space-y-5"><RulesTab key={m.id} inbox={m} rules={rules} targets={targets} onRelays={() => setParams({ tab: "relays" }, { replace: true })} /></TabsContent>
         <TabsContent value="relays" className="space-y-5"><RelaysTab key={m.id} inbox={m} targets={targets} rules={rules} /></TabsContent>
         <TabsContent value="settings" className="space-y-5"><SettingsTab key={m.id} inbox={m} d={d} set={set} onDelete={() => setConfirmDelete(true)} /></TabsContent>
       </Tabs>
 
-      {dirty && (tab === "connect" || tab === "settings") && (
+      {dirty && tab === "settings" && (
         <div className="rise sticky bottom-4 z-10 flex items-center justify-between gap-3 rounded-2xl border bg-card py-2.5 pr-2.5 pl-4 shadow-lg">
           <span className="text-muted-foreground" role="status">You have unsaved changes.</span>
           <div className="flex gap-2">

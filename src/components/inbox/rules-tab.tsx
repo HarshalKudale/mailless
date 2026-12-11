@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { Segmented } from "@/components/segmented";
 import { About, choiceTile, Panel, Row, settingsButton } from "@/components/settings-panel";
+import { AccessRule } from "@/components/inbox/access-rule";
 import { blankRule, draftOf, RuleDrawer, type RuleDraft } from "@/components/inbox/rule-drawer";
 import type { Target } from "@/components/inbox/targets";
 import { api, useApiMutation } from "@/lib/api";
@@ -43,7 +44,9 @@ function actionOf(rule: Rule, targets: Target[]): { text: string; bad: boolean }
 const Mono = ({ children }: { children: React.ReactNode }) => <span className="rounded-md bg-muted px-1.5 font-mono text-[12.5px] break-all">{children}</span>;
 
 export function RulesTab({ inbox, rules, targets, onRelays }: { inbox: Inbox; rules: Rule[]; targets: Target[]; onRelays: () => void }) {
-  const [stage, setStage] = useState<RuleStage>("categorize");
+  const form = inbox.mode === "browser";
+  // A website form opens on Drop, where who can post is.
+  const [stage, setStage] = useState<RuleStage>(form ? "drop" : "categorize");
   const [draft, setDraft] = useState<RuleDraft | null>(null);
   const info = STAGES.find((s) => s.value === stage)!;
   const mine = rules.filter((r) => r.stage === stage);
@@ -83,7 +86,8 @@ export function RulesTab({ inbox, rules, targets, onRelays }: { inbox: Inbox; ru
             <span className="text-[13px] text-muted-foreground">{inbox.dropped_count.toLocaleString()} dropped so far</span>
           </Row>
         )}
-        {mine.length === 0 && <Row className="text-muted-foreground">No rules in this stage.</Row>}
+        {stage === "drop" && form && <AccessRule inbox={inbox} Mono={Mono} />}
+        {mine.length === 0 && !(stage === "drop" && form) && <Row className="text-muted-foreground">No rules in this stage.</Row>}
         {mine.map((r, i) => {
           const action = actionOf(r, targets);
           return (

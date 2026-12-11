@@ -4,14 +4,11 @@ import { KeyRound, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { CopyButton } from "@/components/copy-button";
 import { IntegrationGuide } from "@/components/integration-guide";
 import { SigningSetup } from "@/components/signing-setup";
-import { TagInput } from "@/components/tag-input";
-import { About, choiceTile, Panel, Row, settingsButton, settingsField } from "@/components/settings-panel";
-import type { Draft } from "@/components/inbox-form";
+import { About, choiceTile, Panel, Row, settingsButton } from "@/components/settings-panel";
 import { api, MAIL_KEYS, timeAgo, useApiMutation, useInstance } from "@/lib/api";
 import { useUiExtension } from "@/lib/extension";
 import { cn } from "@/lib/utils";
@@ -29,11 +26,11 @@ const METHODS: { value: Method; title: string; text: string }[] = [
 const KEY_NAMES: Record<KeyScope, string> = { send: "Send", hook: "URL", read: "Read" };
 
 /**
- * The Connect tab. Website forms get their snippet and who may post. Otherwise one question, "what is sending?", picks
+ * The Connect tab. Website forms get their snippet. Otherwise one question, "what is sending?", picks
  * which of the three ways in to show; it only changes what is on screen, since all three work at the same time.
  */
-export function ConnectPanel({ inbox, keys, baseUrl, fresh, setFresh, d, set }: {
-  inbox: Inbox; keys: ApiKey[]; baseUrl: string; fresh: Fresh; setFresh: (p: Partial<Fresh>) => void; d: Draft; set: (patch: Partial<Draft>) => void;
+export function ConnectPanel({ inbox, keys, baseUrl, fresh, setFresh }: {
+  inbox: Inbox; keys: ApiKey[]; baseUrl: string; fresh: Fresh; setFresh: (p: Partial<Fresh>) => void;
 }) {
   const url = `${baseUrl}/v1/in/${inbox.slug}`;
   const live = (scope: KeyScope) => keys.some((k) => k.scope === scope && !k.revoked_at);
@@ -88,7 +85,9 @@ export function ConnectPanel({ inbox, keys, baseUrl, fresh, setFresh, d, set }: 
       <Panel>
         <Row>
           <About heading title={browser ? "Add it to your site" : "Send messages to this inbox"}>
-            {browser ? "Post your form here. No key needed: only your websites are allowed." : "Pick what is sending. All three ways use this address."}
+            {browser
+              ? <>Post your form here. No key needed: only your websites are allowed. <Link to="?tab=rules" replace className="font-medium text-foreground underline underline-offset-4">Change who can post</Link></>
+              : "Pick what is sending. All three ways use this address."}
           </About>
         </Row>
         <Row className="flex-nowrap gap-3">
@@ -134,24 +133,6 @@ export function ConnectPanel({ inbox, keys, baseUrl, fresh, setFresh, d, set }: 
           <Row className="block"><SigningSetup inbox={inbox} url={url} secret={fresh.secret} onSecret={(secret) => setFresh({ secret })} /></Row>
         ))}
       </Panel>
-
-      {browser && (
-        <Panel>
-          <Row><About heading title="Who can post">Checked before any rule runs.</About></Row>
-          <Row className="grid items-start gap-4 sm:grid-cols-2">
-            <div className="flex min-w-0 flex-col gap-1.5">
-              <label htmlFor="origins" className="font-medium">Allowed websites</label>
-              <TagInput id="origins" value={d.allowed_origins} onChange={(allowed_origins) => set({ allowed_origins })} placeholder="https://example.com"
-                validate={(v) => (/^https?:\/\/(\*\.)?[A-Za-z0-9.-]+(:\d+)?$/.test(v) ? null : "Use scheme + host, e.g. https://example.com or https://*.example.com")} />
-              <span className="text-[13px] text-muted-foreground">Press Enter to add. <code>https://*.example.com</code> covers subdomains.</span>
-            </div>
-            <label className="flex min-w-0 flex-col gap-1.5 font-medium">Cloudflare Turnstile key
-              <Input className={settingsField} type="password" autoComplete="off" placeholder="Optional" value={d.turnstile_secret} onChange={(e) => set({ turnstile_secret: e.target.value })} />
-              <span className="text-[13px] font-normal text-muted-foreground">Adds an “are you human” check.</span>
-            </label>
-          </Row>
-        </Panel>
-      )}
 
       <Panel>
         <Row>

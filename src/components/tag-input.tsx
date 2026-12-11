@@ -5,12 +5,15 @@ import { Input } from "@/components/ui/input";
 
 /** Chip list editor: type a value and press Enter / comma to add it. */
 export function TagInput({
-  value, onChange, placeholder, validate, id, max = 100,
+  value, onChange, placeholder, validate, id, max = 100, inputClassName, onDraft,
 }: {
-  value: string[]; onChange: (v: string[]) => void; placeholder?: string; id?: string; max?: number;
+  value: string[]; onChange: (v: string[]) => void; placeholder?: string; id?: string; max?: number; inputClassName?: string;
   validate?: (v: string) => string | null;
+  /** What is typed and not yet added, for a form that must not save over it. */
+  onDraft?: (text: string) => void;
 }) {
-  const [draft, setDraft] = useState("");
+  const [draft, setText] = useState("");
+  const setDraft = (text: string) => { setText(text); onDraft?.(text); };
   const [error, setError] = useState<string | null>(null);
 
   const commit = (raw: string) => {
@@ -42,7 +45,7 @@ export function TagInput({
         </div>
       )}
       <Input
-        id={id} value={draft} placeholder={placeholder} aria-invalid={!!error}
+        id={id} value={draft} placeholder={placeholder} aria-invalid={!!error} className={inputClassName}
         onChange={(e) => { setDraft(e.target.value); if (error) setError(null); }}
         onKeyDown={(e) => { if (e.key === "Enter" || e.key === ",") { e.preventDefault(); commit(draft); } else if (e.key === "Backspace" && !draft && value.length) onChange(value.slice(0, -1)); }}
         onBlur={() => draft && commit(draft)}

@@ -85,7 +85,7 @@ Rules run in three stages:
 2. **Spam or archive.** Saved, never relayed. Spam can be moved back; an archived message is kept for the record, already read.
 3. **Relay.** Each relay takes *every message* or *only by rule*. A rule can send to relays or hold messages back from them, and holding back wins.
 
-Drop and spam/archive rules are checked top to bottom and the first match decides. Every matching relay rule applies. **Test on recent messages** shows which of the last 20 stored messages a rule would match (headers that carry secrets are never stored, so a rule that reads one can't be tried this way). The websites allowed to post, Turnstile, keys, signatures and rate limits are checked before any rule.
+Drop and spam/archive rules are checked top to bottom and the first match decides. Every matching relay rule applies. **Test on recent messages** shows which of the last 20 stored messages a rule would match (headers that carry secrets are never stored, so a rule that reads one can't be tried this way). On a website form, **Who can post** (the allowed websites and Turnstile) is listed as the first rule: it always runs before the others and can't be switched off. Keys, signatures and rate limits are checked before any rule too.
 
 ## Relays
 
