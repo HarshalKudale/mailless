@@ -1,19 +1,19 @@
 import { useEffect, useState } from "react";
 
+/** Rows further down than this when they go are out of sight, so they are dropped at once. */
+const IN_SIGHT = 40;
+
 /**
- * `items`, plus whatever has just dropped out of them, marked `leaving` and kept in place long enough to be seen going.
- * `key` says which list this is: a different list replaces the old one outright. `items` must keep its identity between
- * renders while unchanged.
+ * `items` (newest first), plus whatever has just dropped out of them, marked `leaving` and kept long enough to be seen
+ * going. This holds when the list becomes a different one: what both have stays the same element and moves to its new
+ * place. `items` must keep its identity between renders while unchanged.
  */
-export function useLeaving<T extends { id: string }>(items: T[], key: string, ms = 420): { item: T; leaving: boolean }[] {
-  const [state, setState] = useState({ key, items, gone: [] as { item: T; at: number }[] });
+export function useLeaving<T extends { id: string; created_at: number }>(items: T[], ms = 420): { item: T; leaving: boolean }[] {
+  const [state, setState] = useState({ items, gone: [] as T[] });
   // Worked out while rendering, not after: a row that goes must stay the same element to be able to move.
-  if (state.key !== key || state.items !== items) {
+  if (state.items !== items) {
     const present = new Set(items.map((i) => i.id));
-    const gone = state.key === key
-      ? [...state.gone, ...state.items.flatMap((item, at) => (present.has(item.id) ? [] : [{ item, at }]))].filter((g) => !present.has(g.item.id))
-      : [];
-    setState({ key, items, gone });
+    setState({ items, gone: [...state.gone, ...state.items.slice(0, IN_SIGHT)].filter((i) => !present.has(i.id)) });
   }
   useEffect(() => {
     if (!state.gone.length) return;
@@ -22,6 +22,10 @@ export function useLeaving<T extends { id: string }>(items: T[], key: string, ms
   }, [state.gone, ms]);
 
   const out = items.map((item) => ({ item, leaving: false }));
-  for (const g of [...state.gone].sort((a, b) => a.at - b.at)) out.splice(Math.min(g.at, out.length), 0, { item: g.item, leaving: true });
+  // Slotted in by age, which every list is ordered by, so no row that stays ever has to be moved past another.
+  for (const item of state.gone) {
+    const at = out.findIndex((o) => o.item.created_at < item.created_at);
+    out.splice(at < 0 ? out.length : at, 0, { item, leaving: true });
+  }
   return out;
 }

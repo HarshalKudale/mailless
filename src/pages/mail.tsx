@@ -48,6 +48,9 @@ export default function MailPage() {
   const all = inboxesQuery.data;
   const inboxes = all?.inboxes ?? [];
   const inbox = inboxes.find((i) => i.id === inboxId);
+  // The line about an inbox is still there to be seen folding away after it is left.
+  const [stripFor, setStripFor] = useState(inbox);
+  if (inbox && stripFor !== inbox) setStripFor(inbox);
 
   const [search, setSearch] = useState("");
   const [debounced, setDebounced] = useState("");
@@ -59,7 +62,7 @@ export default function MailPage() {
   const [selecting, setSelecting] = useState(false);
   const [confirmBulk, setConfirmBulk] = useState(false);
   const [retrying, setRetrying] = useState(false);
-  useEffect(() => { setSearch(""); setPicked(new Set()); setSelecting(false); }, [pathname]);
+  useEffect(() => { setSearch(""); setDebounced(""); setPicked(new Set()); setSelecting(false); }, [pathname]);
   useEffect(() => { setPicked(new Set()); setSelecting(false); }, [tab]);
 
   const filters = useMemo(
@@ -68,8 +71,12 @@ export default function MailPage() {
   );
   const list = useMessages(filters);
   const messages = useMemo(() => list.data?.pages.flatMap((p) => p.messages) ?? [], [list.data]);
-  // While the next list is still coming, the old one is on screen: neither of those changes is a row leaving.
-  const shown = useLeaving(messages, list.isPlaceholderData ? "waiting" : JSON.stringify(filters));
+  // The last list stays up until the next one is in, then turns into it.
+  const shown = useLeaving(messages);
+  const settled = useRef(false);
+  useEffect(() => { if (messages.length) settled.current = true; }, [messages]);
+  const scroller = useRef<HTMLDivElement>(null);
+  useEffect(() => { scroller.current?.scrollTo({ top: 0 }); }, [filters]);
 
   // The message list is polled; the per-inbox counts aren't (see useInboxes). When a newer message turns up, refresh the counts.
   const qc = useQueryClient();
@@ -142,7 +149,7 @@ export default function MailPage() {
     <div className="grid h-full min-h-0 md:grid-cols-[minmax(280px,376px)_1fr]">
       {/* ---- list ---- */}
       <section className={cn("flex min-h-0 flex-col border-r bg-card", selected && "hidden md:flex")} aria-label="Messages">
-        <div className="shrink-0 space-y-2.5 border-b p-3">
+        <div className="shrink-0 border-b p-3">
           <div className="relative h-11 overflow-hidden">
             <div className={cn(swap, "gap-1", picking && "invisible -translate-y-full opacity-0")}>
               <h1 key={`${inboxId}-${view}`} className="from-right min-w-0 flex-1 truncate text-lg font-semibold">
@@ -170,22 +177,22 @@ export default function MailPage() {
               <IconAction className={onDark} label="Clear selection" onClick={clear}><X /></IconAction>
             </div>
           </div>
-          {tabbed && <Segmented label="View" value={tab} onChange={(v) => setParams(v === "inbox" ? {} : { view: v })} options={TABS} />}
-          <InputGroup>
+          <Fold open={tabbed}><Segmented label="View" value={tab} onChange={(v) => setParams(v === "inbox" ? {} : { view: v })} options={TABS} /></Fold>
+          <InputGroup className="mt-2.5">
             <InputGroupAddon><Search /></InputGroupAddon>
             <InputGroupInput placeholder={`Search ${(inbox?.name ?? (view === "messages" ? "all inboxes" : title)).toLowerCase()}`} value={search} onChange={(e) => setSearch(e.target.value)} aria-label="Search messages" />
           </InputGroup>
-          {inbox && <InboxStrip inbox={inbox} />}
+          <Fold open={!!inbox}>{stripFor && <InboxStrip inbox={stripFor} />}</Fold>
         </div>
 
-        <div className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto" role="list">
+        <div ref={scroller} className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto" role="list">
           {list.isLoading && <MessageSkeletons />}
           {list.error && <p className="p-6 text-center text-sm text-destructive">{list.error.message}</p>}
-          {!list.isLoading && !list.error && messages.length === 0 && <EmptyState folder={folder} inbox={inbox} searching={!!debounced || unreadOnly} noInboxes={!!noInboxes} />}
           {shown.map(({ item: m, leaving }, i) => (
-            <MessageRow key={m.id} m={m} index={i} leaving={leaving} active={m.id === selected} inboxName={inboxId ? undefined : inboxes.find((x) => x.id === m.inbox_id)?.name}
+            <MessageRow key={m.id} m={m} index={i} grows={settled.current} leaving={leaving} active={m.id === selected} inboxName={inboxId ? undefined : inboxes.find((x) => x.id === m.inbox_id)?.name}
               checked={picked.has(m.id)} selecting={picking} onCheck={() => togglePick(m.id)} onOpen={() => open(m.id)} onStar={() => star.mutate({ id: m.id, starred: !m.starred })} />
           ))}
+          {!list.isLoading && !list.isPlaceholderData && !list.error && messages.length === 0 && <EmptyState folder={folder} inbox={inbox} searching={!!debounced || unreadOnly} noInboxes={!!noInboxes} />}
           {list.hasNextPage && (
             <div className="p-3 text-center">
               <Button variant="outline" size="sm" onClick={() => list.fetchNextPage()} disabled={list.isFetchingNextPage}>{list.isFetchingNextPage && <Loader2 className="animate-spin" />} Load older</Button>
@@ -207,6 +214,15 @@ export default function MailPage() {
           ? <MessageReader key={selected} id={selected} inboxes={inboxes} backLabel={title} onClose={() => open(null)} />
           : <div className="rise flex h-full flex-col items-center justify-center gap-2 p-6 text-center text-muted-foreground"><InboxIcon className="size-10 opacity-40" /><p className="text-sm">Select a message to read it.</p></div>}
       </section>
+    </div>
+  );
+}
+
+/** Part of the list's header that opens and closes in place, so the rows under it slide rather than jump. */
+function Fold({ open, children }: { open: boolean; children: React.ReactNode }) {
+  return (
+    <div className={cn("grid transition-[grid-template-rows,opacity,visibility] duration-400 ease-fluid", open ? "grid-rows-[1fr]" : "invisible grid-rows-[0fr] opacity-0")}>
+      <div className="min-h-0 overflow-hidden"><div className="pt-2.5">{children}</div></div>
     </div>
   );
 }

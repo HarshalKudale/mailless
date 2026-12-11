@@ -12,8 +12,8 @@ const TONE_TEXT = { danger: "text-destructive", warn: "text-amber-600 dark:text-
 export const relayFailed = (m: MessageRecord) => m.status === "received" && (m.forward_status === "failed" || m.deliveries.some((d) => d.status === "failed"));
 
 /** One message in the list. Its avatar is also the checkbox: it turns over when picked. */
-export function MessageRow({ m, index, leaving, active, inboxName, checked, selecting, onCheck, onOpen, onStar }: {
-  m: MessageRecord; index: number; leaving: boolean; active: boolean; inboxName?: string; checked: boolean; selecting: boolean;
+export function MessageRow({ m, index, grows, leaving, active, inboxName, checked, selecting, onCheck, onOpen, onStar }: {
+  m: MessageRecord; index: number; grows: boolean; leaving: boolean; active: boolean; inboxName?: string; checked: boolean; selecting: boolean;
   onCheck: () => void; onOpen: () => void; onStar: () => void;
 }) {
   const who = senderOf(m);
@@ -22,8 +22,13 @@ export function MessageRow({ m, index, leaving, active, inboxName, checked, sele
   const spam = m.status !== "received";
   const sentTo = forwardedTo(m);
   const [popped, setPopped] = useState(false);
+  // How a row arrives is settled when it does: opening room for itself in a list already there, or rising with the first one.
+  const [arrival] = useState(() => (grows ? { grows } : { grows, delay: `${Math.min(index, 10) * 40}ms` }));
+  // A row on its way out keeps the look it had, whatever the list it is leaving for would show.
+  const [box, setBox] = useState(inboxName);
+  if (!leaving && box !== inboxName) setBox(inboxName);
   const notes: [string, string][] = [
-    ...(inboxName ? [[inboxName, ""] as [string, string]] : []),
+    ...(box ? [[box, ""] as [string, string]] : []),
     ...(sev ? [[sev.label, TONE_TEXT[sev.tone]] as [string, string]] : []),
     ...(spam ? [[SPAM_LABELS[m.error_code ?? ""] ?? "Blocked", "text-destructive"] as [string, string]] : []),
     ...(m.is_test ? [["test", ""] as [string, string]] : []),
@@ -33,13 +38,13 @@ export function MessageRow({ m, index, leaving, active, inboxName, checked, sele
   ];
 
   return (
-    <div role="listitem" className={cn("grid transition-[grid-template-rows,opacity,translate,visibility] duration-400 ease-fluid", leaving ? "pointer-events-none invisible -translate-x-6 grid-rows-[0fr] opacity-0" : "grid-rows-[1fr]")}>
+    <div role="listitem" className={cn("grid transition-[grid-template-rows,opacity,translate,visibility] duration-400 ease-fluid", leaving ? "pointer-events-none invisible -translate-x-6 grid-rows-[0fr] opacity-0" : "grid-rows-[1fr]", arrival.grows && "starting:-translate-x-6 starting:grid-rows-[0fr] starting:opacity-0")}>
       <div className="min-h-0 overflow-hidden">
         <div
           tabIndex={0} aria-current={active} data-unread={unread || undefined}
           onClick={onOpen} onKeyDown={(e) => { if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); onOpen(); } }}
-          className={cn("rise flex cursor-pointer items-start gap-2.5 border-b pr-1 pl-2 outline-none transition-colors duration-250 hover:bg-muted focus-visible:bg-muted", active || checked ? "bg-muted" : m.is_test && "bg-tint")}
-          style={{ animationDelay: `${Math.min(index, 10) * 40}ms` }}
+          className={cn(!arrival.grows && "rise", "flex cursor-pointer items-start gap-2.5 border-b pr-1 pl-2 outline-none transition-colors duration-250 hover:bg-muted focus-visible:bg-muted", active || checked ? "bg-muted" : m.is_test && "bg-tint")}
+          style={{ animationDelay: arrival.delay }}
         >
           <button type="button" aria-label={`Select message from ${who.label}`} aria-pressed={checked} onClick={(e) => { e.stopPropagation(); onCheck(); }} className="relative mt-2.5 size-11 shrink-0 cursor-pointer rounded-full outline-none transition-transform focus-visible:ring-3 focus-visible:ring-ring/50 active:scale-95">
             <span className={cn("absolute inset-1 transition-all duration-300", checked && "[transform:rotateY(90deg)] opacity-0")}>
