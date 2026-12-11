@@ -13,10 +13,16 @@ export interface PlanProps {
 export interface UiExtension {
   /** Everything someone who isn't signed in sees, including the pages for signing in. */
   SignedOut: ComponentType<{ session: SessionInfo }>;
-  /** Shown on the Cloudflare settings tab instead of the token form, when the server says it is available. */
+  /** The Cloudflare section of Account settings instead of the token form, when the server says it is available. */
   CloudflareConnect?: ComponentType<{ returnTo: string | null }>;
-  /** In place of the usage card in Account settings: the same, plus whatever there is about changing plan and billing. */
+  /** The "Plan and billing" section of Account settings. */
   Plan?: ComponentType<PlanProps>;
+  /** How the signed-in person gets in: shown under their profile in Account settings. */
+  SignInMethods?: ComponentType;
+  /** A signed-in page at `/pricing`. */
+  Pricing?: ComponentType;
+  /** Marks what in Account settings needs a bigger plan, such as "Pro". */
+  paidNote?: string;
 }
 
 export const UiExtensionContext = createContext<UiExtension | undefined>(undefined);

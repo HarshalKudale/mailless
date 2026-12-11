@@ -22,7 +22,7 @@
 		}
 	],
 	// Optional, for large messages: create a bucket (`npx wrangler r2 bucket create mailless-messages`), take the comment marks
-	// off the lines below, redeploy, then switch it on under Account settings → General. `npm run update` keeps it.
+	// off the lines below, redeploy, then switch it on under Account settings → Inbox defaults. `npm run update` keeps it.
 	// "r2_buckets": [{ "binding": "BUCKET", "bucket_name": "mailless-messages" }],
 	"send_email": [
 		{

@@ -58,6 +58,7 @@ export default function App() {
           <Route path="/inboxes/:id" element={<InboxSettings />} />
           <Route path="/insights/:inboxId?" element={<Insights />} />
           <Route path="/settings" element={<SettingsPage />} />
+          {extension?.Pricing && <Route path="/pricing" element={<extension.Pricing />} />}
           <Route path="*" element={<Navigate to="/" replace />} />
         </Route>
       </Routes>

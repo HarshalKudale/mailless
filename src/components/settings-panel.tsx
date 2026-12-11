@@ -1,0 +1,69 @@
+// What Account settings is built from: cards ruled into rows, and the controls that sit in them.
+
+import type { ComponentProps, ReactNode } from "react";
+import { Card } from "@/components/ui/card";
+import { cn } from "@/lib/utils";
+
+/** A settings button: 44px high, so it is easy to press on a phone. */
+export const settingsButton = "h-11 rounded-[10px] px-[18px] font-semibold";
+export const settingsField = "h-11 rounded-[10px] bg-card px-3 dark:bg-input/30";
+
+export function Panel({ className, ...props }: ComponentProps<typeof Card>) {
+  return <Card className={cn("rise gap-0 divide-y rounded-2xl py-0 shadow-none", className)} {...props} />;
+}
+
+/** What a row is about on the left, what can be done about it on the right; one under the other when narrow. */
+export function Row({ className, ...props }: ComponentProps<"div">) {
+  return <div className={cn("flex flex-wrap items-center justify-between gap-x-6 gap-y-3.5 px-6 py-5", className)} {...props} />;
+}
+
+export function Title({ children, className }: { children: ReactNode; className?: string }) {
+  return <h2 className={cn("text-base font-semibold", className)}>{children}</h2>;
+}
+
+/** A name and one line about it. */
+export function About({ title, heading, children, className }: { title: ReactNode; heading?: boolean; children?: ReactNode; className?: string }) {
+  return (
+    <div className={cn("min-w-0", className)}>
+      {heading ? <Title>{title}</Title> : <div className="font-semibold">{title}</div>}
+      {children && <div className="text-muted-foreground">{children}</div>}
+    </div>
+  );
+}
+
+/** One choice of a few, as a tile. */
+export function choiceTile(on: boolean) {
+  return cn("cursor-pointer rounded-xl border-2 text-left outline-none transition-colors focus-visible:ring-3 focus-visible:ring-ring/50", on ? "border-primary bg-tint" : "border-border bg-card hover:bg-muted/50");
+}
+
+/** A mail relay's own panel head: its initials, whether it is connected, and what can be done. */
+export function ConnectorHead({ mark, name, connected, status, children }: { mark: string; name: string; connected: boolean; status: ReactNode; children?: ReactNode }) {
+  return (
+    <Row>
+      <div className="flex min-w-0 items-center gap-3.5">
+        <span aria-hidden className="grid size-[46px] shrink-0 place-items-center rounded-xl bg-muted font-bold">{mark}</span>
+        <div className="min-w-0">
+          <Title>{name}</Title>
+          <div className="flex items-center gap-1.5 text-muted-foreground" role="status">
+            <span className={cn("size-2 shrink-0 rounded-full", connected ? "bg-ok" : "bg-muted-foreground")} />{status}
+          </div>
+        </div>
+      </div>
+      {children && <div className="flex flex-wrap gap-2">{children}</div>}
+    </Row>
+  );
+}
+
+/** A table that runs to the edges of its panel. Fixed shares, so it doesn't shift as rows change. */
+export function PanelTable({ head, children, className }: { head: [string, string][]; children: ReactNode; className?: string }) {
+  return (
+    <div className="overflow-x-auto">
+      <table className={cn("w-full min-w-[520px] border-collapse tabular-nums [&_td]:px-6 [&_td]:py-3 [&_th]:px-6 [&_th]:py-3 [&_th]:text-left [&_tbody_tr]:border-t", className)}>
+        <thead>
+          <tr>{head.map(([name, width]) => <th key={name} scope="col" style={{ width }} className="text-[13px] font-medium text-muted-foreground">{name}</th>)}</tr>
+        </thead>
+        <tbody>{children}</tbody>
+      </table>
+    </div>
+  );
+}

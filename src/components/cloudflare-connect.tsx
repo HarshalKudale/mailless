@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useNavigate } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
-import { AlertTriangle, ArrowRight, CheckCircle2, ExternalLink, Globe, Loader2, MailCheck, Unplug } from "lucide-react";
+import { AlertTriangle, ArrowRight, CheckCircle2, ExternalLink, Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { api, ApiError, useApiMutation, useDestinations, useDomains, useInstanceSoon } from "@/lib/api";
+import { About, choiceTile, ConnectorHead, Panel, Row, settingsButton, settingsField } from "@/components/settings-panel";
+import { api, ApiError, useApiMutation, useDomains, useInstanceSoon } from "@/lib/api";
 import { TOKEN_PERMISSIONS, tokenLink } from "@/lib/cloudflare-link";
 import { cn } from "@/lib/utils";
 
@@ -39,8 +40,8 @@ interface Failure { row: RowId; message: string; field?: string; accounts?: { id
 
 function Chips({ items, max = 4 }: { items: string[]; max?: number }) {
   return (
-    <div className="mt-2 flex flex-wrap gap-1.5">
-      {items.slice(0, max).map((x) => <span key={x} className="rounded-md border bg-muted px-2 py-0.5 text-xs font-medium">{x}</span>)}
+    <div className="flex flex-wrap gap-2">
+      {items.slice(0, max).map((x) => <code key={x} className="rounded-lg border px-2.5 py-1 font-mono text-[12.5px]">{x}</code>)}
       {items.length > max && <span className="px-1 py-0.5 text-xs text-muted-foreground">+{items.length - max} more</span>}
     </div>
   );
@@ -71,42 +72,41 @@ function Permissions({ flag }: { flag?: "zone" | "routing" }) {
   );
 }
 
-/** "Connected", and to which account, once Cloudflare has said. */
-export function ConnectedAs({ name, checking }: { name: string | null | undefined; checking: boolean }) {
-  return (
-    <div className="flex items-center gap-2 text-sm">
-      <CheckCircle2 className="size-5 text-emerald-500" /><span className="font-medium">Connected</span>
-      {name ? <span className="text-muted-foreground">· {name}</span> : checking && <span className="flex items-center gap-1.5 text-muted-foreground">· <Loader2 className="size-3.5 animate-spin" /> Getting your account…</span>}
-    </div>
-  );
+/** The connector's status line: which account, once Cloudflare has said. */
+export function cloudflareStatus(connected: boolean, name: string | null | undefined, checking: boolean) {
+  if (!connected) return "Not connected";
+  if (name) return `Connected to ${name}`;
+  return checking ? "Connected. Getting your account…" : "Connected";
 }
 
-/** One thing being fetched from Cloudflare: it says what, until it has arrived or failed. */
-function Lookup({ icon: Icon, title, loading, getting, error, children }: { icon: typeof Globe; title: string; loading: boolean; getting: string; error: Error | null; children: ReactNode }) {
+/** Which account email goes out through. With several, one is chosen here. */
+export function SendingAccount({ accounts, current, onPick, busy }: { accounts: { id: string; name: string | null }[]; current: string | null; onPick?: (id: string) => void; busy?: boolean }) {
+  if (!accounts.length) return null;
   return (
-    <li className="flex gap-4 rounded-xl border p-4">
-      {loading ? <Loader2 className="mt-0.5 size-5 shrink-0 animate-spin text-primary" /> : <Icon className={cn("mt-0.5 size-5 shrink-0", error ? "text-destructive" : "text-primary")} />}
-      <div className="min-w-0 flex-1"><div className="font-medium">{title}</div>
-        {loading ? <div className="text-sm text-muted-foreground">{getting}</div> : error ? <div className="text-sm text-destructive">{error.message}</div> : children}
+    <Row>
+      <About title={current ? "Sending account" : "Which account should send your email?"}>Email copies go out through this one.</About>
+      <div role="group" aria-label="Sending account" className="flex flex-wrap gap-2">
+        {accounts.map((a) => (
+          <button key={a.id} type="button" aria-pressed={a.id === current} disabled={busy} onClick={() => onPick?.(a.id)} className={cn(choiceTile(a.id === current), settingsButton, !onPick && "cursor-default")}>{a.name ?? a.id}</button>
+        ))}
       </div>
-    </li>
+    </Row>
   );
 }
 
-/** What the connected token can see. Mounted only on the "connected" view so the connect flow itself makes no extra requests. */
-export function ConnectedSummary() {
+/** The domains the connection can see. Mounted only on the "connected" view so the connect flow itself makes no extra requests. */
+export function DomainsRow() {
   const domains = useDomains();
-  const addresses = useDestinations();
-  const verified = (addresses.data?.addresses ?? []).filter((a) => a.verified).map((a) => a.email);
+  const zones = domains.data?.zones ?? [];
   return (
-    <ul className="space-y-3">
-      <Lookup icon={Globe} title="Domains" loading={domains.isLoading} getting="Getting your domains…" error={domains.error}>
-        <div className="text-sm text-muted-foreground">{domains.data?.zones.length ?? 0} found</div><Chips items={domains.data?.zones ?? []} max={6} />
-      </Lookup>
-      <Lookup icon={MailCheck} title="Verified addresses" loading={addresses.isLoading} getting="Getting your verified addresses…" error={addresses.error}>
-        <div className="text-sm text-muted-foreground">{verified.length ? `${verified.length} verified` : "None yet. You'll add addresses when you set up an inbox's email copies."}</div><Chips items={verified} max={6} />
-      </Lookup>
-    </ul>
+    <Row>
+      <About title="Domains">
+        {domains.isLoading ? <span className="flex items-center gap-1.5"><Loader2 className="size-3.5 animate-spin" /> Getting your domains…</span>
+          : domains.error ? <span className="text-destructive">{domains.error.message}</span>
+          : `${zones.length} found`}
+      </About>
+      {zones.length > 0 && <Chips items={zones} max={6} />}
+    </Row>
   );
 }
 
@@ -122,7 +122,6 @@ export function CloudflareConnect({ returnTo }: { returnTo: string | null }) {
   const cf = instance?.instance.cloudflare;
 
   const [phase, setPhase] = useState<"auto" | "flow">("auto");
-  const [opened, setOpened] = useState(false);
   const [token, setToken] = useState("");
   const [rows, setRows] = useState(idle);
   const [running, setRunning] = useState(false);
@@ -224,63 +223,60 @@ export function CloudflareConnect({ returnTo }: { returnTo: string | null }) {
   const flag = failure?.field === "zone" || failure?.field === "routing" ? failure.field : undefined;
   const showChecklist = running || finished || !!failure;
 
-  // ---- already connected --------------------------------------------------------------------
-  if (phase === "auto" && cf?.token_configured) {
-    return (
-      <div className="space-y-5">
-        <ConnectedAs name={cf.account_name} checking={checking} />
-        <ConnectedSummary />
-        <div className="flex flex-wrap gap-2">
-          {returnTo && <Button onClick={goBack}>Continue <ArrowRight /></Button>}
-          <Button variant="outline" onClick={() => { setPhase("flow"); setOpened(true); }}>Use a different token</Button>
-          {cf.token_source === "dashboard" && (
-            <Button variant="outline" disabled={disconnect.isPending} onClick={async () => { try { await disconnect.mutateAsync(undefined as never); toast.success("Disconnected"); } catch (e) { toast.error((e as Error).message); } }}>
-              {disconnect.isPending ? <Loader2 className="animate-spin" /> : <Unplug />} Disconnect
-            </Button>
-          )}
-        </div>
-        {cf.token_source === "env" && <p className="text-xs text-muted-foreground">This token comes from the <code>CF_API_TOKEN</code> Worker secret, so it can only be changed there.</p>}
-      </div>
-    );
-  }
+  const connected = !!cf?.token_configured;
+  const showConnected = phase === "auto" && connected;
+  const start0 = () => { tryAnother(); setPhase("auto"); };
 
-  // ---- connect --------------------------------------------------------------------------------
   return (
-    <div className="space-y-5">
-      {cf?.token_unreadable && !showChecklist && <div className="rounded-lg border border-amber-500/40 bg-amber-500/5 p-3 text-sm">The saved token can't be read any more. Create a new one.</div>}
+    <Panel>
+      <ConnectorHead mark="CF" name="Cloudflare" connected={connected} status={cloudflareStatus(connected, cf?.account_name, checking)}>
+        {showConnected && (
+          <>
+            {returnTo && <Button className={settingsButton} onClick={goBack}>Continue <ArrowRight /></Button>}
+            <Button variant="outline" className={settingsButton} onClick={() => setPhase("flow")}>Use a different token</Button>
+            {cf!.token_source === "dashboard" && (
+              <Button variant="outline" className={settingsButton} disabled={disconnect.isPending} onClick={async () => { try { await disconnect.mutateAsync(undefined as never); toast.success("Disconnected"); } catch (e) { toast.error((e as Error).message); } }}>
+                {disconnect.isPending && <Loader2 className="animate-spin" />} Disconnect
+              </Button>
+            )}
+          </>
+        )}
+        {!showConnected && connected && !running && !finished && <Button variant="outline" className={settingsButton} onClick={start0}>Cancel</Button>}
+      </ConnectorHead>
 
-      {!showChecklist && (
+      {showConnected && (
         <>
-          <ol className="space-y-2 text-sm">
-            {["Click Create token. Cloudflare opens in a new tab with the permissions already filled in.", "On Cloudflare click Continue to summary, then Create Token.", "Copy the token it shows and paste it here."].map((t, i) => (
-              <li key={t} className="flex items-start gap-3"><span className="flex size-6 shrink-0 items-center justify-center rounded-full bg-muted text-xs font-semibold">{i + 1}</span><span className="pt-0.5">{t}</span></li>
-            ))}
-          </ol>
-
-          {!opened ? (
-            <div className="flex flex-wrap items-center gap-3">
-              <Button asChild size="lg"><a href={tokenLink()} target="_blank" rel="noreferrer" onClick={() => setOpened(true)}>Create token on Cloudflare <ExternalLink /></a></Button>
-              <button type="button" className="text-sm text-muted-foreground underline underline-offset-4 hover:text-foreground" onClick={() => setOpened(true)}>I already have a token</button>
-            </div>
-          ) : (
-            <div className="space-y-2 animate-in fade-in-0 slide-in-from-bottom-1 duration-300">
-              <label htmlFor="cf-token" className="text-sm font-medium">Paste your token</label>
-              <Input id="cf-token" type="password" autoFocus autoComplete="off" spellCheck={false} placeholder="Paste it here, we check it as soon as it's whole" className="h-11 font-mono"
-                value={token} onChange={(e) => setToken(e.target.value)}
-                onPaste={(e) => { const t = e.clipboardData.getData("text").trim(); if (t.length >= TOKEN_LENGTH) { e.preventDefault(); setToken(t); start(t); } }}
-                onKeyDown={(e) => { if (e.key === "Enter") start(token); }} />
-              <p className="text-sm text-muted-foreground">
-                Closed the Cloudflare tab?{" "}
-                <a className="inline-flex items-center gap-1 font-medium text-foreground underline underline-offset-4" href={tokenLink()} target="_blank" rel="noreferrer">Create token <ExternalLink className="size-3" /></a>
-              </p>
-              <p className="text-xs text-muted-foreground">Your token is stored encrypted and never shown again. It permits: {TOKEN_PERMISSIONS.map((p) => p.label.toLowerCase()).join("; ")}.</p>
-            </div>
-          )}
+          <SendingAccount accounts={cf!.account_id ? [{ id: cf!.account_id, name: cf!.account_name }] : []} current={cf!.account_id} />
+          <DomainsRow />
+          {cf!.token_source === "env" && <Row className="bg-muted/60 text-muted-foreground"><p>This token comes from the <code className="font-mono text-[13px]">CF_API_TOKEN</code> Worker secret, so it can only be changed there.</p></Row>}
         </>
       )}
 
-      {showChecklist && (
+      {!showConnected && !showChecklist && (
         <>
+          {cf?.token_unreadable && <Row className="bg-amber-500/10"><p>The saved token can't be read any more. Create a new one.</p></Row>}
+          <Row>
+            <ol className="list-decimal pl-5 leading-8">
+              <li>Create a token. Cloudflare opens with the permissions filled in.</li>
+              <li>Click Continue to summary, then Create Token.</li>
+              <li>Copy it and paste it here. It's checked at once.</li>
+            </ol>
+          </Row>
+          <form onSubmit={(e) => { e.preventDefault(); start(token); }}>
+            <Row>
+              <Input id="cf-token" type="password" required minLength={TOKEN_LENGTH} autoComplete="off" spellCheck={false} aria-label="Cloudflare API token" placeholder="Paste your token" className={cn(settingsField, "flex-[1_1_16rem] font-mono")}
+                value={token} onChange={(e) => setToken(e.target.value)}
+                onPaste={(e) => { const t = e.clipboardData.getData("text").trim(); if (t.length >= TOKEN_LENGTH) { e.preventDefault(); setToken(t); start(t); } }} />
+              <Button asChild variant="outline" className={settingsButton}><a href={tokenLink()} target="_blank" rel="noreferrer">Create token <ExternalLink /></a></Button>
+              <Button type="submit" className={settingsButton}>Connect</Button>
+            </Row>
+          </form>
+          <Row className="bg-muted/60 text-muted-foreground"><p>Your token is stored encrypted and never shown again. It permits: {TOKEN_PERMISSIONS.map((p) => p.label.toLowerCase()).join("; ")}.</p></Row>
+        </>
+      )}
+
+      {!showConnected && showChecklist && (
+        <div className="space-y-5 px-6 py-5">
           <ul className="space-y-3">
             {ROWS.map((r) => {
               const row = rows[r.id];
@@ -324,8 +320,8 @@ export function CloudflareConnect({ returnTo }: { returnTo: string | null }) {
               {failure.row !== "check" && !flag && <Button onClick={() => void run(failure.row)}>Try again</Button>}
             </div>
           )}
-        </>
+        </div>
       )}
-    </div>
+    </Panel>
   );
 }

@@ -1,14 +1,11 @@
-import { useState } from "react";
-import { AlertTriangle, Loader2, MailPlus, RefreshCw, ShieldCheck, Clock, Trash2 } from "lucide-react";
+import { useEffect, useState } from "react";
+import { AlertTriangle, Loader2, X } from "lucide-react";
+import { RadioGroup } from "radix-ui";
 import { toast } from "sonner";
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
-import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
+import { About, choiceTile, Panel, PanelTable, Row, settingsButton, settingsField } from "@/components/settings-panel";
 import { api, useApiMutation, useDestinations, useInstanceSoon } from "@/lib/api";
 import type { DestinationAddress, WorkersPlan, WorkersPlanSetting } from "@shared/types";
 import { cn } from "@/lib/utils";
@@ -26,35 +23,36 @@ export function PlanCard() {
   const save = useApiMutation((plan: WorkersPlanSetting) => api("/settings", { method: "PUT", body: { workers_plan: plan } }), [["instance"]]);
   if (!data || !f) return null;
   const options: { value: WorkersPlanSetting; title: string; text: string }[] = [
-    { value: "auto", title: "Automatic", text: f.plan_detected ? `Cloudflare reports ${PLAN_LABEL[f.plan_detected]} for the connected account.` : "Uses what Cloudflare reports for the connected account. When it can't tell, we assume Free." },
-    { value: "free", title: "Workers Free", text: "Copies only go to verified addresses. Each one gets a verification link from Cloudflare." },
-    { value: "paid", title: "Workers Paid", text: "Copies can go to any address. Nothing to verify." },
+    { value: "auto", title: "Automatic", text: f.plan_detected ? `Cloudflare reports ${PLAN_LABEL[f.plan_detected]} for the connected account.` : "Uses what Cloudflare reports. If it can’t tell, we assume Free." },
+    { value: "free", title: "Workers Free", text: "Copies go only to verified addresses." },
+    { value: "paid", title: "Workers Paid", text: "Copies can go to any address." },
   ];
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle className="text-base">Your Cloudflare plan</CardTitle>
-        {checking && f.plan_setting === "auto"
-          ? <CardDescription className="flex items-center gap-1.5"><Loader2 className="size-3.5 animate-spin" /> Checking your plan with Cloudflare…</CardDescription>
-          : <CardDescription>Currently treated as <b>{PLAN_LABEL[f.plan]}</b>. If this is wrong, choose the right one below.{data.instance.cloudflare.oauth_available && " We can't read your plan through this connection, so if you're on Workers Paid, say so here."}</CardDescription>}
-      </CardHeader>
-      <CardContent>
-        <RadioGroup value={f.plan_setting} onValueChange={async (v) => { try { await save.mutateAsync(v as WorkersPlanSetting); toast.success("Plan saved"); } catch (e) { toast.error((e as Error).message); } }} className="gap-2">
+    <Panel>
+      <Row>
+        <About heading title="Your Cloudflare Workers plan">
+          {checking && f.plan_setting === "auto"
+            ? <span className="flex items-center gap-1.5"><Loader2 className="size-3.5 animate-spin" /> Checking your plan with Cloudflare…</span>
+            : f.plan === "paid" ? "Treated as Workers Paid." : "Treated as Workers Free. If you are on Workers Paid, say so here."}
+        </About>
+      </Row>
+      <Row className="items-stretch">
+        <RadioGroup.Root value={f.plan_setting} aria-label="Workers plan" onValueChange={async (v) => { try { await save.mutateAsync(v as WorkersPlanSetting); toast.success("Plan saved"); } catch (e) { toast.error((e as Error).message); } }} className="flex w-full flex-wrap gap-3">
           {options.map((o) => (
-            <label key={o.value} htmlFor={`plan-${o.value}`} className={cn("flex cursor-pointer items-start gap-3 rounded-lg border p-3 transition-colors", f.plan_setting === o.value ? "border-primary bg-primary/5" : "hover:bg-muted/50")}>
-              <RadioGroupItem value={o.value} id={`plan-${o.value}`} className="mt-1" />
-              <span className="space-y-0.5"><span className="block text-sm font-medium">{o.title}</span><span className="block text-xs text-muted-foreground">{o.text}</span></span>
-            </label>
+            <RadioGroup.Item key={o.value} value={o.value} className={cn(choiceTile(f.plan_setting === o.value), "flex-[1_1_11rem] p-3.5")}>
+              <span className="block font-semibold">{o.title}</span>
+              <span className="text-[13px] text-muted-foreground">{o.text}</span>
+            </RadioGroup.Item>
           ))}
-        </RadioGroup>
-      </CardContent>
-    </Card>
+        </RadioGroup.Root>
+      </Row>
+    </Panel>
   );
 }
 
 /** The addresses Cloudflare knows (and has verified) for this account. Only shown once Cloudflare is connected. */
 export function VerifiedAddresses() {
-  const { data, isLoading, isFetching, error, refetch } = useDestinations();
+  const { data, isLoading, error, refetch } = useDestinations();
   const { data: instance } = useInstanceSoon();
   const needsVerifying = instance?.instance.forwarding.plan !== "paid";
   const [email, setEmail] = useState("");
@@ -62,46 +60,44 @@ export function VerifiedAddresses() {
   const add = useApiMutation((e: string) => api("/cloudflare/destinations", { method: "POST", body: { email: e } }), [["destinations"]]);
   const remove = useApiMutation((id: string) => api(`/cloudflare/destinations/${encodeURIComponent(id)}`, { method: "DELETE" }), [["destinations"]]);
 
+  // An address is confirmed from its owner's mailbox, so look again when they come back from there.
+  const waiting = data?.addresses.some((a) => !a.verified);
+  useEffect(() => {
+    if (!waiting) return;
+    const look = () => void refetch();
+    window.addEventListener("focus", look);
+    return () => window.removeEventListener("focus", look);
+  }, [waiting, refetch]);
+
   return (
     <>
-      {error && <Alert variant="destructive"><AlertTriangle /><AlertTitle>Couldn't load addresses</AlertTitle><AlertDescription>{(error as Error).message}</AlertDescription></Alert>}
-
-      {isLoading && <Card><CardContent className="flex items-center gap-2 text-sm text-muted-foreground"><Loader2 className="size-4 animate-spin" /> Getting your addresses…</CardContent></Card>}
-
-      {data?.configured && (
-        <>
-          <Card>
-            <CardHeader className="flex flex-row items-start justify-between gap-3"><div><CardTitle className="text-base">Addresses</CardTitle><CardDescription>{needsVerifying ? "On the Free plan copies only go to addresses on this list. Add one and Cloudflare emails it a link to confirm." : "On Workers Paid you can forward to any address; this list is only needed if you switch back to Free."}</CardDescription></div><Button variant="outline" size="sm" onClick={() => refetch()} disabled={isFetching}><RefreshCw className={cn(isFetching && "animate-spin")} /> Refresh</Button></CardHeader>
-            <CardContent>
-              <form className="flex max-w-lg gap-2" onSubmit={async (e) => {
-                e.preventDefault();
-                try { await add.mutateAsync(email.trim().toLowerCase()); toast.success(`Verification email sent to ${email}`); setEmail(""); } catch (err) { toast.error((err as Error).message); }
-              }}>
-                <Input type="email" required placeholder="you@example.com" value={email} onChange={(e) => setEmail(e.target.value)} />
-                <Button type="submit" disabled={add.isPending}>{add.isPending ? <Loader2 className="animate-spin" /> : <MailPlus />} Add</Button>
-              </form>
-            </CardContent>
-          </Card>
-          <Card>
-            <CardContent>
-              <Table>
-                <TableHeader><TableRow><TableHead>Address</TableHead><TableHead>Status</TableHead><TableHead>Used by inboxes</TableHead><TableHead className="w-10" /></TableRow></TableHeader>
-                <TableBody>
-                  {data.addresses.length === 0 && <TableRow><TableCell colSpan={4} className="h-20 text-center text-muted-foreground">No addresses yet.</TableCell></TableRow>}
-                  {data.addresses.map((a) => (
-                    <TableRow key={a.id}>
-                      <TableCell className="font-medium">{a.email}</TableCell>
-                      <TableCell>{a.verified ? <Badge variant="outline" className="gap-1 text-emerald-600 dark:text-emerald-400"><ShieldCheck className="size-3" />verified</Badge> : <Badge variant="outline" className="gap-1"><Clock className="size-3" />pending</Badge>}</TableCell>
-                      <TableCell className="text-muted-foreground">{a.used_by.length ? a.used_by.join(", ") : "—"}</TableCell>
-                      <TableCell><Button variant="ghost" size="icon-sm" aria-label={`Delete ${a.email}`} onClick={() => setDel(a)}><Trash2 /></Button></TableCell>
-                    </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
-            </CardContent>
-          </Card>
-        </>
-      )}
+      <Panel>
+        <Row>
+          <About heading title="Verified addresses" className="flex-[1_1_16rem]">{needsVerifying ? "Copies go only to these. Cloudflare emails each new one a link to confirm." : "On Workers Paid you can send to any address. This list matters only on Free."}</About>
+          <form className="flex flex-wrap gap-2" onSubmit={async (e) => {
+            e.preventDefault();
+            try { await add.mutateAsync(email.trim().toLowerCase()); toast.success(`Verification email sent to ${email}`); setEmail(""); } catch (err) { toast.error((err as Error).message); }
+          }}>
+            <Input type="email" required aria-label="Address to verify" placeholder="you@example.com" className={cn(settingsField, "w-56")} value={email} onChange={(e) => setEmail(e.target.value)} />
+            <Button type="submit" className={settingsButton} disabled={add.isPending}>{add.isPending && <Loader2 className="animate-spin" />} Add</Button>
+          </form>
+        </Row>
+        {isLoading && <Row className="justify-start text-muted-foreground"><Loader2 className="size-4 animate-spin" /> Getting your addresses…</Row>}
+        {error && <Row className="justify-start text-destructive"><AlertTriangle className="size-4" /> Couldn't load addresses. {(error as Error).message}</Row>}
+        {data?.configured && (
+          <PanelTable head={[["Address", "40%"], ["Status", "18%"], ["Used by", "27%"], ["Remove", "15%"]]}>
+            {data.addresses.length === 0 && <tr><td colSpan={4} className="text-muted-foreground">No addresses yet.</td></tr>}
+            {data.addresses.map((a) => (
+              <tr key={a.id}>
+                <th scope="row" className="font-medium break-all">{a.email}</th>
+                <td className={cn("font-semibold", a.verified ? "text-ok" : "text-muted-foreground")}>{a.verified ? "Verified" : "Waiting"}</td>
+                <td className="text-muted-foreground">{a.used_by.length ? a.used_by.join(", ") : "Not used"}</td>
+                <td><Button variant="outline" className="size-11 rounded-[10px]" aria-label={`Remove ${a.email}`} onClick={() => setDel(a)}><X /></Button></td>
+              </tr>
+            ))}
+          </PanelTable>
+        )}
+      </Panel>
 
       <AlertDialog open={!!del} onOpenChange={(o) => !o && setDel(null)}>
         <AlertDialogContent>
