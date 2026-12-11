@@ -1,8 +1,9 @@
-import { CheckCircle2, Loader2, RotateCw, XCircle } from "lucide-react";
+import { Loader2, RotateCw } from "lucide-react";
 import { toast } from "sonner";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { api, fmtTime, MAIL_KEYS, useApiMutation, useInbox } from "@/lib/api";
+import { cn } from "@/lib/utils";
 import type { DeliveryLog, MessageRecord } from "@shared/types";
 
 const REASONS: Record<number, string> = {
@@ -15,76 +16,87 @@ const result = (l: { success: boolean; status_code: number | null }) =>
 
 interface RetryResult { name: string; success: boolean; status_code: number | null; error?: string }
 
-function Outcome({ log }: { log: DeliveryLog }) {
-  return (
-    <Badge variant="outline" className={log.success ? "gap-1 text-emerald-600 dark:text-emerald-400" : "gap-1 border-destructive/40 text-destructive"}>
-      {log.success ? <CheckCircle2 className="size-3" /> : <XCircle className="size-3" />}{result(log)}
-    </Badge>
-  );
-}
+/** A place this message goes, and every try at getting it there (newest first). */
+interface Target { key: string; id: string | null; name: string; tries: DeliveryLog[]; retryAt?: number | null }
 
-/** Where this message was relayed, how the latest attempt went, when the next one is due, and a way to retry now. */
+/** Where this message was relayed, how each try went, when the next one is due, and a way to send it again now. */
 export function DeliveryPanel({ m, log }: { m: MessageRecord; log: DeliveryLog[] }) {
   const { data } = useInbox(m.inbox_id);
   const inbox = data?.inbox;
-  const retry = useApiMutation((target_id: string) => api<{ results: RetryResult[] }>(`/messages/${m.id}/replay`, { method: "POST", body: { target_id } }), [...MAIL_KEYS, ["inbox", m.inbox_id]]);
+  const retry = useApiMutation((target_id: string) => api<{ results: RetryResult[] }>(`/messages/${m.id}/replay`, { method: "POST", body: target_id ? { target_id } : {} }), [...MAIL_KEYS, ["inbox", m.inbox_id]]);
   const spam = m.status !== "received";
 
-  interface Target { key: string; id: string | null; name: string; last?: DeliveryLog; retryAt?: number | null }
   const targets: Target[] = [];
+  const of = (key: string) => log.filter((l) => (l.target_id ?? "email") === key);
   const emailOn = !!inbox?.forward_enabled && inbox.forward_to.length > 0 && !!inbox.sender_email;
-  // The log is newest first, so the first entry found for a target is its latest.
-  if (emailOn) targets.push({ key: "email", id: "email", name: `Email to ${inbox.forward_to.join(", ")}`, last: log.find((l) => l.type === "email"), retryAt: m.forward_retry_at });
+  if (emailOn) targets.push({ key: "email", id: "email", name: `Email to ${inbox.forward_to.join(", ")}`, tries: of("email"), retryAt: m.forward_retry_at });
   for (const d of data?.destinations ?? []) {
-    targets.push({ key: d.id, id: d.id, name: d.name, last: log.find((l) => l.target_id === d.id), retryAt: m.deliveries.find((x) => x.relay_id === d.id)?.retry_at });
+    targets.push({ key: d.id, id: d.id, name: d.name, tries: of(d.id), retryAt: m.deliveries.find((x) => x.relay_id === d.id)?.retry_at });
   }
   for (const l of log) {
     const key = l.target_id ?? "email";
-    if (!targets.some((t) => t.key === key)) targets.push({ key, id: null, name: l.type === "email" ? `Email to ${l.name}` : `${l.name} (removed)`, last: l });
+    if (!targets.some((t) => t.key === key)) targets.push({ key, id: null, name: l.type === "email" ? `Email to ${l.name}` : `${l.name} (removed)`, tries: of(key) });
   }
   if (!targets.length || (spam && !log.length)) return null;
 
   const run = async (id: string) => {
     try {
-      const [r] = (await retry.mutateAsync(id)).results;
-      if (r.success) toast.success(`${r.name}: ${result(r)}`);
-      else toast.error(`${r.name}: ${r.error ?? result(r)}`);
+      for (const r of (await retry.mutateAsync(id)).results) {
+        if (r.success) toast.success(`${r.name}: ${result(r)}`);
+        else toast.error(`${r.name}: ${r.error ?? result(r)}`);
+      }
     } catch (e) { toast.error((e as Error).message); }
   };
 
+  // The button at the top retries what is failing. With nothing failing, it replays the webhooks that are switched on.
+  const failing = targets.filter((t) => t.id && t.tries[0] && !t.tries[0].success).map((t) => t.id!);
+  const hooks = (data?.destinations ?? []).some((d) => d.type === "webhook" && d.enabled);
+  const retryFailed = async () => { for (const id of failing) await run(id); };
+
   return (
-    <section className="rounded-lg border text-sm" aria-label="Relays">
-      <h3 className="border-b px-4 py-2 text-xs font-medium text-muted-foreground">Relays</h3>
-      <ul className="divide-y">
-        {targets.map((t) => (
-          <li key={t.key} className="space-y-1 px-4 py-2.5">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="min-w-0 flex-1 truncate font-medium">{t.name}</span>
-              {t.last ? <Outcome log={t.last} /> : <span className="text-xs text-muted-foreground">Not sent</span>}
-              {t.id && !spam && (
-                <Button variant="outline" size="sm" disabled={retry.isPending} onClick={() => void run(t.id!)}>
-                  {retry.isPending && retry.variables === t.id ? <Loader2 className="animate-spin" /> : <RotateCw />} {!t.last ? "Send" : t.last.success ? "Send again" : "Retry now"}
-                </Button>
-              )}
-            </div>
-            {t.last && !t.last.success && t.last.response_snippet && <p className="line-clamp-3 break-all font-mono text-xs text-muted-foreground">{t.last.response_snippet}</p>}
-            {t.retryAt && !spam && <p className="text-xs text-muted-foreground">Retries automatically {fmtTime(t.retryAt)}. Retrying now cancels that.</p>}
-          </li>
-        ))}
-      </ul>
-      {log.length > 0 && (
-        <details className="border-t">
-          <summary className="cursor-pointer select-none px-4 py-2 text-xs text-muted-foreground">{log.length} {log.length === 1 ? "attempt" : "attempts"}</summary>
-          <ul className="space-y-2 px-4 pb-3 text-xs">
-            {log.map((l) => (
-              <li key={l.id} className="space-y-0.5">
-                <div className="flex flex-wrap items-center gap-2"><span className="tabular-nums text-muted-foreground">{fmtTime(l.created_at)}</span><span>{l.name}</span><Outcome log={l} />{l.attempt_type === "replay" && <span className="text-muted-foreground">by hand</span>}</div>
-                {l.response_snippet && <p className="line-clamp-3 break-all font-mono text-muted-foreground">{l.response_snippet}</p>}
-              </li>
-            ))}
-          </ul>
-        </details>
-      )}
+    <section className="rounded-[14px] border bg-card px-[18px] pt-1.5 pb-3 text-sm shadow-card" aria-label="Relays">
+      <div className="flex min-h-11 items-center justify-between gap-3">
+        <h3 className="font-semibold">Relays</h3>
+        {!spam && (failing.length > 0 || hooks) && (
+          <Button variant="ghost" size="sm" disabled={retry.isPending} onClick={() => void (failing.length ? retryFailed() : run(""))}>
+            {retry.isPending ? <Loader2 className="animate-spin" /> : <RotateCw />}{failing.length ? "Retry" : "Replay"}
+          </Button>
+        )}
+      </div>
+      <Table className="table-fixed text-[13px]">
+        <TableHeader>
+          <TableRow className="hover:bg-transparent">
+            <TableHead className="w-[32%] pl-0 font-medium text-muted-foreground">Destination</TableHead>
+            <TableHead className="font-medium text-muted-foreground">Response</TableHead>
+            <TableHead className="w-[104px] pr-0 text-right font-medium text-muted-foreground">Time</TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {targets.flatMap((t) => (t.tries.length ? [...t.tries].reverse() : [null]).map((l, i, rows) => {
+            const latest = i === rows.length - 1;
+            return (
+              <TableRow key={l?.id ?? t.key} className="align-top">
+                <TableCell className="py-2.5 pl-0 font-medium whitespace-normal [overflow-wrap:anywhere]">{t.name}</TableCell>
+                <TableCell className="py-2.5 whitespace-normal">
+                  <div className="flex items-start gap-1">
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      {l ? <p className={cn("font-mono text-xs", l.success ? "text-ok" : "text-destructive")}>{l.success ? "✓" : "✕"} {result(l)}{l.attempt_type === "replay" && " · by hand"}</p> : <p className="text-muted-foreground">Not sent</p>}
+                      {l && !l.success && l.response_snippet && <p className="line-clamp-3 font-mono text-xs break-all text-muted-foreground">{l.response_snippet}</p>}
+                      {latest && t.retryAt && !spam && <p className="text-xs text-muted-foreground">Retries automatically {fmtTime(t.retryAt)}. Retrying now cancels that.</p>}
+                    </div>
+                    {latest && t.id && !spam && (
+                      <Button variant="ghost" size="icon-sm" className="-mt-1.5 shrink-0" disabled={retry.isPending} onClick={() => void run(t.id!)} title={!l ? "Send" : l.success ? "Send again" : "Retry now"} aria-label={`${!l ? "Send to" : l.success ? "Send again to" : "Retry"} ${t.name}`}>
+                        {retry.isPending && retry.variables === t.id ? <Loader2 className="animate-spin" /> : <RotateCw />}
+                      </Button>
+                    )}
+                  </div>
+                </TableCell>
+                <TableCell className="py-2.5 pr-0 text-right text-xs whitespace-normal text-muted-foreground">{l ? fmtTime(l.created_at) : ""}</TableCell>
+              </TableRow>
+            );
+          }))}
+        </TableBody>
+      </Table>
     </section>
   );
 }

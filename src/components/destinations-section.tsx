@@ -159,7 +159,8 @@ function Row({ d, inboxId }: { d: Destination; inboxId: string }) {
     <li className="space-y-3 rounded-lg border p-3">
       <div className="flex flex-wrap items-center gap-3">
         <Icon className="size-4 shrink-0 text-muted-foreground" aria-hidden />
-        <div className="min-w-0 flex-1">
+        {/* On a phone the buttons go on the next line, rather than squeezing the name to nothing. */}
+        <div className="min-w-0 flex-1 basis-[calc(100%-2rem)] sm:basis-0">
           <div className="flex flex-wrap items-center gap-2 text-sm font-medium">
             {d.name}
             {d.last_status === "failed" && <Badge variant="outline" className="gap-1 border-destructive/40 text-destructive"><AlertTriangle className="size-3" />failed</Badge>}

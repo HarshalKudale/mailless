@@ -1,4 +1,4 @@
-import { useInfiniteQuery, useQuery, useMutation, useQueryClient, type UseQueryOptions } from "@tanstack/react-query";
+import { keepPreviousData, useInfiniteQuery, useQuery, useMutation, useQueryClient, type UseQueryOptions } from "@tanstack/react-query";
 import type {
   Analytics, ApiKey, DeliveryLog, Destination, DestinationAddress, Inbox, InboxWithStats, InstanceInfo, MessageRecord, ResendDomain, SendingDomain, SessionInfo,
 } from "@shared/types";
@@ -49,9 +49,9 @@ export const useInboxes = () => q<{ inboxes: InboxWithStats[] }>(["inboxes"], "/
 export const useInbox = (id: string) => q<{ inbox: Inbox; keys: ApiKey[]; destinations: Destination[] }>(["inbox", id], `/inboxes/${id}`);
 
 export const useAnalytics = (range: string, inbox?: string) =>
-  q<{ analytics: Analytics }>(["analytics", range, inbox ?? "all"], `/analytics?range=${range}${inbox ? `&inbox=${inbox}` : ""}`);
+  q<{ analytics: Analytics }>(["analytics", range, inbox ?? "all"], `/analytics?range=${range}${inbox ? `&inbox=${inbox}` : ""}`, { placeholderData: keepPreviousData }); // the chart moves from one range to the next
 
-export type Folder = "inbox" | "starred" | "spam" | "archived" | "all";
+export type Folder = "inbox" | "starred" | "spam" | "archived" | "all" | "failed";
 export interface MessageFilters { inbox?: string; folder?: Folder; unread?: boolean; search?: string }
 export interface MessagePage { messages: MessageRecord[]; next_before: number | null }
 /** The message list, newest first, loading older pages on demand. Re-checks every 20 s so new mail shows up. */

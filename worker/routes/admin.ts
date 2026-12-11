@@ -43,7 +43,7 @@ import { acceptMessage } from "../pipeline";
 import { EMAIL_RELAY, availableRelays, canForward, destinationRows, originalFor, retryByHand } from "../relays";
 import { loadForRelay } from "../messages";
 import { MissingBodyError, limitsFor } from "../bodies";
-import { emailStateSql, jobsFor, withJobs } from "../relay-state";
+import { emailStateSql, jobsFor, relayFailedSql, withJobs } from "../relay-state";
 import { jsonRequest, parseHeaders } from "../stored";
 import { pageThatFits, storedPreview, viewRow, SOURCE_COLUMNS, type SourceRow } from "../view";
 import type { Feature } from "../extension";
@@ -729,7 +729,7 @@ function searchClause(term: string): { sql: string; args: string[] } {
   };
 }
 
-/** Folders: `inbox` (accepted and not archived, default), `archived`, `all` (both), `starred`, `spam` (filtered + honeypot). Optionally limited to one inbox. */
+/** Folders: `inbox` (accepted and not archived, default), `archived`, `all` (both), `starred`, `spam` (filtered + honeypot), `failed` (a relay is failing). Optionally limited to one inbox. */
 admin.get("/messages", async (c) => {
   const q = c.req.query();
   const mine = ownedBy(c.env, "mp.user_id");
@@ -741,6 +741,7 @@ admin.get("/messages", async (c) => {
     where.push("m.status = 'received'");
     if (folder === "starred") where.push("m.starred = 1");
     else if (folder === "archived") where.push("m.archived_at IS NOT NULL");
+    else if (folder === "failed") where.push(relayFailedSql("m"));
     else if (folder !== "all") where.push("m.archived_at IS NULL");
   }
   if (q.inbox) { where.push("m.mapping_id = ?"); args.push(q.inbox); }
@@ -947,20 +948,17 @@ admin.get("/analytics", async (c) => {
   const mArgs = [...theirs.args, ...(inboxId ? [inboxId] : [])];
 
   const fmt = granularity === "hour" ? "%Y-%m-%dT%H:00" : "%Y-%m-%d";
-  const [seriesRows, byInbox, totals, origins, countries, errors] = await Promise.all([
-    c.env.DB.prepare(`SELECT strftime('${fmt}', created_at/1000, 'unixepoch') AS bucket, status, COUNT(*) AS n FROM messages WHERE created_at >= ?${mw} GROUP BY bucket, status`)
-      .bind(since, ...mArgs).all<{ bucket: string; status: string; n: number }>(),
+  const [seriesRows, byInbox, origins, countries, errors] = await Promise.all([
+    c.env.DB.prepare(`SELECT strftime('${fmt}', created_at/1000, 'unixepoch') AS bucket, status, COUNT(*) AS n,
+         SUM(${emailStateSql("messages")} = 'sent') AS forwarded, SUM(${emailStateSql("messages")} = 'failed') AS forward_failed
+       FROM messages WHERE created_at >= ?${mw} GROUP BY bucket, status`)
+      .bind(since, ...mArgs).all<{ bucket: string; status: MessageRecord["status"]; n: number; forwarded: number | null; forward_failed: number | null }>(),
     c.env.DB.prepare(
       `SELECT mp.id AS inbox_id, mp.name, mp.slug,
          SUM(m.status='received') AS received, SUM(m.status='filtered') AS filtered, SUM(m.status='honeypot') AS honeypot
        FROM mappings mp LEFT JOIN messages m ON m.mapping_id = mp.id AND m.created_at >= ?
        WHERE ${mine.sql}${inboxId ? " AND mp.id = ?" : ""} GROUP BY mp.id ORDER BY (COUNT(m.id)) DESC LIMIT 50`,
     ).bind(since, ...mine.args, ...(inboxId ? [inboxId] : [])).all<Analytics["by_inbox"][number]>(),
-    c.env.DB.prepare(
-      `SELECT COUNT(*) AS total, SUM(status='received') AS received, SUM(status='filtered') AS filtered, SUM(status='honeypot') AS honeypot,
-         SUM(${emailStateSql("messages")} = 'sent') AS forwarded, SUM(${emailStateSql("messages")} = 'failed') AS forward_failed
-       FROM messages WHERE created_at >= ?${mw}`,
-    ).bind(since, ...mArgs).first<Analytics["totals"]>(),
     c.env.DB.prepare(`SELECT origin, COUNT(*) AS count FROM messages WHERE created_at >= ? AND origin IS NOT NULL${mw} GROUP BY origin ORDER BY count DESC LIMIT 8`)
       .bind(since, ...mArgs).all<{ origin: string; count: number }>(),
     c.env.DB.prepare(`SELECT country, COUNT(*) AS count FROM messages WHERE created_at >= ? AND country IS NOT NULL${mw} GROUP BY country ORDER BY count DESC LIMIT 8`)
@@ -980,18 +978,23 @@ admin.get("/analytics", async (c) => {
   for (let i = buckets; i >= 0; i--) {
     const d = new Date(end.getTime() - i * step);
     const key = granularity === "hour" ? d.toISOString().slice(0, 13) + ":00" : d.toISOString().slice(0, 10);
-    map.set(key, { bucket: key, received: 0, filtered: 0, honeypot: 0 });
+    map.set(key, { bucket: key, received: 0, filtered: 0, honeypot: 0, forwarded: 0 });
   }
+  const totals: Analytics["totals"] = { total: 0, received: 0, filtered: 0, honeypot: 0, forwarded: 0, forward_failed: 0 };
   for (const r of seriesRows.results) {
-    const p = map.get(r.bucket) ?? { bucket: r.bucket, received: 0, filtered: 0, honeypot: 0 };
-    (p as unknown as Record<string, number>)[r.status] = r.n;
+    const p = map.get(r.bucket) ?? { bucket: r.bucket, received: 0, filtered: 0, honeypot: 0, forwarded: 0 };
+    p[r.status] = r.n;
+    p.forwarded += r.forwarded ?? 0;
     map.set(r.bucket, p);
+    totals.total += r.n;
+    totals[r.status] += r.n;
+    totals.forwarded += r.forwarded ?? 0;
+    totals.forward_failed += r.forward_failed ?? 0;
   }
-  const t = totals ?? { total: 0, received: 0, filtered: 0, honeypot: 0, forwarded: 0, forward_failed: 0 };
   const out: Analytics = {
     range,
     granularity,
-    totals: { total: t.total ?? 0, received: t.received ?? 0, filtered: t.filtered ?? 0, honeypot: t.honeypot ?? 0, forwarded: t.forwarded ?? 0, forward_failed: t.forward_failed ?? 0 },
+    totals,
     series: [...map.values()].sort((a, b) => a.bucket.localeCompare(b.bucket)),
     by_inbox: byInbox.results.map((r) => ({ ...r, received: r.received ?? 0, filtered: r.filtered ?? 0, honeypot: r.honeypot ?? 0 })),
     top_origins: origins.results,

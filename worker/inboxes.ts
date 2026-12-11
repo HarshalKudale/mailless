@@ -6,7 +6,7 @@ import { normalizeOrigin } from "./origins";
 import { isValidFieldName } from "./payload";
 import { parseRules, storedRules } from "./match";
 import { SIGNING_SCHEMES } from "./signing";
-import { emailStateSql } from "./relay-state";
+import { emailStateSql, relayFailedSql } from "./relay-state";
 
 /** A row of the `mappings` table (the table behind inboxes; see the naming note in schema.ts). */
 export interface InboxRow {
@@ -130,9 +130,10 @@ export async function listInboxesWithStats(env: Env): Promise<InboxWithStats[]> 
          SUM(status = 'received' AND read_at IS NULL AND archived_at IS NULL) AS unread,
          SUM(status <> 'received') AS spam,
          SUM(status = 'received' AND ${emailStateSql("messages")} = 'failed') AS forward_failed,
+         SUM(status = 'received' AND ${relayFailedSql("messages")}) AS relay_failed,
          MAX(CASE WHEN status = 'received' THEN created_at END) AS last_at
        FROM messages WHERE ${theirs.sql} GROUP BY mapping_id`,
-    ).bind(...theirs.args).all<{ mapping_id: string; total: number; unread: number; spam: number; forward_failed: number; last_at: number | null }>()
+    ).bind(...theirs.args).all<{ mapping_id: string; total: number; unread: number; spam: number; forward_failed: number; relay_failed: number; last_at: number | null }>()
   ).results;
   const dest = (
     await env.DB.prepare(`SELECT mapping_id, COUNT(*) AS n, SUM(last_status = 'failed') AS failed FROM destinations WHERE enabled = 1 AND ${theirs.sql} GROUP BY mapping_id`).bind(...theirs.args).all<{ mapping_id: string; n: number; failed: number }>()
@@ -142,7 +143,7 @@ export async function listInboxesWithStats(env: Env): Promise<InboxWithStats[]> 
     const d = dest.find((x) => x.mapping_id === r.id);
     return {
       ...publicInbox(rowToInbox(r)),
-      stats: { total: s?.total ?? 0, unread: s?.unread ?? 0, spam: s?.spam ?? 0, forward_failed: s?.forward_failed ?? 0, destinations: d?.n ?? 0, destination_failed: d?.failed ?? 0, last_at: s?.last_at ?? null },
+      stats: { total: s?.total ?? 0, unread: s?.unread ?? 0, spam: s?.spam ?? 0, forward_failed: s?.forward_failed ?? 0, relay_failed: s?.relay_failed ?? 0, destinations: d?.n ?? 0, destination_failed: d?.failed ?? 0, last_at: s?.last_at ?? null },
     };
   });
 }
