@@ -1,0 +1,198 @@
+// Inboxes, and the chat, push and webhook relays (destinations) on them.
+
+import { parseRules } from "../../match";
+import { DESTINATION_TYPES, MAX_DESTINATIONS_PER_INBOX, deliverRow, noticeFrom, parseDestinationConfig, rowToDestination, sealConfig, type DestinationRow } from "../../destinations";
+import { Hono } from "hono";
+import type { Env } from "../../env";
+import type { DestinationType } from "../../../shared/types";
+import { uuid } from "../../crypto";
+import { ValidationError, getInboxById, listInboxesWithStats, ownedBy, parseInboxInput, publicInbox, rowToKey } from "../../inboxes";
+import { saveFilterRules } from "../../filters";
+import { forgetTarget, setSpamTrap } from "../../rules";
+import { emailTargetId } from "../../../shared/targets";
+import { acceptMessage } from "../../pipeline";
+import { destinationRows } from "../../relays";
+import { jsonRequest } from "../../stored";
+import { err, notIncluded, checkForwarding, createKey } from "./shared";
+
+export const inboxes = new Hono<{ Bindings: Env }>();
+
+inboxes.get("/inboxes", async (c) => {
+  return c.json({ ok: true, inboxes: await listInboxesWithStats(c.env) });
+});
+
+inboxes.post("/inboxes", async (c) => {
+  const body = (await c.req.json().catch(() => null)) as Record<string, unknown> | null;
+  let input;
+  try {
+    input = parseInboxInput(body);
+  } catch (e) {
+    if (e instanceof ValidationError) return err(c, 400, "validation", e.message, e.field);
+    throw e;
+  }
+  if (c.env.TENANT !== undefined && c.env.EXTENSION) {
+    const plan = await c.env.EXTENSION.limits(c.env, c.env.TENANT);
+    const mine = ownedBy(c.env);
+    const have = await c.env.DB.prepare(`SELECT COUNT(*) AS n FROM mappings WHERE ${mine.sql}`).bind(...mine.args).first<{ n: number }>();
+    if ((have?.n ?? 0) >= plan.inboxes) return err(c, 403, "plan_limit", `Your plan allows ${plan.inboxes} inboxes. Delete one you don't use to make another.`);
+  }
+  const blocked = await checkForwarding(c, input);
+  if (blocked) return blocked;
+  const id = uuid();
+  const now = Date.now();
+  // receiver_email / sender_domain / verified_at are legacy NOT NULL columns of the `mappings` table; see schema.ts.
+  await c.env.DB.prepare(
+    `INSERT INTO mappings (id, slug, name, description, status, mode, kind, sender_email, sender_name, sender_domain, receiver_email, subject_template,
+       reply_to_field, forward_rules, forward_match, forward_enabled, forward_provider, forward_to, allowed_origins, honeypot_field, turnstile_secret, filters, rate_limit_max, rate_limit_window,
+       daily_limit, retention_days, verified_at, created_at, updated_at, user_id, drop_response)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)`,
+  )
+    .bind(
+      id, input.slug, input.name, input.description, input.status, input.mode, input.kind, input.sender_email, input.sender_name,
+      input.sender_email.split("@")[1] ?? "", input.subject_template, input.reply_to_field, JSON.stringify(input.forward_rules), input.forward_match, input.forward_enabled ? 1 : 0,
+      input.forward_provider, JSON.stringify(input.forward_to), JSON.stringify(input.allowed_origins), input.honeypot_field, input.turnstile_secret ?? "",
+      JSON.stringify(input.filters), input.rate_limit_max, input.rate_limit_window, input.daily_limit, input.retention_days, now, now,
+      c.env.TENANT ?? "", input.drop_response,
+    )
+    .run();
+  if (input.honeypot_field) await setSpamTrap(c.env, id, input.honeypot_field);
+  await saveFilterRules(c.env.DB, [{ id, mode: input.mode, replyToField: input.reply_to_field, filters: input.filters }]);
+  let api_key: string | null = null;
+  if (input.mode === "server") api_key = await createKey(c.env, id, "Default key");
+  const inbox = (await getInboxById(c.env, id))!;
+  return c.json({ ok: true, inbox: publicInbox(inbox), api_key }, 201);
+});
+
+inboxes.get("/inboxes/:id", async (c) => {
+  const m = await getInboxById(c.env, c.req.param("id"));
+  if (!m) return err(c, 404, "not_found", "Inbox not found");
+  const keys = (await c.env.DB.prepare("SELECT * FROM api_keys WHERE mapping_id = ? ORDER BY created_at DESC").bind(m.id).all()).results.map(rowToKey);
+  const destinations = (await destinationRows(c.env, m.id)).map(rowToDestination);
+  return c.json({ ok: true, inbox: publicInbox(m), keys, destinations });
+});
+
+inboxes.patch("/inboxes/:id", async (c) => {
+  const existing = await getInboxById(c.env, c.req.param("id"));
+  if (!existing) return err(c, 404, "not_found", "Inbox not found");
+  const body = (await c.req.json().catch(() => null)) as Record<string, unknown> | null;
+  let input;
+  try {
+    input = parseInboxInput(body, existing);
+  } catch (e) {
+    if (e instanceof ValidationError) return err(c, 400, "validation", e.message, e.field);
+    throw e;
+  }
+  const blocked = await checkForwarding(c, input, existing);
+  if (blocked) return blocked;
+  await c.env.DB.prepare(
+    `UPDATE mappings SET name=?, description=?, status=?, mode=?, kind=?, sender_email=?, sender_name=?, sender_domain=?, subject_template=?,
+       reply_to_field=?, forward_rules=?, forward_match=?, forward_enabled=?, forward_provider=?, forward_to=?, allowed_origins=?, honeypot_field=?, turnstile_secret=?, rate_limit_max=?,
+       rate_limit_window=?, daily_limit=?, retention_days=?, drop_response=?, updated_at=? WHERE id=?`,
+  )
+    .bind(
+      input.name, input.description, input.status, input.mode, input.kind, input.sender_email, input.sender_name, input.sender_email.split("@")[1] ?? "",
+      input.subject_template, input.reply_to_field, JSON.stringify(input.forward_rules), input.forward_match, input.forward_enabled ? 1 : 0, input.forward_provider, JSON.stringify(input.forward_to),
+      JSON.stringify(input.allowed_origins), input.honeypot_field, input.turnstile_secret ?? existing._turnstile_secret,
+      input.rate_limit_max, input.rate_limit_window, input.daily_limit, input.retention_days, input.drop_response,
+      Date.now(), existing.id,
+    )
+    .run();
+  if (input.honeypot_field !== existing.honeypot_field) await setSpamTrap(c.env, existing.id, input.honeypot_field);
+  // An address taken off the list is no longer a relay any rule can name.
+  for (const gone of existing.forward_to.filter((a) => !input.forward_to.includes(a))) await forgetTarget(c.env, existing.id, emailTargetId(gone));
+  return c.json({ ok: true, inbox: publicInbox((await getInboxById(c.env, existing.id))!) });
+});
+
+inboxes.delete("/inboxes/:id", async (c) => {
+  const id = c.req.param("id");
+  await c.env.DB.batch([
+    c.env.DB.prepare("DELETE FROM messages WHERE mapping_id = ?").bind(id),
+    c.env.DB.prepare("DELETE FROM api_keys WHERE mapping_id = ?").bind(id),
+    c.env.DB.prepare("DELETE FROM destinations WHERE mapping_id = ?").bind(id),
+    c.env.DB.prepare("DELETE FROM inbox_rules WHERE inbox_id = ?").bind(id),
+    c.env.DB.prepare("DELETE FROM mappings WHERE id = ?").bind(id),
+  ]);
+  return c.json({ ok: true });
+});
+
+/** Puts a sample message in the inbox and, if the inbox forwards, emails it too (the answer says how that went). */
+inboxes.post("/inboxes/:id/send-test", async (c) => {
+  const m = await getInboxById(c.env, c.req.param("id"));
+  if (!m) return err(c, 404, "not_found", "Inbox not found");
+  const fields: [string, string][] = [
+    ["name", "Test Visitor"],
+    [m.reply_to_field || "email", "visitor@example.com"],
+    ["message", "This is a test message sent from the dashboard. If you can read this, the inbox works end to end."],
+  ];
+  const origin = new URL(c.req.url).origin;
+  // One try at everything, conditions ignored: this is how people check a new setup, and they're watching.
+  const accepted = await acceptMessage(c.env, m, jsonRequest(fields), {
+    visitorHash: null, country: null, origin, userAgent: "MailLess dashboard", authVia: "dashboard", isTest: true, startedAt: Date.now(),
+  }, origin, { once: true, ignoreRules: true });
+  const results = await accepted.relay();
+  const email = results.find((r) => r.type === "email");
+  if (email && !email.success) {
+    return c.json({ ok: false, record_id: accepted.id, error: { code: email.error_code ?? "relay_failed", message: email.error ?? "The message was stored but couldn't be relayed." } }, 502);
+  }
+  const others = results.filter((r) => r.type !== "email");
+  return c.json({ ok: true, record_id: accepted.id, forwarded: !!email?.success, destinations: { attempted: others.length, failed: others.filter((r) => !r.success).length } });
+});
+
+// ---- destinations (chat and push) -------------------------------------------------------------
+
+inboxes.post("/inboxes/:id/destinations", async (c) => {
+  const m = await getInboxById(c.env, c.req.param("id"));
+  if (!m) return err(c, 404, "not_found", "Inbox not found");
+  const body = (await c.req.json().catch(() => null)) as { type?: unknown; name?: unknown; config?: unknown; rules?: unknown; mode?: unknown } | null;
+  if (typeof body?.type !== "string" || !(DESTINATION_TYPES as string[]).includes(body.type)) return err(c, 400, "validation", "Choose Discord, Slack, Telegram, ntfy or Webhook.", "type");
+  const parsed = parseDestinationConfig(body.type, body.config);
+  if (!parsed.ok) return err(c, 400, "validation", parsed.message, parsed.field);
+  const refused = await notIncluded(c, `relay:${body.type as DestinationType}`);
+  if (refused) return refused;
+  if (body.type === "webhook" && new URL((parsed.config as { url: string }).url).host === new URL(c.req.url).host) {
+    return err(c, 400, "validation", "A webhook can't point back at this MailLess: it would send messages to itself.", "url");
+  }
+  const rules = parseRules(body.rules);
+  if (!rules.ok) return err(c, 400, "validation", rules.message, "rules");
+  if ((await destinationRows(c.env, m.id)).length >= MAX_DESTINATIONS_PER_INBOX) return err(c, 400, "too_many_destinations", `At most ${MAX_DESTINATIONS_PER_INBOX} destinations per inbox.`);
+  const id = uuid();
+  const name = typeof body.name === "string" && body.name.trim() ? body.name.trim().slice(0, 60) : parsed.defaultName;
+  await c.env.DB.prepare("INSERT INTO destinations (id, mapping_id, type, name, summary, config, enabled, rules, routing_mode, created_at) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?)")
+    .bind(id, m.id, body.type, name, parsed.summary, await sealConfig(c.env, id, parsed.config), JSON.stringify(rules.rules), body.mode === "rule_only" ? "rule_only" : "all", Date.now())
+    .run();
+  const row = await c.env.DB.prepare("SELECT * FROM destinations WHERE id = ?").bind(id).first<DestinationRow>();
+  return c.json({ ok: true, destination: rowToDestination(row!) }, 201);
+});
+
+/** Name, on/off and rules can change. The credentials can't: to use different ones, remove the destination and add it again. */
+inboxes.patch("/inboxes/:id/destinations/:did", async (c) => {
+  const row = await c.env.DB.prepare("SELECT * FROM destinations WHERE id = ? AND mapping_id = ?").bind(c.req.param("did"), c.req.param("id")).first<DestinationRow>();
+  if (!row) return err(c, 404, "not_found", "Destination not found");
+  const body = (await c.req.json().catch(() => null)) as { name?: unknown; enabled?: unknown; rules?: unknown; mode?: unknown } | null;
+  const mode = body?.mode === "all" || body?.mode === "rule_only" ? body.mode : row.routing_mode;
+  const rules = body?.rules === undefined ? null : parseRules(body.rules);
+  if (rules && !rules.ok) return err(c, 400, "validation", rules.message, "rules");
+  const name = typeof body?.name === "string" && body.name.trim() ? body.name.trim().slice(0, 60) : row.name;
+  const enabled = typeof body?.enabled === "boolean" ? (body.enabled ? 1 : 0) : row.enabled;
+  await c.env.DB.prepare("UPDATE destinations SET name = ?, enabled = ?, rules = ?, routing_mode = ? WHERE id = ?")
+    .bind(name, enabled, rules?.ok ? JSON.stringify(rules.rules) : row.rules, mode, row.id)
+    .run();
+  return c.json({ ok: true, destination: rowToDestination((await c.env.DB.prepare("SELECT * FROM destinations WHERE id = ?").bind(row.id).first<DestinationRow>())!) });
+});
+
+inboxes.delete("/inboxes/:id/destinations/:did", async (c) => {
+  const gone = await c.env.DB.prepare("DELETE FROM destinations WHERE id = ? AND mapping_id = ?").bind(c.req.param("did"), c.req.param("id")).run();
+  if (gone.meta.changes) await forgetTarget(c.env, c.req.param("id"), c.req.param("did"));
+  return c.json({ ok: true });
+});
+
+/** Sends a sample notification to this one destination now (even if it is switched off or its rules wouldn't match). */
+inboxes.post("/inboxes/:id/destinations/:did/test", async (c) => {
+  const m = await getInboxById(c.env, c.req.param("id"));
+  const row = m && (await c.env.DB.prepare("SELECT * FROM destinations WHERE id = ? AND mapping_id = ?").bind(c.req.param("did"), m.id).first<DestinationRow>());
+  if (!m || !row) return err(c, 404, "not_found", "Destination not found");
+  const fields: [string, string][] = [["title", "Test notification"], ["message", "If you can read this, this destination works."], ["status", "ok"], ["source", "MailLess"]];
+  const { outcome } = await deliverRow(c.env, row, noticeFrom({ inboxName: m.name, kind: m.kind, subject: "Test notification", fields, url: `${new URL(c.req.url).origin}/mail/inbox/${m.id}`, at: Date.now() }));
+  if (!outcome.ok) return err(c, 502, "delivery_failed", outcome.error);
+  return c.json({ ok: true });
+});
