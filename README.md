@@ -135,7 +135,7 @@ and use the same inboxes. Download the APK from its [latest release](https://git
    The D1 database is created during the deploy, and the Worker creates its own tables on the first request (no migration step to run). A cron trigger runs every minute to make the retries that are due and, about twice a day, to purge old messages. Cloudflare limits how many cron triggers an account can have; if the deploy refuses it, delete `triggers` from `wrangler.jsonc`: purging still happens while there is traffic, but only the immediate retry is made.
 2. Open your Worker URL.
 
-   **Choose your password.** The first screen asks you to pick one (at least 12 characters). Do it right after deploying: until a password is set, whoever opens the page first chooses it. An unclaimed dashboard can't do anything harmful, but you'd be locked out of your own instance. The password is stored as a salted hash in your D1 database, and you can change it under *Account settings → Dashboard access*. If you'd rather nobody else could be first, set the [`ADMIN_PASSWORD` secret](#locked-out-reset-the-password) before opening the page.
+   **Choose your password.** The first screen asks you to pick one (at least 12 characters). Do it right after deploying: until a password is set, whoever opens the page first chooses it. An unclaimed dashboard can't do anything harmful, but you'd be locked out of your own instance. The password is stored as a salted hash in your D1 database, and you can change it from the sign-in screen with the [`ADMIN_PASSWORD` secret](#forgot-or-want-to-change-your-password). If you'd rather nobody else could be first, set that secret before opening the page.
 
    **Create your first inbox.** Name it and enter your website. You get a snippet to paste into your site straight away, and you're live. The last screen asks if you'd also like email copies: *Open inbox* skips it, *Yes, set up email* takes you to the inbox's Relay tab.
 
@@ -278,13 +278,13 @@ Dashboard: salted PBKDF2 password hash in D1, HMAC-signed `HttpOnly; Secure; Sam
 
 When both are set the Worker verifies the Access JWT's signature, issuer, audience and expiry on every admin request, and password login is disabled.
 
-## Locked out? Reset the password
+## Forgot or want to change your password?
 
 Your Worker also accepts a second password, the `ADMIN_PASSWORD` secret. Only someone with your Cloudflare account can set it, so you can always get back in.
 
 1. In Cloudflare, open your Worker → **Settings → Variables and Secrets**, add or replace a **Secret** named `ADMIN_PASSWORD` (at least 12 characters), and deploy. Or `npx wrangler secret put ADMIN_PASSWORD`.
-2. Sign in with it.
-3. If you like, save a new password under *Account settings → Dashboard access*, giving the secret as the current one.
+2. On the sign-in screen, choose **Forgot password?** and enter it. Fill in a new password to replace your saved one, or leave
+   that empty to just sign in.
 
 - It works **alongside** your saved password, not instead of it. Keep it, or delete it once you're back in.
 - Changing either one signs out every device.

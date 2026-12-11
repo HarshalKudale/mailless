@@ -4,10 +4,10 @@ import { useQueryClient } from "@tanstack/react-query";
 import { Loader2, Lock, Mail } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
-import { Field, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field";
+import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { ThemeToggle } from "@/components/theme-toggle";
-import { api } from "@/lib/api";
+import { ApiError, api } from "@/lib/api";
 
 function Shell({ description, children }: { description: string; children: React.ReactNode }) {
   return (
@@ -25,20 +25,72 @@ function Shell({ description, children }: { description: string; children: React
   );
 }
 
-/** The way back in: only someone with the Cloudflare account can do this. */
+/** Signed in: forget what was known about the session and go in. */
+function useEnter() {
+  const navigate = useNavigate();
+  const qc = useQueryClient();
+  return async () => {
+    await qc.invalidateQueries({ queryKey: ["session"] });
+    navigate("/", { replace: true });
+  };
+}
+
+const MIN = 12;
+
+/** The way back in, and the place to change the password: both take the Cloudflare account. */
 function Forgot({ back }: { back: () => void }) {
+  const [secret, setSecret] = useState("");
+  const [password, setPassword] = useState("");
+  const [confirm, setConfirm] = useState("");
+  const [error, setError] = useState<{ field?: string; message: string } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const enter = useEnter();
+  const bad = (f: string) => error?.field === f;
+
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (password && password.length < MIN) return setError({ field: "password", message: `Use at least ${MIN} characters.` });
+    if (password !== confirm) return setError({ field: "confirm", message: "The passwords don't match." });
+    setBusy(true); setError(null);
+    try {
+      await api("/recover", { method: "POST", body: { admin_password: secret, ...(password ? { password } : {}) } });
+      await enter();
+    } catch (err) { setError({ field: err instanceof ApiError ? err.field : undefined, message: (err as Error).message }); } finally { setBusy(false); }
+  };
+
   return (
     <Shell description="Reset it from your Cloudflare account.">
-      <CardContent className="text-sm text-muted-foreground">
-        <ol className="list-decimal space-y-1 pl-4">
-          <li>Open your Worker, then <b>Settings → Variables and Secrets</b>.</li>
-          <li>Add or replace a <b>Secret</b> named <code>ADMIN_PASSWORD</code>, at least 12 characters, and deploy.</li>
-          <li>Sign in with it. You can then save a new password under <b>Account settings → Dashboard access</b>.</li>
-        </ol>
-      </CardContent>
-      <CardFooter className="mt-4 flex-col">
-        <Button type="button" variant="link" size="sm" onClick={back}>Back to sign in</Button>
-      </CardFooter>
+      <form onSubmit={submit}>
+        <CardContent>
+          <ol className="mb-5 list-decimal space-y-1 pl-4 text-sm text-muted-foreground">
+            <li>Open your Worker, then <b>Settings → Variables and Secrets</b>.</li>
+            <li>Add or replace a <b>Secret</b> named <code>ADMIN_PASSWORD</code>, at least {MIN} characters, and deploy.</li>
+            <li>Enter it below. To change your password too, fill in a new one.</li>
+          </ol>
+          <FieldGroup>
+            <Field data-invalid={bad("admin_password")}>
+              <FieldLabel htmlFor="admin-password"><code>ADMIN_PASSWORD</code></FieldLabel>
+              <Input id="admin-password" type="password" autoFocus autoComplete="off" value={secret} onChange={(e) => setSecret(e.target.value)} aria-invalid={bad("admin_password")} />
+              {bad("admin_password") ? <FieldError>{error!.message}</FieldError> : null}
+            </Field>
+            <Field data-invalid={bad("password")}>
+              <FieldLabel htmlFor="new-password">New password <span className="font-normal text-muted-foreground">(optional)</span></FieldLabel>
+              <Input id="new-password" type="password" autoComplete="new-password" value={password} onChange={(e) => setPassword(e.target.value)} aria-invalid={bad("password")} />
+              {bad("password") ? <FieldError>{error!.message}</FieldError> : <FieldDescription>At least {MIN} characters. Saving it signs out your other devices.</FieldDescription>}
+            </Field>
+            <Field data-invalid={bad("confirm")}>
+              <FieldLabel htmlFor="confirm-password">Confirm new password</FieldLabel>
+              <Input id="confirm-password" type="password" autoComplete="new-password" value={confirm} onChange={(e) => setConfirm(e.target.value)} aria-invalid={bad("confirm")} />
+              {bad("confirm") ? <FieldError>{error!.message}</FieldError> : null}
+            </Field>
+            {error && !error.field ? <FieldError>{error.message}</FieldError> : null}
+          </FieldGroup>
+        </CardContent>
+        <CardFooter className="mt-4 flex-col gap-2">
+          <Button type="submit" className="w-full" disabled={busy || !secret}>{busy ? <Loader2 className="animate-spin" /> : <Lock />} {password ? "Save and sign in" : "Sign in"}</Button>
+          <Button type="button" variant="link" size="sm" onClick={back}>Back to sign in</Button>
+        </CardFooter>
+      </form>
     </Shell>
   );
 }
@@ -48,16 +100,14 @@ export default function Login() {
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const navigate = useNavigate();
-  const qc = useQueryClient();
+  const enter = useEnter();
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     setBusy(true); setError(null);
     try {
       await api("/login", { method: "POST", body: { password } });
-      await qc.invalidateQueries({ queryKey: ["session"] });
-      navigate("/", { replace: true });
+      await enter();
     } catch (err) { setError((err as Error).message); } finally { setBusy(false); }
   };
 

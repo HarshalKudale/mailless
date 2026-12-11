@@ -91,7 +91,7 @@ describe("signed out", () => {
     expect((await anon("/setup", "POST", { password: "a-long-test-password" })).status).toBe(409);
     expect((await anon("/login", "POST", { password: "x" })).status).toBe(400);
     // Records whose ids look like the open routes are not open.
-    for (const path of ["/inboxes", "/messages/setup", "/messages/session", "/inboxes/login", "/instance", "/export"]) expect((await anon(path)).status, path).toBe(401);
+    for (const path of ["/inboxes", "/messages/setup", "/messages/session", "/messages/recover", "/inboxes/login", "/inboxes/recover", "/instance", "/export"]) expect((await anon(path)).status, path).toBe(401);
     expect((await anon("/cloudflare/destinations/logout", "DELETE")).status).toBe(401);
     expect(w.net.calls).toHaveLength(0);
   });

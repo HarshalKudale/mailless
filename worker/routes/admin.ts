@@ -12,7 +12,7 @@ import {
   adminPassword, authState, changePassword, checkPassword, claimPassword, clearSession, currentSession, issueSession, requireAdmin,
 } from "../auth";
 import { hashPassword, validateNewPassword } from "../password";
-import { hashVisitor, randomToken, sha256Hex, uuid } from "../crypto";
+import { hashVisitor, randomToken, safeEqual, sha256Hex, uuid } from "../crypto";
 import { hit } from "../ratelimit";
 import {
   ValidationError,
@@ -71,7 +71,7 @@ admin.get("/session", async (c) => {
   return c.json(session);
 });
 
-/** Throttle password guesses (login and the current password on change): per visitor and instance-wide. */
+/** Throttle password guesses (login, recovery and the current password on change): per visitor and instance-wide. */
 async function tooManyAttempts(c: Context<{ Bindings: Env }>, bucket: string): Promise<Response | null> {
   const who = await hashVisitor(c.env, c.req.header("CF-Connecting-IP") ?? "unknown");
   const [perIp, global] = await Promise.all([hit(c.env, `${bucket}:${who}`, 900), hit(c.env, `${bucket}:all`, 900)]);
@@ -89,6 +89,32 @@ admin.post("/login", async (c) => {
   const body = (await c.req.json().catch(() => null)) as { password?: unknown } | null;
   const password = typeof body?.password === "string" ? body.password : "";
   if (!(await checkPassword(state, password))) return err(c, 401, "invalid_credentials", "Incorrect password");
+  await issueSession(c);
+  return c.json({ ok: true });
+});
+
+/**
+ * "Forgot password": signs in with the ADMIN_PASSWORD secret, and saves a new dashboard password if one is given. Only
+ * the secret will do here, so replacing a forgotten password always takes the Cloudflare account.
+ */
+admin.post("/recover", async (c) => {
+  const state = await authState(c.env);
+  if (state.mode !== "password") return err(c, 400, "not_password_mode", "This dashboard doesn't sign in with a password.");
+  const limited = await tooManyAttempts(c, "login");
+  if (limited) return limited;
+  const body = (await c.req.json().catch(() => null)) as { admin_password?: unknown; password?: unknown } | null;
+  const secret = typeof body?.admin_password === "string" ? body.admin_password : "";
+  const password = typeof body?.password === "string" ? body.password : "";
+  // One answer whether the secret is wrong, missing or unusable, so a stranger learns nothing about the Worker.
+  if (!state.secret || !(await safeEqual(secret, state.secret))) {
+    return err(c, 401, "invalid_credentials", "That doesn't match ADMIN_PASSWORD. Check the secret is on your Worker, at least 12 characters long, and deployed.", "admin_password");
+  }
+  if (password) {
+    const problem = validateNewPassword(password);
+    if (problem) return err(c, 400, "weak_password", problem, "password");
+    if (password === state.secret) return err(c, 400, "same_password", "Choose something other than ADMIN_PASSWORD.", "password");
+    await changePassword(c.env, await hashPassword(password));
+  }
   await issueSession(c);
   return c.json({ ok: true });
 });
@@ -117,7 +143,7 @@ admin.post("/logout", async (c) => {
 
 // Everything below requires an authenticated admin. The open routes are matched whole: matching only the end of the
 // path would let a request for some record called "setup" or "login" through unchecked.
-const OPEN = /^(\/api\/admin)?\/(session|login|setup|logout)$/;
+const OPEN = /^(\/api\/admin)?\/(session|login|recover|setup|logout)$/;
 admin.use("*", async (c, next) => {
   if (OPEN.test(new URL(c.req.url).pathname)) return next();
   return requireAdmin(c, next);
@@ -149,6 +175,7 @@ async function ownMessageIds(env: Env, ids: string[]): Promise<string[]> {
   return out;
 }
 
+// The web dashboard no longer calls this (it uses /recover), but the phone app's settings screen does.
 admin.post("/password", async (c) => {
   const state = await authState(c.env);
   if (state.mode !== "password") return err(c, 400, "not_password_mode", "This dashboard doesn't sign in with a password.");
