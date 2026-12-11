@@ -39,6 +39,8 @@ export default function App() {
     if (session.mode === "access") return <div className="grid min-h-svh place-items-center p-6 text-center text-sm text-muted-foreground">Cloudflare Access did not authenticate this request.<br />Open this page through your Access login, then reload.</div>;
     return <Routes><Route path="/login" element={<Login />} /><Route path="*" element={<Navigate to="/login" replace />} /></Routes>;
   }
+  // Every mail view is this same element, so that moving between them keeps the list on screen and rows can travel.
+  const mail = <FirstRunGate><MailPage /></FirstRunGate>;
   return (
     <Suspense fallback={<Splash />}>
       <Routes>
@@ -50,9 +52,9 @@ export default function App() {
         <Route path="/inboxes/new" element={<InboxWizard />} />
         <Route element={<AppShell />}>
           <Route path="/" element={<Navigate to="/mail" replace />} />
-          <Route path="/mail" element={<FirstRunGate><MailPage /></FirstRunGate>} />
-          <Route path="/mail/inbox/:inboxId" element={<MailPage />} />
-          {["starred", "spam", "failed"].flatMap((view) => [`/mail/${view}`, `/mail/inbox/:inboxId/${view}`]).map((path) => <Route key={path} path={path} element={<MailPage />} />)}
+          <Route path="/mail" element={mail} />
+          <Route path="/mail/inbox/:inboxId" element={mail} />
+          {["starred", "spam", "failed"].flatMap((view) => [`/mail/${view}`, `/mail/inbox/:inboxId/${view}`]).map((path) => <Route key={path} path={path} element={mail} />)}
           <Route path="/inboxes/:id" element={<InboxSettings />} />
           <Route path="/insights/:inboxId?" element={<Insights />} />
           <Route path="/settings" element={<SettingsPage />} />
