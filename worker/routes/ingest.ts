@@ -111,6 +111,17 @@ function extractKey(c: Ctx): { key: string; via: "header" | "url" } | null {
   return url ? { key: url, via: "url" } : null;
 }
 
+/**
+ * Website forms are posted by anyone's browser, and the Origin header is only a browser's word. These keep a stranger with
+ * a script from using up an inbox, or (with accounts) the owner's monthly allowance:
+ * - one visitor gets at most this many messages a day into one form (what a rule sorts into Spam or turns away doesn't count);
+ * - with accounts, all of an account's forms together take at most a tenth of the month's allowance in one day, so a flood
+ *   from many addresses costs the owner days of warning rather than the whole month in an afternoon.
+ * Turnstile on the form is what stops a determined sender; these only bound the damage.
+ */
+export const VISITOR_DAILY = 20;
+export const FORM_DAY_SHARE = 10;
+
 /** `/v1/in/:id` is the address; `/v1/send/:id` is the original one, which forms already out there keep using. */
 const PATHS = ["/in/:slug", "/send/:slug"] as const;
 
@@ -340,6 +351,20 @@ const receive = async (c: Ctx) => {
     const day = await hit(env, `day:${inbox.id}`, 86400);
     if (day.count > inbox.daily_limit) {
       return withCors({ status: 429, code: "daily_limit", message: "Daily submission limit reached", headers: { "Retry-After": String(day.resetIn) } });
+    }
+  }
+
+  if (inbox.mode === "browser") {
+    const today = await hit(env, `vday:${inbox.id}:${identity}`, 86400);
+    if (today.count > VISITOR_DAILY) {
+      return withCors({ status: 429, code: "visitor_daily_limit", message: "You've sent this form a lot today. Try again tomorrow.", headers: { "Retry-After": String(today.resetIn) } });
+    }
+    const monthly = env.TENANT && env.EXTENSION ? (await env.EXTENSION.limits(env, env.TENANT)).usage.messages_limit : null;
+    if (monthly) {
+      const forms = await hit(env, `fday:${env.TENANT}`, 86400);
+      if (forms.count > Math.max(VISITOR_DAILY, Math.ceil(monthly / FORM_DAY_SHARE))) {
+        return withCors({ status: 429, code: "daily_limit", message: "Daily submission limit reached", headers: { "Retry-After": String(forms.resetIn) } });
+      }
     }
   }
 

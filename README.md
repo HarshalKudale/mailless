@@ -145,7 +145,7 @@ Each message is stored **once**: the request body as it arrived, and its headers
 - **Rules** that drop, mark as spam, archive or route, on any header or body field.
 - **Relays** under each inbox's **Relays** tab: email (Cloudflare Email or Resend), webhooks, chat and push, with automatic retries.
 - **Ingest API**: JSON, `application/x-www-form-urlencoded`, `multipart/form-data` (a plain HTML `<form>` works) or `text/plain`.
-- **Spam protection**: honeypot, Turnstile, origin allow-list, rate limits, a daily cap, and check and spam rules. Blocked messages go to **Spam**, not to you.
+- **Spam protection**: honeypot, Turnstile, origin allow-list, rate limits, a daily cap (and on website forms, at most 20 messages a day from one visitor), and check and spam rules. Blocked messages go to **Spam**, not to you.
 - **Insights**: volume over time, what was blocked, how email copies went, top websites and countries.
 - Light and dark mode.
 
@@ -274,7 +274,7 @@ curl -X POST https://YOUR-WORKER.workers.dev/v1/in/INBOX_ID \
 ### Responses
 
 `201 {"ok":true,"id":"…"}` (the message is in the inbox; `200` on `/v1/send`) · `401` bad key · `403` origin/paused/Turnstile · `404` unknown inbox · `413/415` bad payload ·
-`422 {"error":{"code","message"}}` turned away by a check (the message is the check's own, safe to show users) · `429` rate/daily limit (+`Retry-After`).
+`422 {"error":{"code","message"}}` turned away by a check (the message is the check's own, safe to show users) · `429` rate/daily limit, or `visitor_daily_limit` on a website form (+`Retry-After`).
 A failed email copy is **not** an error here: the message is stored and you see it in the dashboard.
 
 In the dashboard, the visitor's `name` field becomes the sender, their email (the *Visitor email field*, `email` by default) becomes the reply address, and a field called `message` (or `body`, `comments`…) is shown as the text, with every other field listed under it.

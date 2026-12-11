@@ -13,7 +13,7 @@ import type { Env } from "../worker/env";
 import type { Extension, Happened } from "../worker/extension";
 import { sqliteD1 } from "./helpers/d1";
 import { bigText, fakeR2 } from "./helpers/r2";
-import { ACCOUNT, ALICE_RESEND, ALICE_TOKEN, OPERATOR, client, expectNoReach, inboxFor, internet, twoAccounts, type Someone } from "./helpers/accounts";
+import { ACCOUNT, ALICE_RESEND, ALICE_TOKEN, OPERATOR, ORIGIN, client, expectNoReach, inboxFor, internet, twoAccounts, type Someone } from "./helpers/accounts";
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -207,6 +207,30 @@ describe("the extension's limits are kept", () => {
     expect(((await over.json()) as { error: { code: string } }).error.code).toBe("quota_exceeded");
     expect((await alice.api("/settings", "PUT", { default_retention_days: 30 })).status).toBe(400);
     expect((await alice.api("/instance")).body.instance).toMatchObject({ auth_mode: "accounts", inboxes: 1, usage: { name: "test" }, default_retention_days: 7 });
+  });
+
+  it("keeps strangers posting to a website form from using up the month", async () => {
+    const w = await accounts();
+    Object.assign(w.limits, { messages: 300 }); // a tenth of it, 30, is the most the account's forms take in a day
+    const alice = w.user("alice-id");
+    const form = (await alice.api("/inboxes", "POST", { name: "Site", mode: "browser", allowed_origins: [ORIGIN], rate_limit_max: 1000, daily_limit: 0 })).body.inbox;
+    const post = (ip: string) => w.request(`/v1/in/${form.slug}`, { method: "POST", headers: { origin: ORIGIN, "content-type": "application/json", "CF-Connecting-IP": ip }, body: JSON.stringify({ message: "hi" }) });
+    const codes = async (ip: string, n: number) => {
+      const out: (string | number)[] = [];
+      for (let i = 0; i < n; i++) {
+        const r = await post(ip);
+        out.push(r.status === 201 ? 201 : ((await r.json()) as { error: { code: string } }).error.code);
+      }
+      return out;
+    };
+    // One visitor: 20 a day.
+    expect(await codes("198.51.100.1", 21)).toEqual([...Array(20).fill(201), "visitor_daily_limit"]);
+    // Many visitors: the account's forms stop at 30 for the day, well short of the month's 300.
+    expect(await codes("198.51.100.2", 11)).toEqual([...Array(10).fill(201), "daily_limit"]);
+    expect(w.raw.prepare("SELECT COUNT(*) AS n FROM messages").get()).toEqual({ n: 30 });
+    // Its server inboxes, which need a key, aren't held back by the forms.
+    const hooks = await inboxFor(alice);
+    expect((await w.send(hooks.slug, hooks.key, { message: "from my backend" })).status).toBe(201);
   });
 
   it("leaves the clean-up to the extension", async () => {
