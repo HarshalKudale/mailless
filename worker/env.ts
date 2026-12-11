@@ -43,6 +43,11 @@ export interface Env {
   /** Only for local development and tests: send chat / push notifications to a fake. Leave unset in production. */
   NOTIFY_API_BASE?: string;
   DEFAULT_RETENTION_DAYS?: string;
+  /**
+   * Optional: a host name that only takes posted messages, like `in.example.com`. On it, `POST /<inbox id>` is an inbox's
+   * address and nothing else answers: no dashboard, no pages, no reading. The dashboard then shows addresses on it.
+   */
+  INGEST_HOST?: string;
 }
 
 export const VERSION = "0.1.0";

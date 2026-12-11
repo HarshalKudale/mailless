@@ -29,10 +29,10 @@ const KEY_NAMES: Record<KeyScope, string> = { send: "Send", hook: "URL", read: "
  * The Connect tab. Website forms get their snippet. Otherwise one question, "what is sending?", picks
  * which of the three ways in to show; it only changes what is on screen, since all three work at the same time.
  */
-export function ConnectPanel({ inbox, keys, baseUrl, fresh, setFresh }: {
-  inbox: Inbox; keys: ApiKey[]; baseUrl: string; fresh: Fresh; setFresh: (p: Partial<Fresh>) => void;
+export function ConnectPanel({ inbox, keys, baseUrl, postBase, fresh, setFresh }: {
+  inbox: Inbox; keys: ApiKey[]; baseUrl: string; postBase: string; fresh: Fresh; setFresh: (p: Partial<Fresh>) => void;
 }) {
-  const url = `${baseUrl}/v1/in/${inbox.slug}`;
+  const url = `${postBase}/${inbox.slug}`;
   const live = (scope: KeyScope) => keys.some((k) => k.scope === scope && !k.revoked_at);
   const [method, setMethod] = useState<Method>(() => (inbox.signing_configured ? "signed" : live("hook") ? "url" : "key"));
   const [revoke, setRevoke] = useState<string | null>(null);
@@ -95,7 +95,7 @@ export function ConnectPanel({ inbox, keys, baseUrl, fresh, setFresh }: {
           <code className="min-w-0 flex-1 font-mono text-[12.5px] break-all max-sm:col-span-2 max-sm:row-start-2 max-sm:rounded-[10px] max-sm:bg-muted max-sm:p-2.5">{url}</code>
           <CopyButton value={url} label="URL" size="sm" />
         </Row>
-        {browser && <Row className="block"><IntegrationGuide inbox={inbox} baseUrl={baseUrl} hideUrl /></Row>}
+        {browser && <Row className="block"><IntegrationGuide inbox={inbox} postBase={postBase} hideUrl /></Row>}
         {!browser && (
           <Row className="grid gap-2.5 max-sm:grid-cols-1 sm:grid-cols-3" role="group" aria-label="What is sending?">
             {METHODS.map((o) => (
@@ -112,7 +112,7 @@ export function ConnectPanel({ inbox, keys, baseUrl, fresh, setFresh }: {
               {newKey("send")}
             </Row>
             {keyRows("send")}
-            <Row className="block"><IntegrationGuide inbox={inbox} baseUrl={baseUrl} apiKey={fresh.key?.scope === "send" ? fresh.key.value : null} hideUrl /></Row>
+            <Row className="block"><IntegrationGuide inbox={inbox} postBase={postBase} apiKey={fresh.key?.scope === "send" ? fresh.key.value : null} hideUrl /></Row>
           </>
         )}
         {!browser && method === "url" && (

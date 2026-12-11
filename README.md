@@ -305,6 +305,10 @@ Dashboard: salted PBKDF2 password hash in D1, HMAC-signed `HttpOnly; Secure; Sam
 
 When both are set the Worker verifies the Access JWT's signature, issuer, audience and expiry on every admin request, and password login is disabled.
 
+### A separate address for your forms
+
+You can give inboxes their own host, like `in.example.com`, that takes posted messages and nothing else. Add it to the Worker as a custom domain, then add the variable `INGEST_HOST` with that host name. An inbox's address becomes `https://in.example.com/<inbox id>` (the old `/v1/in/<inbox id>` still works on both hosts), and the dashboard shows the new one. That host serves no dashboard, no pages and no reading API, so you can put it behind different rules from the dashboard's.
+
 ## Forgot or want to change your password?
 
 Your Worker also accepts a second password, the `ADMIN_PASSWORD` secret. Only someone with your Cloudflare account can set it, so you can always get back in.
