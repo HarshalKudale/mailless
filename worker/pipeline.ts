@@ -7,7 +7,7 @@ import { placeBody } from "./bodies";
 import { viewOf, type View } from "./view";
 import { previewOf } from "./storage";
 import { MAX_FIELDS } from "./payload";
-import { dispatch, planRelays, jobStatements, type RelayResult } from "./relays";
+import { dispatch, planRelays, jobStatements, tell, type RelayResult } from "./relays";
 import { countHits } from "./rules";
 import type { Rule } from "../shared/rules";
 
@@ -118,5 +118,12 @@ export async function acceptMessage(env: Env, inbox: InternalInbox, received: Re
   const insert = await insertMessage(env, id, input, at, view);
   await commit(env, insert.key, [insert.statement, ...jobStatements(env, id, jobs, baseUrl, opts.once), ...countHits(env, opts.relayRules ?? [])]);
   const message = { id, inbox, view, received, at, isTest: !!meta.isTest, origin: meta.origin, country: meta.country };
-  return { id, view, relay: () => dispatch(env, message, jobs, baseUrl, opts.once) };
+  const relay = async () => {
+    const [results] = await Promise.all([
+      dispatch(env, message, jobs, baseUrl, opts.once),
+      meta.isTest ? undefined : tell(env, { kind: "message", inbox: { id: inbox.id, name: inbox.name }, messageId: id, subject: view.subject, fields: view.fields }),
+    ]);
+    return results;
+  };
+  return { id, view, relay };
 }

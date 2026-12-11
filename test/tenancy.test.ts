@@ -10,7 +10,7 @@ import { maybeRunMaintenance, retentionPurge } from "../worker/maintenance";
 import { bustCaches } from "../worker/cf-api";
 import { bustResendCache } from "../worker/resend-api";
 import type { Env } from "../worker/env";
-import type { Extension } from "../worker/extension";
+import type { Extension, Happened } from "../worker/extension";
 import { sqliteD1 } from "./helpers/d1";
 import { bigText, fakeR2 } from "./helpers/r2";
 import { ACCOUNT, ALICE_RESEND, ALICE_TOKEN, OPERATOR, client, expectNoReach, inboxFor, internet, twoAccounts, type Someone } from "./helpers/accounts";
@@ -340,5 +340,45 @@ describe("an extension's own pieces", () => {
       { key: "extension_schema_version", value: "1" },
       { key: "schema_version", value: "15" },
     ]);
+  });
+});
+
+describe("telling an extension what happened", () => {
+  async function listening() {
+    const w = await accounts();
+    const heard: (Happened & { account?: string })[] = [];
+    w.extension.notify = async (env, happened) => void heard.push({ ...happened, account: env.TENANT });
+    const alice = w.user("alice-id");
+    const inbox = await inboxFor(alice);
+    return { ...w, heard, alice, inbox };
+  }
+  const hook = (alice: Someone, id: string) => alice.api(`/inboxes/${id}/destinations`, "POST", { type: "webhook", config: { url: "https://hooks.example.com/in" } });
+
+  it("says once, to the owner, that a message arrived", async () => {
+    const w = await listening();
+    const sent = (await (await w.send(w.inbox.slug, w.inbox.key, { title: "Disk full" })).json()) as { id: string };
+    expect(w.heard).toEqual([expect.objectContaining({ kind: "message", account: "alice-id", inbox: { id: w.inbox.id, name: "Hooks" }, messageId: sent.id, fields: [["title", "Disk full"]] })]);
+  });
+
+  it("says that a relay failed only when nothing will try it again", async () => {
+    const w = await listening();
+    await hook(w.alice, w.inbox.id);
+    w.net.failHooks();
+    await w.send(w.inbox.slug, w.inbox.key, { a: 1 });
+    const failed = () => w.heard.filter((h) => h.kind === "relay_failed");
+    expect(failed()).toEqual([]);
+    await sweepRelays(w.env, Date.now() + 6 * 60_000);
+    expect(failed()).toEqual([]);
+    await sweepRelays(w.env, Date.now() + 40 * 60_000);
+    expect(failed()).toEqual([expect.objectContaining({ account: "alice-id" })]);
+  });
+
+  it("takes the message and relays it when telling fails", async () => {
+    const w = await listening();
+    w.extension.notify = async () => { throw new Error("no"); };
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    await hook(w.alice, w.inbox.id);
+    expect((await w.send(w.inbox.slug, w.inbox.key, { a: 1 })).status).toBe(201);
+    expect(w.net.calls.filter((c) => c.url.startsWith("https://hooks.example.com"))).toHaveLength(1);
   });
 });

@@ -38,6 +38,13 @@ export interface CloudflareLink {
   disconnect(env: Env): Promise<void>;
 }
 
+/** Something an account's owner may want to hear about at once. Test messages are never one. */
+export type Happened = { inbox: { id: string; name: string }; messageId: string; subject: string } & (
+  | { kind: "message"; fields: [string, string][] }
+  /** A relay has failed and nothing will try it again by itself. */
+  | { kind: "relay_failed"; relay: string }
+);
+
 export interface Extension {
   /** Who this request is signed in as. Signing in is the extension's job, with its own routes. */
   account(c: Context<{ Bindings: Env }>): Promise<Account | null>;
@@ -64,4 +71,6 @@ export interface Extension {
   page?(request: Request, env: Env): Promise<Response>;
   /** How many due retries one cron run may take. */
   retriesPerRun?: number;
+  /** Tells the account (`env.TENANT`) about something, for example on a phone. Runs after the sender is answered. */
+  notify?(env: Env, happened: Happened): Promise<void>;
 }

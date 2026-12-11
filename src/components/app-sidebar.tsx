@@ -1,7 +1,7 @@
 import { useEffect } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
-import { AlertTriangle, BarChart3, ChevronsUpDown, Inbox, LogOut, PanelLeftClose, PanelLeftOpen, Plus, Settings, ShieldAlert, SlidersHorizontal, Star, X, type LucideIcon } from "lucide-react";
+import { AlertTriangle, BarChart3, ChevronsUpDown, Inbox, LogOut, PanelLeftClose, PanelLeftOpen, Plus, Settings, ShieldAlert, SlidersHorizontal, Smartphone, Star, X, type LucideIcon } from "lucide-react";
 import { Sidebar, SidebarContent, SidebarFooter, SidebarHeader, SidebarMenu, SidebarMenuButton, SidebarMenuItem, SidebarRail, useSidebar } from "@/components/ui/sidebar";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
@@ -9,6 +9,7 @@ import { Identicon } from "@/components/identicon";
 import { InboxDot, inboxHue } from "@/components/inbox-dot";
 import { api, useInboxes, useSession } from "@/lib/api";
 import { kindMeta } from "@/lib/kinds";
+import { appSettings } from "@/lib/phone-app";
 import { pathFor, readPath, type View } from "@/lib/scope";
 import { useSignOut } from "@/lib/session";
 import { cn } from "@/lib/utils";
@@ -97,6 +98,13 @@ export function AppSidebar() {
   const who = session?.email ?? (session?.mode === "access" ? "Cloudflare Access" : "Owner");
   const whoSub = session?.mode === "accounts" ? (plan ? `${plan[0].toUpperCase()}${plan.slice(1)} plan` : " ") : `${window.location.host} · v${session?.version}`;
   const settings = pathname.startsWith("/settings");
+  const app = appSettings();
+  // In the rail, Account settings already is the cog, so this one is a phone.
+  const forApp = app && (
+    <Button variant="outline" className={cn("h-11 shrink-0 rounded-[10px]", rail ? "w-full px-0" : "w-11")} onClick={() => { setOpenMobile(false); app.postMessage("open"); }} aria-label="App settings" title="App settings">
+      {rail ? <Smartphone /> : <Settings />}
+    </Button>
+  );
 
   return (
     <Sidebar collapsible="icon">
@@ -149,12 +157,14 @@ export function AppSidebar() {
         <SidebarFooter className="gap-1.5 border-t p-3">
           <div className={cn("flex items-center gap-2.5 overflow-hidden", rail ? "px-0.5" : "px-1")}>
             <Identicon seed={session?.email ?? window.location.host} className="size-10" />
-            <span className={cn("flex min-w-0 flex-col whitespace-nowrap transition-opacity duration-250", rail && "opacity-0")}>
+            <span className={cn("flex min-w-0 flex-1 flex-col whitespace-nowrap transition-opacity duration-250", rail && "opacity-0")}>
               <span className="truncate font-semibold" title={who}>{who}</span>
               <span className="truncate text-xs text-muted-foreground">{whoSub}</span>
             </span>
+            {!rail && forApp}
           </div>
           <div className={cn("flex gap-1.5", rail && "flex-col")}>
+            {rail && forApp}
             <Button asChild variant="outline" className={cn("h-11 rounded-[10px] text-[13px]", rail ? "w-full px-0" : "min-w-0 flex-1", settings && "bg-muted font-semibold")}>
               <Link to="/settings" aria-label="Account settings" title="Account settings">{rail ? <Settings /> : "Account settings"}</Link>
             </Button>

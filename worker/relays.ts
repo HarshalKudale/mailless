@@ -16,6 +16,7 @@ import type { Received } from "./stored";
 import type { View } from "./view";
 import type { Rule } from "../shared/rules";
 import { emailRecipients, emailTargets } from "../shared/targets";
+import type { Happened } from "./extension";
 
 export const EMAIL_RELAY = "email";
 /** The wait before the next automatic try, by how many have been made. Nothing after the fourth. */
@@ -57,6 +58,15 @@ export interface RelayResult {
   error_code?: string;
   /** When the next automatic try is due, if there is one. */
   retry_at: number | null;
+}
+
+/** Passes it to the extension, if there is one that listens. Whatever happens there never gets in the way of relaying. */
+export async function tell(env: Env, happened: Happened): Promise<void> {
+  try {
+    await env.EXTENSION?.notify?.(env, happened);
+  } catch (e) {
+    console.error("notify failed", e);
+  }
 }
 
 /** Forwarding is on, there is an address switched on, and a sender to send from. */
@@ -190,6 +200,9 @@ async function runJob(env: Env, m: RelayMessage, p: Planned, mode: "auto" | "onc
       await env.DB.batch(writes);
     } catch (e) {
       console.error("couldn't record how a relay went", e);
+    }
+    if (!sent.success && !next && mode === "auto" && !m.isTest) {
+      await tell(env, { kind: "relay_failed", inbox: { id: m.inbox.id, name: m.inbox.name }, messageId: m.id, subject: m.view.subject, relay: p.type === "email" ? "Email" : p.name });
     }
     return { relay_id: p.relay_id, type: p.type, name: p.name, success: sent.success, status_code: sent.status_code, response_snippet: sent.response_snippet, error: sent.error, error_code: sent.error_code, retry_at: next };
   }
