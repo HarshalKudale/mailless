@@ -1,11 +1,25 @@
+import { useState } from "react";
+import { Navigate, useParams } from "react-router-dom";
+import { AnalyticsPanel, RANGES, type Range } from "@/components/analytics-panel";
 import { PageHeader } from "@/components/page-header";
-import { AnalyticsPanel } from "@/components/analytics-panel";
+import { Segmented } from "@/components/segmented";
+import { ThemeToggle } from "@/components/theme-toggle";
+import { useInboxes } from "@/lib/api";
 
 export default function Insights() {
+  const { inboxId } = useParams();
+  const [range, setRange] = useState<Range>("7d");
+  const { data, isFetching } = useInboxes();
+  const inbox = data?.inboxes.find((i) => i.id === inboxId);
+  if (inboxId && data && !inbox && !isFetching) return <Navigate to="/insights" replace />;
   return (
     <>
-      <PageHeader title="Insights" description="How much came in, what spam protection caught, and how email copies went." />
-      <AnalyticsPanel />
+      <PageHeader
+        title={`Insights · ${inbox?.name ?? "All inboxes"}`}
+        description="How much came in, what spam protection caught, and how email copies went."
+        actions={<><Segmented label="Time range" value={range} onChange={setRange} options={RANGES} /><ThemeToggle /></>}
+      />
+      <AnalyticsPanel range={range} inboxId={inboxId} />
     </>
   );
 }

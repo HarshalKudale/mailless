@@ -46,3 +46,12 @@ export function withJobs(recorded: RelayFields, jobs: Job[] = []): RelayFields {
 
 /** SQL for how a message's email relay stands: its job if it has one, else what was recorded on the message. */
 export const emailStateSql = (m: string) => `COALESCE((SELECT state FROM relay_jobs j WHERE j.message_id = ${m}.id AND j.relay_id = 'email'), ${m}.forward_status)`;
+
+/**
+ * SQL for whether any relay of a message is failing now: the email, a destination's job, or (for a message from before
+ * jobs, never retried) what was recorded on it.
+ */
+export const relayFailedSql = (m: string) =>
+  `(IFNULL(${emailStateSql(m)}, '') = 'failed'
+    OR EXISTS (SELECT 1 FROM relay_jobs j WHERE j.message_id = ${m}.id AND j.relay_id <> 'email' AND j.state = 'failed')
+    OR (instr(${m}.deliveries, '"status":"failed"') > 0 AND NOT EXISTS (SELECT 1 FROM relay_jobs j WHERE j.message_id = ${m}.id AND j.relay_id <> 'email')))`;

@@ -51,11 +51,10 @@ export default function App() {
         <Route element={<AppShell />}>
           <Route path="/" element={<Navigate to="/mail" replace />} />
           <Route path="/mail" element={<FirstRunGate><MailPage /></FirstRunGate>} />
-          <Route path="/mail/starred" element={<MailPage />} />
-          <Route path="/mail/spam" element={<MailPage />} />
           <Route path="/mail/inbox/:inboxId" element={<MailPage />} />
+          {["starred", "spam", "failed"].flatMap((view) => [`/mail/${view}`, `/mail/inbox/:inboxId/${view}`]).map((path) => <Route key={path} path={path} element={<MailPage />} />)}
           <Route path="/inboxes/:id" element={<InboxSettings />} />
-          <Route path="/insights" element={<Insights />} />
+          <Route path="/insights/:inboxId?" element={<Insights />} />
           <Route path="/settings" element={<SettingsPage />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Route>

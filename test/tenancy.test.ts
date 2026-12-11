@@ -103,7 +103,7 @@ describe("one account can't reach another's anything", () => {
   });
 
   it("while each still sees their own", async () => {
-    const { alice, bob, message } = await two();
+    const { w, alice, bob, message } = await two();
     expect((await alice.api("/messages")).text).toContain("AliceMarkerMessage");
     expect((await alice.api(`/messages/${message}`)).status).toBe(200);
     expect((await alice.api("/export")).body.total).toBe(1);
@@ -112,6 +112,10 @@ describe("one account can't reach another's anything", () => {
     expect(mine.text).toContain("bobs own");
     expect((await bob.api("/inboxes")).body.inboxes.map((i: { name: string }) => i.name)).toEqual(["Bob"]);
     expect((await bob.api("/analytics")).body.analytics.totals.total).toBe(1);
+    // Alice's failing relay is hers alone.
+    w.raw.prepare("UPDATE messages SET forward_status = 'failed' WHERE id = ?").run(message);
+    expect((await alice.api("/messages?folder=failed")).body.messages).toHaveLength(1);
+    expect((await bob.api("/messages?folder=failed")).body.messages).toHaveLength(0);
   });
 
   it("through the read API either: a key opens its own inbox only", async () => {

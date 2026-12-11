@@ -60,7 +60,7 @@ export function DataTree({ entries, links }: { entries: [string, unknown][]; lin
   const [raw, setRaw] = useState(false);
   const json = JSON.stringify(Object.fromEntries(entries), null, 2);
   return (
-    <section className="overflow-hidden rounded-lg border">
+    <section className="overflow-hidden rounded-[14px] border bg-card shadow-card">
       <div className="flex items-center gap-1 border-b px-2 py-1">
         <h3 className="mr-auto px-2 text-xs font-medium text-muted-foreground">Data</h3>
         <Button type="button" size="sm" variant={raw ? "ghost" : "secondary"} aria-pressed={!raw} onClick={() => setRaw(false)}>Tree</Button>

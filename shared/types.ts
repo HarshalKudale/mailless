@@ -107,6 +107,8 @@ export interface InboxWithStats extends Inbox {
     spam: number;
     /** Received messages whose email forward failed. */
     forward_failed: number;
+    /** Received messages with a relay (email or a destination) that is failing: what `folder=failed` lists. */
+    relay_failed: number;
     /** Chat / push destinations, and how many of the enabled ones failed their last delivery. */
     destinations: number;
     destination_failed: number;
@@ -276,6 +278,8 @@ export interface AnalyticsPoint {
   received: number;
   filtered: number;
   honeypot: number;
+  /** Messages of this bucket whose email copy was sent. */
+  forwarded: number;
 }
 
 export interface Analytics {
