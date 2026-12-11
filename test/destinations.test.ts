@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { normalizeFilters, saveFilterRules } from "../worker/filters";
 import { ingest } from "../worker/routes/ingest";
 import { migrate } from "../worker/schema";
 import { sha256Hex } from "../worker/crypto";
@@ -246,6 +247,7 @@ async function setup(opts: { filters?: unknown } = {}) {
   const e = { DB: d1 } as unknown as Env;
   raw.prepare(`INSERT INTO mappings (id, slug, name, mode, kind, filters, sender_email, sender_domain, receiver_email, verified_at, created_at, updated_at) VALUES ('I', 'slug', 'Alerts', 'server', 'webhook', ?, '', '', '', 0, 1, 1)`).run(JSON.stringify(opts.filters ?? {}));
   raw.prepare("INSERT INTO api_keys (id, mapping_id, name, scope, prefix, key_hash, created_at) VALUES ('k', 'I', 'k', 'send', 'cmfr_', ?, 1)").run(await sha256Hex("send-key"));
+  if (opts.filters) await saveFilterRules(d1, [{ id: "I", mode: "server", replyToField: "", filters: normalizeFilters(opts.filters) }]);
   let n = 0;
   const add = async (type: "discord" | "slack" | "ntfy", cfg: DestinationConfig, extra: { enabled?: number; rules?: unknown[] } = {}) => {
     const id = `d${++n}`;

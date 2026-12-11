@@ -123,7 +123,7 @@ export interface Original {
   messageId: string;
   body: Uint8Array | string;
   headers: Record<string, string>;
-  /** True when the body was rebuilt from the fields (an old message, or an inbox that only lets some fields through). */
+  /** True when the body was rebuilt from the fields (an old message that kept only its fields). */
   rebuilt: boolean;
 }
 

@@ -5,7 +5,7 @@
 import type { MessageStatus } from "../shared/types";
 import type { InternalInbox } from "./inboxes";
 import { cleanLine, cleanText, parseEntries, toFields, type Fields, type ParsedPayload } from "./payload";
-import { isEmail, shapeFields } from "./filters";
+import { isEmail } from "./filters";
 import { subjectFor } from "./mail";
 import { fullPayload } from "./storage";
 import { gunzipBase64 } from "../shared/gzip";
@@ -13,7 +13,7 @@ import { parseHeaders, unpackBody, type Received } from "./stored";
 import { bodyFromBucket, MissingBodyError } from "./bodies";
 import type { Env } from "./env";
 
-export type ViewInbox = Pick<InternalInbox, "name" | "subject_template" | "reply_to_field" | "honeypot_field" | "filters">;
+export type ViewInbox = Pick<InternalInbox, "name" | "subject_template" | "reply_to_field" | "honeypot_field">;
 
 /** What was recorded about the receipt. */
 export interface Receipt {
@@ -79,7 +79,8 @@ export async function viewOf(r: Received, inbox: ViewInbox, receipt: Receipt): P
   const hidden = new Set(["cf-turnstile-response", "_redirect"]);
   const trap = inbox.honeypot_field.toLowerCase();
   let fields = parsed.fields.filter(([k, v]) => !hidden.has(k.toLowerCase()) && !(k.toLowerCase() === trap && (receipt.status === "received" || !v)));
-  if (receipt.status === "received") fields = shapeFields(fields, inbox.filters);
+  // A field left blank is not listed. This is only how it is shown: what is stored, and what a webhook gets, is whole.
+  if (receipt.status === "received") fields = fields.filter(([, v]) => v !== "");
   const event = eventOf(r.headers, receipt.auth_via);
   let subject = receipt.error_code === "invalid_signature" ? "Signature check failed" : subjectFor(inbox, fields, event);
   if (receipt.is_test) subject = `[Test] ${subject}`;

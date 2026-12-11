@@ -36,16 +36,6 @@ export function cleanLine(v: string, max = 200): string {
   return v.replace(BAD_CHARS, "").replace(/\s+/g, " ").trim().slice(0, max);
 }
 
-export function stripTags(v: string): string {
-  let prev: string;
-  let out = v;
-  do {
-    prev = out;
-    out = out.replace(/<\/?[a-zA-Z!][^>]*>?/g, "");
-  } while (out !== prev);
-  return out;
-}
-
 export async function readCapped(req: Request, limit: number): Promise<Uint8Array> {
   const declared = Number(req.headers.get("content-length") ?? "0");
   if (declared > limit) throw new PayloadError(413, "payload_too_large", `Payload exceeds ${limit} bytes`);

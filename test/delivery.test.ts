@@ -144,13 +144,16 @@ describe("forwarding to a webhook", () => {
     expect(calls[0].headers).not.toHaveProperty("origin");
   });
 
-  it("sends only the allowed fields on when the inbox only lets some through", async () => {
+  it("sends everything on as it came, markup and all, whatever an inbox once asked to have removed", async () => {
     const calls = receiver();
-    const { post, hook } = await setup({ name: "Hooks", mode: "server", filters: { allowedFields: ["a"] } });
+    const { post, hook, open } = await setup({ name: "Hooks", mode: "server", filters: { allowedFields: ["a"], stripHtml: true } });
     await hook();
-    await post('{"a":"1","private":"2"}');
-    expect(JSON.parse(calls[0].body)).toEqual({ a: "1" });
-    expect(calls[0].headers["x-mailless-rebuilt"]).toBe("true");
+    const body = '{"a":"<b>1</b>","private":"2", "empty":""}';
+    const sent = await post(body);
+    expect(calls[0].body).toBe(body);
+    // The dashboard shows it all as written, leaving out only what was left blank.
+    expect((await open(sent.body.id)).message.payload).toEqual([["a", "<b>1</b>"], ["private", "2"]]);
+    expect(calls[0].headers).not.toHaveProperty("x-mailless-rebuilt");
   });
 
   it("stops a message that has been round too many times", async () => {

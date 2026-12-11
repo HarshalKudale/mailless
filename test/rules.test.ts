@@ -17,7 +17,8 @@ afterEach(() => vi.unstubAllGlobals());
 const envelope = (body: Record<string, unknown> = {}, more: Partial<Envelope> = {}): Envelope => ({
   header: { "user-agent": "curl/8", "x-github-event": "issues" },
   body,
-  meta: { content_type: "application/json", size_bytes: 42, country: "IN" },
+  fields: Object.values(body).map(String),
+  meta: { content_type: "application/json", size_bytes: 42, country: "IN", links: 0, ip: null, auth: null },
   raw: "please UNSUBSCRIBE me",
   ...more,
 });
@@ -78,7 +79,7 @@ describe("reading a message's fields", () => {
   });
 
   it("reads JSON, forms, text and GitHub's wrapped payload the same way", async () => {
-    const read = (text: string, type: string, headers: Record<string, string> = {}) => storedEnvelope({ bytes: new TextEncoder().encode(text), headers: { "content-type": type, ...headers } }, "signature", null);
+    const read = (text: string, type: string, headers: Record<string, string> = {}) => storedEnvelope({ bytes: new TextEncoder().encode(text), headers: { "content-type": type, ...headers } }, "signature", null, "");
     expect(readField(await read('{"a":{"b":1}}', "application/json"), "body.a.b")).toBe("1");
     expect(readField(await read("tag=a&tag=b", "application/x-www-form-urlencoded"), "body.tag")).toBe("a, b");
     const text = await read("hello", "text/plain");
@@ -89,13 +90,16 @@ describe("reading a message's fields", () => {
     expect(readField(wrapped, "body.action")).toBe("opened");
     const garbage = await read("{nope", "application/json");
     expect([readField(garbage, "body.a"), readField(garbage, "raw")]).toEqual([undefined, "{nope"]);
-    expect(readField(envelopeFrom({ entries: [], bytes: new Uint8Array(), headers: {}, country: null }), "meta.country")).toBeUndefined();
+    expect(readField(envelopeFrom({ entries: [], bytes: new Uint8Array(), headers: {}, country: null, ip: null, auth: null, trap: "" }), "meta.country")).toBeUndefined();
   });
 });
 
 // ---- through the Worker -------------------------------------------------------------------------
 
 const HOOK = "https://hooks.example.com/";
+
+/** An inbox that starts with no checks or spam rules of its own, so each test sees only the rules it makes. */
+const NONE = { maxLinks: null, maxFieldLength: 2 * 1024 * 1024 };
 
 async function setup(inboxBody: Record<string, unknown> = { name: "Hooks", mode: "server" }) {
   const { d1, raw } = sqliteD1();
@@ -112,7 +116,7 @@ async function setup(inboxBody: Record<string, unknown> = { name: "Hooks", mode:
     const r = await admin.request(path, { method, headers: { cookie, origin: "http://localhost", "content-type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) }, env, ctx);
     return { status: r.status, body: (await r.json()) as T };
   };
-  const made = (await dash("/inboxes", "POST", inboxBody)).body;
+  const made = (await dash("/inboxes", "POST", { ...inboxBody, filters: { ...NONE, ...(inboxBody.filters as object) } })).body;
   const inbox = made.inbox as { id: string; slug: string };
   const app = new Hono<{ Bindings: Env }>().route("/v1", ingest);
   const post = async (body: unknown, headers: Record<string, string> = {}) => {
@@ -170,7 +174,7 @@ describe("stage 1: drop", () => {
   });
 });
 
-describe("stage 2: spam and archive", () => {
+describe("stage 3: spam and archive", () => {
   it("keeps both out of the relays, spam in Spam and archived out of the way", async () => {
     const w = await setup();
     await w.hook("a");
@@ -229,7 +233,7 @@ describe("stage 2: spam and archive", () => {
   });
 });
 
-describe("stage 3: relay", () => {
+describe("stage 4: relay", () => {
   it("sends to those that take everything, adds those a rule sends to, and holding back wins", async () => {
     const w = await setup();
     const all = await w.hook("all");

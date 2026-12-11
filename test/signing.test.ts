@@ -263,12 +263,14 @@ describe("verified payloads aren't held to the limits meant for strangers", () =
     expect(await stored(raw)).toBe(form);
   });
 
-  it("filters on all of a big payload", async () => {
+  it("runs rules over all of a big payload", async () => {
     const { post, raw } = await setup("github", GH_SECRET);
     const big = JSON.stringify({ action: "opened", ...Object.fromEntries(Array.from({ length: 20 }, (_, i) => [`f${i}`, "word ".repeat(3000)])), tail: "x ".repeat(20_000) + "casino" });
     expect((await post(big, { "x-hub-signature-256": gh(GH_SECRET, big) })).status).toBe(200);
-    raw.prepare("UPDATE mappings SET filters = ?").run(JSON.stringify({ blockedKeywords: ["casino"] }));
-    expect((await post(big, { "x-hub-signature-256": gh(GH_SECRET, big) })).status).toBe(422);
+    raw.prepare(`INSERT INTO inbox_rules (id, inbox_id, stage, name, match_type, conditions_json, action_json, created_at)
+      SELECT 'r', id, 'categorize', 'Blocked words', 'all', '[{"field":"body.*","op":"contains","value":"casino"}]', '{"type":"spam"}', 1 FROM mappings`).run();
+    expect((await post(big, { "x-hub-signature-256": gh(GH_SECRET, big) })).status).toBe(200);
+    expect(raw.prepare("SELECT status FROM messages ORDER BY rowid DESC LIMIT 1").get()).toEqual({ status: "filtered" });
   });
 
   it("says that signing is off when a signed request arrives at an inbox that doesn't check signatures", async () => {

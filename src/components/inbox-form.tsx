@@ -1,15 +1,11 @@
 import { useState } from "react";
-import { ChevronDown, Globe, KeyRound, Loader2 } from "lucide-react";
-import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
+import { Globe, KeyRound, Loader2 } from "lucide-react";
 import { Input } from "@/components/ui/input";
-import { Textarea } from "@/components/ui/textarea";
-import { Switch } from "@/components/ui/switch";
 import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { InputGroup, InputGroupAddon, InputGroupInput, InputGroupText } from "@/components/ui/input-group";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { TagInput } from "@/components/tag-input";
-import { useDomains, useInstance, useResendDomains } from "@/lib/api";
+import { useDomains, useResendDomains } from "@/lib/api";
 import { DEFAULT_FILTERS, type Filters, type ForwardProvider, type Inbox, type InboxKind, type InboxMode, type MatchMode, type MatchRule } from "@shared/types";
 import { cn } from "@/lib/utils";
 
@@ -148,74 +144,6 @@ export function SenderSection({ d, set }: SectionProps) {
         </InputGroup>
         <FieldDescription>Copies come from <b>{senderEmail(d) || `${d.sender_local || "contact"}@your-domain`}</b>. Replying goes to the visitor.</FieldDescription>
       </Field>
-    </FieldGroup>
-  );
-}
-
-const lines = (s: string) => s.split("\n").map((x) => x.trim()).filter(Boolean);
-
-/** What a message must look like to be let in, whatever the rules say. */
-export function FiltersSection({ d, set }: SectionProps) {
-  const largest = useInstance().data?.instance.storage.max_message_bytes ?? 0;
-  const maxLength = largest > 64 * 1024 ? largest : 20000;
-  const f = d.filters;
-  const patch = (p: Partial<Filters>) => set({ filters: { ...f, ...p } });
-  // Folded away until needed, but never while one of them is doing something.
-  const [more, setMore] = useState(() => !!(f.allowedFields.length || f.blockedEmailDomains.length || f.allowedEmailDomains.length || f.blockedIps.length || f.requireValidReplyTo || !f.stripHtml));
-  return (
-    <FieldGroup>
-      <Field>
-        <FieldLabel>Required fields</FieldLabel>
-        <TagInput value={f.requiredFields} onChange={(v) => patch({ requiredFields: v })} placeholder="e.g. email, message" />
-        <FieldDescription>Messages without these are rejected.</FieldDescription>
-      </Field>
-      <Field>
-        <FieldLabel htmlFor="kw">Blocked words</FieldLabel>
-        <Textarea id="kw" rows={3} placeholder={"one per line, capitals don't matter\nviagra\ncrypto giveaway"} value={f.blockedKeywords.join("\n")} onChange={(e) => patch({ blockedKeywords: lines(e.target.value) })} />
-      </Field>
-      <div className="grid gap-4 sm:grid-cols-2">
-        <Field>
-          <FieldLabel htmlFor="maxlen">Max length per field</FieldLabel>
-          <Input id="maxlen" type="number" min={1} max={maxLength} value={f.maxFieldLength} onChange={(e) => patch({ maxFieldLength: Number(e.target.value) || 5000 })} />
-        </Field>
-        <Field>
-          <FieldLabel htmlFor="maxlinks">Max links in a message</FieldLabel>
-          <Input id="maxlinks" type="number" min={0} placeholder="unlimited" value={f.maxLinks ?? ""} onChange={(e) => patch({ maxLinks: e.target.value === "" ? null : Number(e.target.value) })} />
-        </Field>
-      </div>
-      {d.mode === "server" && <FieldDescription>Signed webhooks (GitHub and similar) skip the length and link limits.</FieldDescription>}
-      <Collapsible open={more} onOpenChange={setMore}>
-        <CollapsibleTrigger className="group flex items-center gap-1.5 text-sm font-medium text-muted-foreground hover:text-foreground">
-          <ChevronDown className="size-4 transition-transform group-data-[state=closed]:-rotate-90" /> More filters
-        </CollapsibleTrigger>
-        <CollapsibleContent className="pt-4">
-          <FieldGroup>
-            <Field>
-              <FieldLabel>Only keep these fields</FieldLabel>
-              <TagInput value={f.allowedFields} onChange={(v) => patch({ allowedFields: v })} placeholder="empty = keep all" />
-              <FieldDescription>Everything else is dropped.</FieldDescription>
-            </Field>
-            <div className="grid gap-4 sm:grid-cols-2">
-              <Field>
-                <FieldLabel htmlFor="bed">Blocked email domains</FieldLabel>
-                <Textarea id="bed" rows={3} placeholder={"mailinator.com\nexample.org"} value={f.blockedEmailDomains.join("\n")} onChange={(e) => patch({ blockedEmailDomains: lines(e.target.value) })} />
-              </Field>
-              <Field>
-                <FieldLabel htmlFor="aed">Only allow email domains</FieldLabel>
-                <Textarea id="aed" rows={3} placeholder="empty = any domain" value={f.allowedEmailDomains.join("\n")} onChange={(e) => patch({ allowedEmailDomains: lines(e.target.value) })} />
-              </Field>
-            </div>
-            <Field>
-              <FieldLabel htmlFor="bip">Blocked IP addresses</FieldLabel>
-              <Textarea id="bip" rows={2} placeholder="one per line" value={f.blockedIps.join("\n")} onChange={(e) => patch({ blockedIps: lines(e.target.value) })} />
-            </Field>
-            <div className="space-y-3 rounded-lg border p-3">
-              <label className="flex items-center justify-between gap-4 text-sm"><span><b>Remove formatting</b><span className="block text-xs text-muted-foreground">Strip HTML tags from messages.</span></span><Switch checked={f.stripHtml} onCheckedChange={(v) => patch({ stripHtml: v })} /></label>
-              <label className="flex items-center justify-between gap-4 text-sm"><span><b>Require a real sender email</b><span className="block text-xs text-muted-foreground">Reject messages without one.</span></span><Switch checked={f.requireValidReplyTo} onCheckedChange={(v) => patch({ requireValidReplyTo: v })} /></label>
-            </div>
-          </FieldGroup>
-        </CollapsibleContent>
-      </Collapsible>
     </FieldGroup>
   );
 }

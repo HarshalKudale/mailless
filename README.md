@@ -51,14 +51,14 @@ Three ways in, for a server inbox (all under **Connect**):
 
 - **Failed signatures are kept.** The sender gets a `401`, and the attempt is stored in **Spam** as "Signature failed" with the reason (mismatch, malformed header, stale timestamp), so you can see why a webhook isn't arriving. What's kept is unverified and never relayed; at most 30 per inbox per hour are stored. Requests with no credentials at all, or a wrong API key, are refused without being stored.
 - **GitHub:** turn on signed webhooks under **Connect → GitHub or similar**, then in GitHub: Settings → Webhooks → Payload URL = the inbox address, Secret = the one MailLess generated (not a send key). Either content type works. GitHub's signature has no timestamp, so a captured request could be replayed.
-- **Limits don't apply to verified payloads:** a request with a valid signature skips *max length per field* and *max links* (a GitHub payload carries dozens of links). The other filters and the rate limits still apply, and they see the whole payload.
+- **Limits don't apply to verified payloads:** the length and link rules an inbox starts with leave out requests with a valid signature (`meta.auth` is not `signature`), since a GitHub payload carries dozens of links. Other rules and the rate limits still apply, and they see the whole payload.
 - **Standard Webhooks:** the sender sends `webhook-id`, `webhook-timestamp` and `webhook-signature` (`v1,<base64>`); requests older than 5 minutes are refused. Paste the `whsec_…` secret your provider gave you, or let MailLess generate one.
 - **Stripe:** choose *Stripe*, add the inbox address as an endpoint in Stripe and paste the `whsec_…` secret Stripe shows. Requests older than 5 minutes are refused.
 - **Razorpay and others:** choose *HMAC-SHA256*. The hex HMAC of the raw body is read from `X-Razorpay-Signature`, `X-Signature-256`, `X-Signature` or `X-Webhook-Signature`. Like GitHub's, it has no timestamp.
 
 ## Kinds of inbox
 
-When you create an inbox you say what it is for. The kind starts you off with sensible settings and decides how messages look; you can change the kind later without touching any of your filters.
+When you create an inbox you say what it is for. The kind starts you off with sensible settings and decides how messages look; you can change the kind later without touching any of your rules.
 
 | Kind | Starts with | The list shows |
 | --- | --- | --- |
@@ -74,18 +74,24 @@ Under an inbox's **Rules** tab. A rule looks at the request itself, so it works 
 | --- | --- | --- |
 | `header.*` | an HTTP header, by name | `header.x-github-event`, `header.user-agent` |
 | `body.*` | a field of a JSON or form body, nested ones by dots | `body.email`, `body.repository.name` |
-| `meta.*` | `country`, `content_type`, `size_bytes` | `meta.country` |
+| `meta.*` | `country`, `content_type`, `size_bytes`, `links` (how many web addresses the fields hold), `ip`, `auth` | `meta.links` is greater than `3` |
 | `raw` | the body as text | `raw` contains `unsubscribe` |
 
-Compare with *equals, does not equal, contains, does not contain, starts with, ends with, exists, does not exist, is greater than, is less than*. Text ignores capitals. **A field the message doesn't have never matches, except with *does not exist*.** There are no regular expressions or scripts.
+`body.*` means any field. Compare with *equals, does not equal, contains, does not contain, starts with, ends with, does not end with, exists, does not exist, is missing or empty, is not an email address, is longer than, is greater than, is less than*. Text ignores capitals, and a value can be a list, one per line, meaning any of them. **A field the message doesn't have never matches, except with *does not exist* and *is missing or empty*.** There are no regular expressions or scripts.
 
-Rules run in three stages:
+A message goes through five steps:
 
-1. **Drop.** The message is never saved, counted or relayed, and cannot be recovered. The sender sees the usual success (or a 403, your choice). The inbox only counts how many were dropped.
-2. **Spam or archive.** Saved, never relayed. Spam can be moved back; an archived message is kept for the record, already read.
-3. **Relay.** Each relay takes *every message* or *only by rule*. A rule can send to relays or hold messages back from them, and holding back wins.
+1. **The connection.** The key or signature (so nobody can pose as your sender), or on a website form **Who can post** (the allowed websites and Turnstile), and the rate limits. This always runs first.
+2. **Drop.** The message is never saved, counted or relayed, and cannot be recovered. The sender sees the usual success (or a 403, your choice). The inbox only counts how many were dropped.
+3. **Checks.** Is what the inbox asks for there: required fields or headers, a real email address, lengths. A match turns the message away with a 422 and your wording, and keeps a copy in Spam.
+4. **Spam or archive.** Saved, never relayed. Spam can be moved back; an archived message is kept for the record, already read.
+5. **Relay.** Each relay takes *every message* or *only by rule*. A rule can send to relays or hold messages back from them, and holding back wins. A relay that fails is retried.
 
-Drop and spam/archive rules are checked top to bottom and the first match decides. Every matching relay rule applies. **Test on recent messages** shows which of the last 20 stored messages a rule would match (headers that carry secrets are never stored, so a rule that reads one can't be tried this way). On a website form, **Who can post** (the allowed websites and Turnstile) is listed as the first rule: it always runs before the others and can't be switched off. Keys, signatures and rate limits are checked before any rule too.
+Drop, check and spam/archive rules are checked top to bottom and the first match decides. Every matching relay rule applies. **Test on recent messages** shows which of the last 20 stored messages a rule would match (the sender's address and headers that carry secrets are never stored, so a rule that reads one can't be tried this way).
+
+**MailLess never changes a message.** It is stored as it arrived and a webhook gets exactly that. The dashboard, email and chat show it readably, with markup shown as plain text.
+
+> **Upgrading:** an inbox's old filter settings turn into check and spam rules on their own. *Only keep these fields* and *Remove formatting* are gone: if you relied on the first to keep something from a webhook, that webhook now gets the whole body. Words, links, domains and IP addresses that used to be refused with a 422 are now accepted and kept in Spam.
 
 ## Relays
 
@@ -100,7 +106,7 @@ Under an inbox's **Relays** tab. Email addresses (up to 10), plus up to 5 others
 ### Webhook relays
 
 - A **webhook** gets the request as it arrived: the same bytes, with its headers (including the sender's signature headers, so your endpoint can check them itself), plus `X-MailLess-Message-Id` and, if you set a secret, `X-MailLess-Signature: sha256=<hex HMAC-SHA256 of the body>`. A website form is relayed as it was posted (form-encoded stays form-encoded). Keys, cookies and other credentials are never stored, so they are never passed on.
-- The body is **rebuilt as JSON** (marked `X-MailLess-Rebuilt: true`) in two cases: the inbox has an *allowed fields* filter, so that only those fields leave, or the message was received before requests were stored whole.
+- The body is **rebuilt as JSON** (marked `X-MailLess-Rebuilt: true`) only for a message received before requests were stored whole.
 - A message that has already been relayed 3 times between MailLess inboxes is not sent on again.
 
 ## What is stored
@@ -139,7 +145,7 @@ Each message is stored **once**: the request body as it arrived, and its headers
 - **Rules** that drop, mark as spam, archive or route, on any header or body field.
 - **Relays** under each inbox's **Relays** tab: email (Cloudflare Email or Resend), webhooks, chat and push, with automatic retries.
 - **Ingest API**: JSON, `application/x-www-form-urlencoded`, `multipart/form-data` (a plain HTML `<form>` works) or `text/plain`.
-- **Spam protection**: honeypot, Turnstile, origin allow-list, rate limits, daily cap and content filters. Blocked messages go to **Spam**, not to you.
+- **Spam protection**: honeypot, Turnstile, origin allow-list, rate limits, a daily cap, and check and spam rules. Blocked messages go to **Spam**, not to you.
 - **Insights**: volume over time, what was blocked, how email copies went, top websites and countries.
 - Light and dark mode.
 
@@ -268,7 +274,7 @@ curl -X POST https://YOUR-WORKER.workers.dev/v1/in/INBOX_ID \
 ### Responses
 
 `201 {"ok":true,"id":"…"}` (the message is in the inbox; `200` on `/v1/send`) · `401` bad key · `403` origin/paused/Turnstile · `404` unknown inbox · `413/415` bad payload ·
-`422 {"error":{"code","message"}}` filter rejected (validation messages are safe to show users) · `429` rate/daily limit (+`Retry-After`).
+`422 {"error":{"code","message"}}` turned away by a check (the message is the check's own, safe to show users) · `429` rate/daily limit (+`Retry-After`).
 A failed email copy is **not** an error here: the message is stored and you see it in the dashboard.
 
 In the dashboard, the visitor's `name` field becomes the sender, their email (the *Visitor email field*, `email` by default) becomes the reply address, and a field called `message` (or `body`, `comments`…) is shown as the text, with every other field listed under it.
@@ -284,8 +290,7 @@ Public form endpoints can't be made "secret" — anything in a browser can be co
 | **Spam trap** (a hidden field, kept as a spam rule) | Naive form-filling bots (they get a fake success; it's stored, never relayed) | browser |
 | **Cloudflare Turnstile** (per-inbox secret) | Scripts that copied the endpoint from dev tools — the only control that does | browser |
 | **Rate limits** — at the edge (300 a minute per inbox, and per visitor on website forms; counted per Cloudflare location), per visitor/key, and a daily cap | Floods | both |
-| **Rules** — drop, spam or archive on any header or body field | Whatever you can describe | both |
-| **Checks** (Settings) — required/allowed fields, max length, max links, keywords, email-domain and IP blocklists | Spam content | both |
+| **Rules** — drop, check, spam or archive on any header or body field: required fields, lengths, links, words, email domains, IP addresses | Junk, and anything else you can describe | both |
 | **Sanitisation** | Header injection (CR/LF stripped from subject/names), HTML injection (every value escaped in relayed email, rendered as plain text in the dashboard), prototype pollution, oversized bodies (64 KiB / 50 fields), bidi/control characters | both |
 | **Relayed email: From = your domain, submitter in Reply-To** | DMARC failures / spoofing | both |
 | **Verified recipients (Workers Free)** | Relaying email to an address you don't control: Cloudflare only sends to addresses whose owner clicked its verification link | both |
@@ -335,7 +340,7 @@ Locally, `send_email` is simulated: nothing is delivered. Wrangler prints each r
 ## Layout
 
 ```
-worker/      Hono Worker: ingest, admin API, auth, filters, relays and retries, accounts, storage, self-migrating schema
+worker/      Hono Worker: ingest, admin API, auth, rules, relays and retries, accounts, storage, self-migrating schema
 src/         React mail client (Vite, Tailwind v4, shadcn/ui, Recharts, TanStack Query)
 shared/      Types shared by both
 migrations/  D1 schema v1 (later versions are in worker/schema.ts: they have to inspect the tables first)

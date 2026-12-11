@@ -4,6 +4,7 @@
 import type { MatchMode, MatchRule } from "../shared/types";
 import { MAX_CONDITIONS, type Condition } from "../shared/rules";
 import { storedRules } from "./match";
+import { normalizeFilters, saveFilterRules } from "./filters";
 
 interface Group { match_type: "all" | "any"; conditions: Condition[] }
 
@@ -106,4 +107,14 @@ export async function convertToRules(db: D1Database): Promise<void> {
       db.prepare("UPDATE destinations SET rules = '[]', routing_mode = ? WHERE id = ?").bind(made.mode, d.id),
     ]);
   }
+}
+
+/** Version 15: what each inbox's filter settings did, as rules. The settings are left stored and are not read again. */
+export async function filtersToRules(db: D1Database): Promise<void> {
+  const rows = (await db.prepare("SELECT id, mode, reply_to_field, filters FROM mappings").all<{ id: string; mode: string; reply_to_field: string | null; filters: string | null }>()).results;
+  await saveFilterRules(db, rows.map((m) => {
+    let stored: unknown = {};
+    try { stored = JSON.parse(m.filters || "{}"); } catch { /* the defaults */ }
+    return { id: m.id, mode: m.mode === "server" ? "server" : "browser", replyToField: m.reply_to_field ?? "", filters: normalizeFilters(stored) };
+  }));
 }

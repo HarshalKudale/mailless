@@ -10,11 +10,13 @@ export type WorkersPlan = "free" | "paid";
 /** `auto` follows what Cloudflare reports for the connected token; `free`/`paid` are a manual override. */
 export type WorkersPlanSetting = "auto" | WorkersPlan;
 
+/**
+ * What a new inbox can be given to start from. Each setting becomes a check or a spam rule when the inbox is made, and
+ * means nothing after that.
+ */
 export interface Filters {
   /** Fields that must be present and non-empty, otherwise the submission is rejected (422). */
   requiredFields: string[];
-  /** If non-empty, every other field is dropped before sending. */
-  allowedFields: string[];
   /** Per-field maximum length (characters). Longer values are rejected. */
   maxFieldLength: number;
   /** Max number of links (http/https/www) across all fields. null = unlimited. */
@@ -27,23 +29,27 @@ export interface Filters {
   allowedEmailDomains: string[];
   /** Visitor IPs that are always rejected. */
   blockedIps: string[];
-  /** Strip HTML tags from every value (values are always escaped when forwarded by email either way). */
-  stripHtml: boolean;
   /** Require the reply-to field to be present and a valid email address. */
   requireValidReplyTo: boolean;
 }
 
 export const DEFAULT_FILTERS: Filters = {
   requiredFields: [],
-  allowedFields: [],
   maxFieldLength: 5000,
   maxLinks: 3,
   blockedKeywords: [],
   blockedEmailDomains: [],
   allowedEmailDomains: [],
   blockedIps: [],
-  stripHtml: true,
   requireValidReplyTo: false,
+};
+
+/**
+ * What an inbox's `filters` reads as: they are rules now. Still in the answer for the phone app, which expects it,
+ * along with the two settings that used to change messages, switched off.
+ */
+export const NO_FILTERS: Filters & { allowedFields: string[]; stripHtml: boolean } = {
+  ...DEFAULT_FILTERS, maxLinks: null, allowedFields: [], stripHtml: false,
 };
 
 /**

@@ -5,6 +5,7 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Segmented } from "@/components/segmented";
 import { choiceTile, settingsButton, settingsField } from "@/components/settings-panel";
@@ -12,7 +13,7 @@ import { Drawer } from "@/components/inbox/drawer";
 import type { Target } from "@/components/inbox/targets";
 import { api, useApiMutation } from "@/lib/api";
 import { cn } from "@/lib/utils";
-import { conditionProblem, MAX_CONDITIONS, OP_LABELS, RULE_OPS, valued, type Condition, type Rule, type RuleAction, type RuleStage, type RuleTest } from "@shared/rules";
+import { conditionProblem, MAX_CONDITIONS, MAX_MESSAGE, OP_LABELS, RULE_OPS, takesList, valued, type Condition, type Rule, type RuleAction, type RuleStage, type RuleTest } from "@shared/rules";
 
 export interface RuleDraft {
   id: string | null;
@@ -21,6 +22,8 @@ export interface RuleDraft {
   match_type: "all" | "any";
   conditions: Condition[];
   sort: "spam" | "archive";
+  /** What a check tells the sender. */
+  message: string;
   relay: "route_to" | "suppress";
   ids: string[];
   every: boolean;
@@ -30,7 +33,7 @@ export interface RuleDraft {
 const empty = (): Condition => ({ field: "", op: "contains", value: "" });
 
 export const blankRule = (stage: RuleStage, preset: Partial<RuleDraft> = {}): RuleDraft => ({
-  id: null, stage, name: "", match_type: "all", conditions: [empty()], sort: "spam", relay: "route_to", ids: [], every: false, confirmed: false, ...preset,
+  id: null, stage, name: "", match_type: "all", conditions: [empty()], sort: "spam", message: "", relay: "route_to", ids: [], every: false, confirmed: false, ...preset,
 });
 
 export function draftOf(r: Rule): RuleDraft {
@@ -38,6 +41,7 @@ export function draftOf(r: Rule): RuleDraft {
   return blankRule(r.stage, {
     id: r.id, name: r.name, match_type: r.match_type, conditions: r.conditions,
     ...(a.type === "spam" || a.type === "archive" ? { sort: a.type } : {}),
+    ...(a.type === "reject" ? { message: a.message } : {}),
     ...(a.type === "route_to" || a.type === "suppress" ? { relay: a.type, ids: a.target_ids } : {}),
     every: a.type === "suppress" && !!a.all,
     confirmed: r.stage === "drop", // it was confirmed when it was made
@@ -46,11 +50,12 @@ export function draftOf(r: Rule): RuleDraft {
 
 function actionFrom(d: RuleDraft): RuleAction {
   if (d.stage === "drop") return { type: "drop" };
+  if (d.stage === "check") return { type: "reject", message: d.message.trim() };
   if (d.stage === "categorize") return { type: d.sort };
   return d.relay === "suppress" ? { type: "suppress", target_ids: d.every ? [] : d.ids, all: d.every } : { type: "route_to", target_ids: d.ids };
 }
 
-const TITLES: Record<RuleStage, string> = { drop: "drop rule", categorize: "spam or archive rule", relay: "relay rule" };
+const TITLES: Record<RuleStage, string> = { drop: "drop rule", check: "check", categorize: "spam or archive rule", relay: "relay rule" };
 
 /** The draft as it was when typing last paused, so a test isn't asked for on every key. */
 function usePaused<T>(value: T, ms = 350): T {
@@ -91,14 +96,14 @@ export function RuleDrawer({ inboxId, initial, targets, onClose }: { inboxId: st
   };
 
   const ready = d.conditions.length > 0 && d.conditions.every((x) => !conditionProblem(x));
-  const hasAction = d.stage === "drop" ? d.confirmed : d.stage === "categorize" || (d.relay === "suppress" && d.every) || d.ids.some((id) => targets.some((t) => t.id === id));
+  const hasAction = d.stage === "drop" ? d.confirmed : d.stage === "check" || d.stage === "categorize" || (d.relay === "suppress" && d.every) || d.ids.some((id) => targets.some((t) => t.id === id));
   const results = test.data?.results ?? [];
   const unsaved = test.data?.unsaved ?? [];
   const summary = !ready ? "Finish the condition"
     : test.isFetching || !test.data ? "Testing…"
     : !results.length ? ""
     : results.every((r) => r.match === null) ? "Can’t be tested"
-    : `${results.filter((r) => r.match).length} of ${results.length} would match`;
+    : `${results.filter((r) => r.match).length} of ${results.length} would ${d.stage === "check" ? "be turned away" : "match"}`;
 
   const paths = test.data?.fields ?? [];
   const typed = picking === null ? "" : (d.conditions[picking]?.field.trim().toLowerCase() ?? "");
@@ -128,13 +133,15 @@ export function RuleDrawer({ inboxId, initial, targets, onClose }: { inboxId: st
           return (
             <div key={i} className="flex flex-col gap-1.5">
               <div className="flex flex-wrap gap-1.5">
-                <Input className={cn(field, "flex-[2_1_11rem] font-mono text-[12.5px]")} value={x.field} aria-label="Field" placeholder="body.email" autoComplete="off" spellCheck={false} aria-invalid={!!problem}
+                <Input className={cn(field, "flex-[2_1_13rem] font-mono text-[12.5px]")} value={x.field} aria-label="Field" placeholder="body.email" autoComplete="off" spellCheck={false} aria-invalid={!!problem}
                   onChange={(e) => { change(i, { field: e.target.value }); setPicking(i); }} onFocus={() => setPicking(i)} onKeyDown={(e) => { if (e.key === "Escape" && picking === i) { e.stopPropagation(); setPicking(null); } }} />
                 <Select value={x.op} onValueChange={(op) => change(i, { op: op as Condition["op"] })}>
                   <SelectTrigger className={cn(field, "h-11! flex-[1_1_9rem]")} aria-label="Operator" onFocus={() => setPicking(null)}><SelectValue /></SelectTrigger>
                   <SelectContent>{RULE_OPS.map((op) => <SelectItem key={op} value={op}>{OP_LABELS[op]}</SelectItem>)}</SelectContent>
                 </Select>
-                {valued(x.op) && <Input className={cn(field, "flex-[1_1_7rem]")} value={x.value} aria-label="Value" placeholder="value" onFocus={() => setPicking(null)} onChange={(e) => change(i, { value: e.target.value })} />}
+                {valued(x.op) && (takesList(x.op)
+                  ? <Textarea className={cn(field, "h-auto max-h-40 min-h-11 flex-[1_1_7rem] field-sizing-fixed resize-none py-2.5")} rows={Math.min(6, x.value.split("\n").length)} value={x.value} aria-label="Value" placeholder="value" spellCheck={false} onFocus={() => setPicking(null)} onChange={(e) => change(i, { value: e.target.value })} />
+                  : <Input className={cn(field, "flex-[1_1_7rem]")} value={x.value} aria-label="Value" placeholder="number" inputMode="numeric" onFocus={() => setPicking(null)} onChange={(e) => change(i, { value: e.target.value })} />)}
                 <Button variant="ghost" size="icon" className="size-11 text-muted-foreground" aria-label="Remove condition" disabled={d.conditions.length === 1} onClick={() => { set({ conditions: d.conditions.filter((_, j) => j !== i) }); setPicking(null); }}><X /></Button>
               </div>
               {problem && <p className="text-[13px] text-destructive">{problem}</p>}
@@ -159,7 +166,7 @@ export function RuleDrawer({ inboxId, initial, targets, onClose }: { inboxId: st
           <Button variant="ghost" className={settingsButton} onClick={() => setPicking(picking === null ? d.conditions.length - 1 : null)}>Browse fields</Button>
         </div>
         {picking !== null && test.data && !paths.length && <p className="text-[13px] text-muted-foreground">No stored messages yet, so there are no fields to choose from. Type one, such as body.email.</p>}
-        <p className="text-[13px] text-muted-foreground">A field the message doesn’t have never matches, except with “does not exist”.</p>
+        <p className="text-[13px] text-muted-foreground">One value per line matches any of them, and body.* means any field. A field the message doesn’t have never matches, except with “does not exist” and “is missing or empty”.</p>
       </div>
 
       <div className="flex flex-col gap-2.5">
@@ -168,6 +175,12 @@ export function RuleDrawer({ inboxId, initial, targets, onClose }: { inboxId: st
           <label className="flex cursor-pointer items-start gap-3 rounded-xl border border-destructive/60 bg-destructive/6 p-3.5">
             <Checkbox className="mt-0.5 size-[18px]" checked={d.confirmed} onCheckedChange={(v) => set({ confirmed: v === true })} />
             <span><span className="block font-semibold">Discard it</span><span className="text-[13px] text-muted-foreground">Dropped messages are never saved and cannot be recovered.</span></span>
+          </label>
+        )}
+        {d.stage === "check" && (
+          <label className="flex flex-col gap-1.5 font-medium">Turn it away and tell the sender
+            <Input className={settingsField} value={d.message} maxLength={MAX_MESSAGE} onChange={(e) => set({ message: e.target.value })} placeholder={'"email" is required'} />
+            <span className="text-[13px] font-normal text-muted-foreground">Sent with a 422 error, which a website form can show to the visitor. A copy is kept in Spam.</span>
           </label>
         )}
         {d.stage === "categorize" && (
@@ -213,7 +226,7 @@ export function RuleDrawer({ inboxId, initial, targets, onClose }: { inboxId: st
             <div key={r.id} className={cn("flex items-center gap-2.5 border-t px-3.5 py-2", ready && r.match === false && "opacity-65")}>
               <span className={cn("size-[7px] shrink-0 rounded-full", hit ? "bg-ok" : "bg-border")} />
               <div className="min-w-0 flex-1"><div className="truncate">{r.title || "(empty message)"}</div>{ready && r.why && <div className="truncate text-[13px] text-muted-foreground">{r.why}</div>}</div>
-              <span className={cn("shrink-0 text-xs font-semibold", hit ? "text-ok" : "text-muted-foreground")}>{!ready ? "" : r.match === null ? "Can’t tell" : hit ? "Matches" : "No"}</span>
+              <span className={cn("shrink-0 text-xs font-semibold", hit ? "text-ok" : "text-muted-foreground")}>{!ready ? "" : r.match === null ? "Can’t tell" : d.stage === "check" ? (hit ? "Turned away" : "Passes") : hit ? "Matches" : "No"}</span>
             </div>
           );
         })}

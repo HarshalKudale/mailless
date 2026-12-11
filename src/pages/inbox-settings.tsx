@@ -25,8 +25,8 @@ const ALIASES: Record<string, string> = { relay: "relays", forwarding: "relays",
 
 /** What the Settings tab saves. Rules and relays save themselves, so none of theirs is sent from here. */
 function editable(d: Draft) {
-  const { name, description, kind, subject_template, reply_to_field, filters, rate_limit_max, rate_limit_window, daily_limit, retention_days } = draftToBody(d);
-  return { name, description, kind, subject_template, reply_to_field, filters, rate_limit_max, rate_limit_window, daily_limit, retention_days };
+  const { name, description, kind, subject_template, reply_to_field, rate_limit_max, rate_limit_window, daily_limit, retention_days } = draftToBody(d);
+  return { name, description, kind, subject_template, reply_to_field, rate_limit_max, rate_limit_window, daily_limit, retention_days };
 }
 
 export default function InboxSettings() {

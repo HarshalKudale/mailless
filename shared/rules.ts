@@ -1,19 +1,24 @@
 // An inbox's rules, and how they are read. Every request is looked at the same way, whatever sent it:
 //   header.*  HTTP headers, by lowercase name
-//   body.*    the fields of a JSON or form body, nested ones by dots (body.repository.name)
-//   meta.*    content_type, size_bytes, country
+//   body.*    the fields of a JSON or form body, nested ones by dots (body.repository.name); `body.*` itself is any field
+//   meta.*    content_type, size_bytes, country, links (how many web addresses the fields hold), ip, auth
 //   raw       the body as text
-// A field a message doesn't have matches nothing but "does not exist", so a rule written for a form never catches a webhook.
+// A field a message doesn't have matches nothing but "does not exist" and "is missing or empty", so a rule written for a
+// form never catches a webhook. Rules only look: nothing in a message is ever changed.
 
-export const RULE_STAGES = ["drop", "categorize", "relay"] as const;
+import { isEmail } from "./email";
+
+/** In the order they run. */
+export const RULE_STAGES = ["drop", "check", "categorize", "relay"] as const;
 export type RuleStage = (typeof RULE_STAGES)[number];
 
-export const RULE_OPS = ["equals", "not_equals", "contains", "not_contains", "starts_with", "ends_with", "exists", "not_exists", "gt", "lt"] as const;
+export const RULE_OPS = ["equals", "not_equals", "contains", "not_contains", "starts_with", "ends_with", "not_ends_with", "exists", "not_exists", "blank", "not_email", "longer_than", "gt", "lt"] as const;
 export type RuleOp = (typeof RULE_OPS)[number];
 
 export const OP_LABELS: Record<RuleOp, string> = {
   equals: "equals", not_equals: "does not equal", contains: "contains", not_contains: "does not contain", starts_with: "starts with", ends_with: "ends with",
-  exists: "exists", not_exists: "does not exist", gt: "is greater than", lt: "is less than",
+  not_ends_with: "does not end with", exists: "exists", not_exists: "does not exist", blank: "is missing or empty", not_email: "is not an email address",
+  longer_than: "is longer than", gt: "is greater than", lt: "is less than",
 };
 
 export interface Condition { field: string; op: RuleOp; value: string }
@@ -21,6 +26,8 @@ export interface Condition { field: string; op: RuleOp; value: string }
 /** A relay target's id: an email address as `email:<address>`, or a destination's id. */
 export type RuleAction =
   | { type: "drop" }
+  /** Turned away, with this said to the sender. */
+  | { type: "reject"; message: string }
   | { type: "spam" }
   | { type: "archive" }
   | { type: "route_to"; target_ids: string[] }
@@ -42,9 +49,18 @@ export interface Rule {
 export const MAX_CONDITIONS = 10;
 export const MAX_RULES_PER_STAGE = 20;
 export const MAX_VALUE = 200;
+/** A list value, one per line, meaning any of them. */
+export const MAX_LINES = 500;
+export const MAX_LIST = 60_000;
 export const MAX_PATH = 200;
+export const MAX_MESSAGE = 200;
+export const ANY_FIELD = "body.*";
 
-export const valued = (op: RuleOp): boolean => op !== "exists" && op !== "not_exists";
+export const valued = (op: RuleOp): boolean => op !== "exists" && op !== "not_exists" && op !== "blank" && op !== "not_email";
+export const numeric = (op: RuleOp): boolean => op === "gt" || op === "lt" || op === "longer_than";
+export const takesList = (op: RuleOp): boolean => valued(op) && !numeric(op);
+/** Held by every value, not just one: "any field does not contain x" would be true of nearly everything. */
+const NEGATED: ReadonlySet<RuleOp> = new Set(["not_equals", "not_contains", "not_ends_with"]);
 
 const PATH = /^(raw|(header|body|meta)\..+)$/;
 
@@ -55,8 +71,11 @@ export function conditionProblem(c: Condition): string | null {
   if (field.length > MAX_PATH || !PATH.test(field)) return `"${field}" isn't a field. Start with body., header. or meta., or use raw.`;
   if (!RULE_OPS.includes(c.op)) return "Choose how to compare.";
   if (!valued(c.op)) return null;
-  if (c.value.length > MAX_VALUE) return `A value can be at most ${MAX_VALUE} characters.`;
-  if ((c.op === "gt" || c.op === "lt") && number(c.value) === null) return `Give a number for ${field}.`;
+  if (takesList(c.op)) {
+    const lines = c.value.split("\n");
+    if (lines.length > MAX_LINES || c.value.length > MAX_LIST) return `That is too long a list: at most ${MAX_LINES} lines.`;
+    if (lines.some((line) => line.length > MAX_VALUE)) return `A value can be at most ${MAX_VALUE} characters.`;
+  } else if (number(c.value) === null) return `Give a number for ${field}.`;
   // "equals" and "does not equal" may compare with nothing; the others would match everything.
   if (!c.value.trim() && c.op !== "equals" && c.op !== "not_equals") return `Give a value for ${field}.`;
   return null;
@@ -65,7 +84,9 @@ export function conditionProblem(c: Condition): string | null {
 export interface Envelope {
   header: Record<string, string>;
   body: Record<string, unknown>;
-  meta: { content_type: string; size_bytes: number; country: string | null };
+  /** The message's own fields as text, which is what `body.*` reads. MailLess's control fields aren't among them. */
+  fields: string[];
+  meta: { content_type: string; size_bytes: number; country: string | null; links: number; ip: string | null; auth: string | null };
   raw: string;
 }
 
@@ -129,25 +150,36 @@ function number(v: string): number | null {
 
 /** Text is compared ignoring capitals and the space around it. */
 export function holds(c: Condition, env: Envelope): boolean {
-  const found = readField(env, c.field);
-  if (c.op === "exists") return found !== undefined;
-  if (c.op === "not_exists") return found === undefined;
-  if (found === undefined) return false;
-  if (c.op === "gt" || c.op === "lt") {
-    const a = number(found);
-    const b = number(c.value);
-    return a !== null && b !== null && (c.op === "gt" ? a > b : a < b);
-  }
-  const v = found.trim().toLowerCase();
-  const w = c.value.trim().toLowerCase();
-  switch (c.op) {
-    case "equals": return v === w;
-    case "not_equals": return v !== w;
-    case "contains": return v.includes(w);
-    case "not_contains": return !v.includes(w);
-    case "starts_with": return v.startsWith(w);
-    case "ends_with": return v.endsWith(w);
-  }
+  const field = c.field.trim();
+  const one = field === ANY_FIELD ? undefined : readField(env, field);
+  const found = field === ANY_FIELD ? env.fields : one === undefined ? [] : [one];
+  if (c.op === "exists") return found.length > 0;
+  if (c.op === "not_exists") return found.length === 0;
+  if (c.op === "blank") return found.every((v) => !v.trim());
+  if (!found.length) return false;
+  const lines = c.value.split("\n").map((x) => x.trim().toLowerCase()).filter(Boolean);
+  const wanted = lines.length ? lines : [""];
+  const limit = number(c.value);
+  const test = (text: string): boolean => {
+    const v = text.trim().toLowerCase();
+    switch (c.op) {
+      case "equals": return wanted.includes(v);
+      case "not_equals": return !wanted.includes(v);
+      case "contains": return wanted.some((w) => v.includes(w));
+      case "not_contains": return !wanted.some((w) => v.includes(w));
+      case "starts_with": return wanted.some((w) => v.startsWith(w));
+      case "ends_with": return wanted.some((w) => v.endsWith(w));
+      case "not_ends_with": return !wanted.some((w) => v.endsWith(w));
+      case "not_email": return v !== "" && !isEmail(v);
+      case "longer_than": return limit !== null && text.trim().length > limit;
+      case "gt": case "lt": {
+        const n = number(text);
+        return n !== null && limit !== null && (c.op === "gt" ? n > limit : n < limit);
+      }
+      default: return false;
+    }
+  };
+  return NEGATED.has(c.op) ? found.every(test) : found.some(test);
 }
 
 /** A rule with no conditions matches nothing: it would otherwise catch every message. */

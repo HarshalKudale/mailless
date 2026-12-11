@@ -126,10 +126,10 @@ export function jobStatements(env: Env, messageId: string, plan: Planned[], base
   return [env.DB.prepare(`INSERT INTO relay_jobs (message_id, relay_id, type, name, state, next_attempt_at, base_url, updated_at) VALUES ${values}`).bind(...args)];
 }
 
-/** The body and headers a webhook gets. An inbox that only lets some fields through must not send the others on. */
+/** The body and headers a webhook gets: what arrived, byte for byte. Only a message stored before that was kept is made up again. */
 export function originalFor(m: RelayMessage): Original {
   const headers = m.received?.headers ?? {};
-  if (m.received && m.inbox.filters.allowedFields.length === 0) return { messageId: m.id, body: m.received.bytes, headers, rebuilt: false };
+  if (m.received) return { messageId: m.id, body: m.received.bytes, headers, rebuilt: false };
   const { "content-encoding": _encoding, ...rest } = headers;
   void _encoding;
   return { messageId: m.id, body: JSON.stringify(Object.fromEntries(toData(m.view.fields, m.view.content_type))), headers: { ...rest, "content-type": "application/json" }, rebuilt: true };

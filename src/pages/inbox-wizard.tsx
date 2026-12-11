@@ -131,7 +131,7 @@ export default function InboxWizard() {
                 onValueChange={(v) => {
                   const kind = v as typeof d.kind;
                   // Starting settings for this kind (only now, at creation). Keep a name the person typed themselves.
-                  setD((x) => ({ ...x, ...kindPreset(kind, instance?.instance.storage.max_message_bytes), name: DEFAULT_NAMES.has(x.name) || !x.name ? ({ form: "Contact form", webhook: "Webhook", generic: "Notifications" })[kind] : x.name }));
+                  setD((x) => ({ ...x, ...kindPreset(kind), name: DEFAULT_NAMES.has(x.name) || !x.name ? ({ form: "Contact form", webhook: "Webhook", generic: "Notifications" })[kind] : x.name }));
                 }}>
                 {KINDS.map((k) => (
                   <label key={k.value} htmlFor={`kind-${k.value}`} className={cn("flex cursor-pointer flex-col gap-2 rounded-lg border p-3 transition-colors", d.kind === k.value ? "border-primary bg-primary/5" : "hover:bg-muted/50")}>

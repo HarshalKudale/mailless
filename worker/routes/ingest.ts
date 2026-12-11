@@ -9,10 +9,9 @@ import { keptHeaders, type Received } from "../stored";
 import { unwrapGithub } from "../view";
 import { unseal } from "../secret-box";
 import { SIGNING_SCHEMES, signatureHeaderPresent, verifySignature } from "../signing";
-import { applyFilters } from "../filters";
 import { hit } from "../ratelimit";
 import { acceptMessage, recordMessage, type SubmissionMeta } from "../pipeline";
-import { allMatches, countHits, firstMatch, listRules, trapRuleId } from "../rules";
+import { allMatches, countHits, firstMatch, listRules, trapRuleId, checkCode } from "../rules";
 import { envelopeFrom } from "../envelope";
 import { envFor } from "../tenant";
 import { limitsFor } from "../bodies";
@@ -251,7 +250,7 @@ const receive = async (c: Ctx) => {
     startedAt,
   };
 
-  // 4) Read the body. It is stored exactly as it arrived; parsing it here is only to check and filter it.
+  // 4) Read the body. It is stored exactly as it arrived; parsing it here is only to look at it. Nothing is ever changed.
   let fields: Fields;
   let received: Received;
   let entries: [string, unknown][];
@@ -268,7 +267,7 @@ const receive = async (c: Ctx) => {
     throw e;
   }
 
-  // Control fields are for MailLess: filters don't see them and the message doesn't show them (view.ts).
+  // Control fields are for MailLess: rules on `body.*` don't see them and the message doesn't show them (view.ts).
   const take = (name: string): string => {
     const i = fields.findIndex(([k]) => k.toLowerCase() === name.toLowerCase());
     if (i < 0) return "";
@@ -278,7 +277,7 @@ const receive = async (c: Ctx) => {
   };
   const turnstileToken = take("cf-turnstile-response");
   const redirectRaw = take("_redirect");
-  // The spam trap is a rule's business; it is only kept out of the checks below.
+  // The spam trap is a rule's business; it is only left out of "was anything sent at all".
   if (inbox.honeypot_field) take(inbox.honeypot_field);
 
   let redirect: string | null = null;
@@ -303,7 +302,10 @@ const receive = async (c: Ctx) => {
 
   // 6) The inbox's rules, which see the request as it arrived: every header, and every field before any is taken out.
   const rules = await listRules(env, inbox.id, true);
-  const envelope = envelopeFrom({ entries, bytes: received.bytes, headers: Object.fromEntries(c.req.raw.headers), country: (c.req.raw.cf?.country as string | undefined) ?? country });
+  const envelope = envelopeFrom({
+    entries, bytes: received.bytes, headers: Object.fromEntries(c.req.raw.headers), country: (c.req.raw.cf?.country as string | undefined) ?? country,
+    ip: ip || null, auth: authVia, trap: inbox.honeypot_field,
+  });
 
   // Stage 1, drop: nothing is saved, counted or relayed. By default the sender can't tell it from success.
   const drop = firstMatch(rules, "drop", envelope);
@@ -312,7 +314,17 @@ const receive = async (c: Ctx) => {
     return inbox.drop_response === "forbid" ? withCors({ status: 403, code: "rejected", message: "Submission rejected" }) : success({ id: crypto.randomUUID() });
   }
 
-  // Stage 2, spam or archive: saved, never relayed.
+  // Stage 2, checks: is what the inbox asks for there? If not the sender is told why, and a copy is kept in Spam.
+  const failed = firstMatch(rules, "check", envelope);
+  const refusal = failed?.action.type === "reject"
+    ? { code: checkCode(failed), message: failed.action.message }
+    : fields.every(([, v]) => !v.trim()) ? { code: "empty_payload", message: "Submission is empty" } : null;
+  if (refusal) {
+    if (await room("spam")) await recordMessage(env, { inbox, status: "filtered", received, meta, error: refusal }, failed ? [failed] : []);
+    return withCors({ status: 422, ...refusal });
+  }
+
+  // Stage 3, spam or archive: saved, never relayed.
   const sort = firstMatch(rules, "categorize", envelope);
   if (sort?.action.type === "spam") {
     // The spam trap is counted apart from the rest (Insights shows both).
@@ -323,14 +335,7 @@ const receive = async (c: Ctx) => {
     return success({ id: crypto.randomUUID() });
   }
 
-  // 7) The inbox's checks on what was sent (required fields, length, links and the like).
-  const filtered = applyFilters(fields, inbox.filters, { ip, replyToField: inbox.reply_to_field, signed: !!signedBody });
-  if (!filtered.ok) {
-    if (await room("spam")) await recordMessage(env, { inbox, status: "filtered", received, meta, error: { code: filtered.code, message: filtered.message } });
-    return withCors({ status: 422, code: filtered.code, message: filtered.message });
-  }
-
-  // 8) Daily cap keeps floods that slip past the other checks from filling the inbox (and the forwarding addresses).
+  // 7) Daily cap keeps floods that slip past the other checks from filling the inbox (and the forwarding addresses).
   if (inbox.daily_limit > 0) {
     const day = await hit(env, `day:${inbox.id}`, 86400);
     if (day.count > inbox.daily_limit) {
@@ -345,12 +350,12 @@ const receive = async (c: Ctx) => {
     return success({ id });
   }
 
-  // 9) Store it, with its relays (stage 3 decides which). That is what the sender is told about: once it's in the inbox,
+  // 8) Store it, with its relays (stage 4 decides which). That is what the sender is told about: once it's in the inbox,
   // the message is safe.
   const relayRules = allMatches(rules, "relay", envelope);
   const accepted = await acceptMessage(env, inbox, received, meta, new URL(c.req.url).origin, { relayRules });
 
-  // 10) Relaying happens after the response. A failure is recorded on the message (shown in the dashboard) and retried,
+  // 9) Relaying happens after the response. A failure is recorded on the message (shown in the dashboard) and retried,
   // never turned into an error for the sender who already got through.
   c.executionCtx.waitUntil(accepted.relay());
   return success({ id: accepted.id });

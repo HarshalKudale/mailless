@@ -1,6 +1,6 @@
 import type { Env } from "./env";
 import type { ApiKey, Filters, ForwardProvider, Inbox, InboxKind, InboxMode, InboxWithStats, MatchMode, MatchRule } from "../shared/types";
-import { DEFAULT_FILTERS } from "../shared/types";
+import { DEFAULT_FILTERS, NO_FILTERS } from "../shared/types";
 import { isEmail, normalizeFilters } from "./filters";
 import { normalizeOrigin } from "./origins";
 import { isValidFieldName } from "./payload";
@@ -77,7 +77,7 @@ export function rowToInbox(r: InboxRow): InternalInbox {
     honeypot_field: r.honeypot_field,
     turnstile_secret: r.turnstile_secret ? "••••" + r.turnstile_secret.slice(-4) : "",
     turnstile_enabled: !!r.turnstile_secret,
-    filters: normalizeFilters(parseJson<Partial<Filters>>(r.filters, DEFAULT_FILTERS)),
+    filters: NO_FILTERS,
     rate_limit_max: r.rate_limit_max,
     rate_limit_window: r.rate_limit_window,
     daily_limit: r.daily_limit,
@@ -330,7 +330,8 @@ export function parseInboxInput(body: unknown, existing?: InternalInbox): InboxI
     allowed_origins,
     honeypot_field,
     turnstile_secret,
-    filters: normalizeFilters(pick("filters", existing?.filters ?? DEFAULT_FILTERS)),
+    // Only read when an inbox is made (they become rules). On a change they are ignored: older apps send them back.
+    filters: existing ? existing.filters : normalizeFilters(pick("filters", DEFAULT_FILTERS)),
     rate_limit_max: int(pick("rate_limit_max", existing?.rate_limit_max), "rate_limit_max", 1, 100000, mode === "server" ? 60 : 5),
     rate_limit_window: int(pick("rate_limit_window", existing?.rate_limit_window), "rate_limit_window", 10, 86400, 60),
     daily_limit: int(pick("daily_limit", existing?.daily_limit), "daily_limit", 0, 1000000, 200),

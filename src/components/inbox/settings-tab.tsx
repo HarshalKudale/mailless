@@ -1,15 +1,14 @@
-import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { CopyButton } from "@/components/copy-button";
 import { ExportRow } from "@/components/export-card";
-import { FiltersSection, type Draft } from "@/components/inbox-form";
+import { type Draft } from "@/components/inbox-form";
 import { About, Panel, Row, settingsButton, settingsField } from "@/components/settings-panel";
 import { useInstance } from "@/lib/api";
 import { KINDS } from "@/lib/kinds";
 import { cn } from "@/lib/utils";
-import type { Filters, Inbox, InboxKind } from "@shared/types";
+import type { Inbox, InboxKind } from "@shared/types";
 
 function Labelled({ label, help, children }: { label: string; help?: React.ReactNode; children: React.ReactNode }) {
   return (
@@ -22,24 +21,9 @@ function Labelled({ label, help, children }: { label: string; help?: React.React
 
 const columns = "grid items-start gap-4 sm:grid-cols-3";
 
-/** The checks in force, in a few words. */
-function checks(f: Filters): string {
-  const on = [
-    f.requiredFields.length && `requires ${f.requiredFields.join(", ")}`,
-    f.maxLinks !== null && `at most ${f.maxLinks} links`,
-    f.blockedKeywords.length && `${f.blockedKeywords.length} blocked ${f.blockedKeywords.length === 1 ? "word" : "words"}`,
-    (f.blockedEmailDomains.length || f.allowedEmailDomains.length) && "email domain limits",
-    f.blockedIps.length && "blocked IP addresses",
-    f.allowedFields.length && "keeps only some fields",
-    f.requireValidReplyTo && "needs a real sender email",
-  ].filter(Boolean).join(", ");
-  return on ? `${on[0].toUpperCase()}${on.slice(1)}.` : "Only the length of each field is limited.";
-}
-
 export function SettingsTab({ inbox, d, set, onDelete }: { inbox: Inbox; d: Draft; set: (patch: Partial<Draft>) => void; onDelete: () => void }) {
   const instance = useInstance().data?.instance;
   const limit = instance?.usage?.retention_limit_days;
-  const [open, setOpen] = useState(false);
   return (
     <>
       <Panel>
@@ -76,14 +60,6 @@ export function SettingsTab({ inbox, d, set, onDelete }: { inbox: Inbox; d: Draf
           <Labelled label="Within (seconds)"><Input className={settingsField} type="number" min={10} value={d.rate_limit_window} onChange={(e) => set({ rate_limit_window: e.target.value })} /></Labelled>
           <Labelled label="Daily cap (0 = none)"><Input className={settingsField} type="number" min={0} value={d.daily_limit} onChange={(e) => set({ daily_limit: e.target.value })} /></Labelled>
         </Row>
-      </Panel>
-
-      <Panel>
-        <Row>
-          <About heading title="Checks" className="flex-[1_1_20rem]">{checks(d.filters)} A message that fails one is turned away and kept in Spam.</About>
-          <Button variant="outline" className={settingsButton} aria-expanded={open} onClick={() => setOpen(!open)}>{open ? "Done" : "Change"}</Button>
-        </Row>
-        {open && <Row className="block"><FiltersSection d={d} set={set} /></Row>}
       </Panel>
 
       <Panel>

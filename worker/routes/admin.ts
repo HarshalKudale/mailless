@@ -28,7 +28,7 @@ import {
   type InboxInput,
   type InternalInbox,
 } from "../inboxes";
-import { isEmail } from "../filters";
+import { isEmail, saveFilterRules } from "../filters";
 import { maybeRunMaintenance } from "../maintenance";
 import { getDefaultRetention, setDefaultRetention, setWorkersPlanSetting, getUseR2, setUseR2 } from "../settings";
 import { forwardingPlan } from "../plan";
@@ -523,6 +523,7 @@ admin.post("/inboxes", async (c) => {
     )
     .run();
   if (input.honeypot_field) await setSpamTrap(c.env, id, input.honeypot_field);
+  await saveFilterRules(c.env.DB, [{ id, mode: input.mode, replyToField: input.reply_to_field, filters: input.filters }]);
   let api_key: string | null = null;
   if (input.mode === "server") api_key = await createKey(c.env, id, "Default key");
   const inbox = (await getInboxById(c.env, id))!;
@@ -552,14 +553,14 @@ admin.patch("/inboxes/:id", async (c) => {
   if (blocked) return blocked;
   await c.env.DB.prepare(
     `UPDATE mappings SET name=?, description=?, status=?, mode=?, kind=?, sender_email=?, sender_name=?, sender_domain=?, subject_template=?,
-       reply_to_field=?, forward_rules=?, forward_match=?, forward_enabled=?, forward_provider=?, forward_to=?, allowed_origins=?, honeypot_field=?, turnstile_secret=?, filters=?, rate_limit_max=?,
+       reply_to_field=?, forward_rules=?, forward_match=?, forward_enabled=?, forward_provider=?, forward_to=?, allowed_origins=?, honeypot_field=?, turnstile_secret=?, rate_limit_max=?,
        rate_limit_window=?, daily_limit=?, retention_days=?, drop_response=?, updated_at=? WHERE id=?`,
   )
     .bind(
       input.name, input.description, input.status, input.mode, input.kind, input.sender_email, input.sender_name, input.sender_email.split("@")[1] ?? "",
       input.subject_template, input.reply_to_field, JSON.stringify(input.forward_rules), input.forward_match, input.forward_enabled ? 1 : 0, input.forward_provider, JSON.stringify(input.forward_to),
       JSON.stringify(input.allowed_origins), input.honeypot_field, input.turnstile_secret ?? existing._turnstile_secret,
-      JSON.stringify(input.filters), input.rate_limit_max, input.rate_limit_window, input.daily_limit, input.retention_days, input.drop_response,
+      input.rate_limit_max, input.rate_limit_window, input.daily_limit, input.retention_days, input.drop_response,
       Date.now(), existing.id,
     )
     .run();

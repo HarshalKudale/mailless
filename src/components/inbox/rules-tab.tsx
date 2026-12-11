@@ -15,24 +15,49 @@ import type { Inbox } from "@shared/types";
 
 const STAGES: { value: RuleStage; name: string; fact: string; title: string; help: string }[] = [
   { value: "drop", name: "Drop", fact: "Not saved, not counted", title: "Drop before saving", help: "Checked top to bottom. The first match discards the message." },
+  { value: "check", name: "Checks", fact: "Sender is told why", title: "Checks", help: "Checked top to bottom. The first match turns the message away, tells the sender why and keeps a copy in Spam." },
   { value: "categorize", name: "Spam & archive", fact: "Saved, not relayed", title: "Spam and archive", help: "Checked top to bottom. The first match decides." },
   { value: "relay", name: "Relay", fact: "Saved, then sent on", title: "Relay routing", help: "Every matching rule applies. “Don’t send” wins over “Send to”." },
 ];
 
 const c = (field: string, op: Condition["op"], value = ""): Condition => ({ field, op, value });
 
-/** Starting points for the rules people most often drop messages with. */
-const presets = (inbox: Inbox): [string, Condition[]][] => [
-  inbox.mode === "browser"
-    ? ["Spam trap", [c(`body.${inbox.honeypot_field || "website"}`, "exists"), c(`body.${inbox.honeypot_field || "website"}`, "not_equals")]]
-    : ["Missing header", [c("header.x-webhook-token", "not_exists")]],
-  ["A country", [c("meta.country", "equals")]],
-  ["A bot’s user agent", [c("header.user-agent", "contains")]],
-];
+/** Starting points for the rules people most often write, by stage. */
+function presets(inbox: Inbox, stage: RuleStage): [name: string, conditions: Condition[], message?: string][] {
+  const trap = `body.${inbox.honeypot_field || "website"}`;
+  const email = `body.${inbox.reply_to_field || "email"}`;
+  if (stage === "drop") return [
+    inbox.mode === "browser"
+      ? ["Spam trap", [c(trap, "exists"), c(trap, "not_equals")]]
+      : ["Missing header", [c("header.x-webhook-token", "not_exists")]],
+    ["A country", [c("meta.country", "equals")]],
+    ["A bot’s user agent", [c("header.user-agent", "contains")]],
+  ];
+  if (stage === "check") return [
+    ["Required field", [c("body.message", "blank")], '"message" is required'],
+    ["Not an email address", [c(email, "not_email")], `"${email.slice(5)}" must be a valid email address`],
+    ["Too long", [c("body.*", "longer_than", "5000")], "A field is longer than 5000 characters."],
+    ["Required header", [c("header.x-request-id", "not_exists")], "The x-request-id header is required."],
+  ];
+  if (stage === "categorize") return [
+    ["Blocked words", [c("body.*", "contains")]],
+    ["Too many links", [c("meta.links", "gt", "3")]],
+    ["Blocked email domains", [c(email, "ends_with")]],
+    ["Blocked IP addresses", [c("meta.ip", "equals")]],
+  ];
+  return [];
+}
+
+/** A list can run to hundreds of lines; a row shows the first few. */
+function shown(value: string): string {
+  const lines = value.split("\n");
+  return lines.length > 5 ? `${lines.slice(0, 5).join(", ")} and ${lines.length - 5} more` : lines.join(", ");
+}
 
 function actionOf(rule: Rule, targets: Target[]): { text: string; bad: boolean } {
   const a = rule.action;
   if (a.type === "drop") return { text: "Drop", bad: true };
+  if (a.type === "reject") return { text: "Turn away", bad: true };
   if (a.type === "spam") return { text: "Spam", bad: true };
   if (a.type === "archive") return { text: "Archive", bad: false };
   if (a.type === "suppress" && a.all) return { text: "Send nowhere", bad: false };
@@ -66,7 +91,7 @@ export function RulesTab({ inbox, rules, targets, onRelays }: { inbox: Inbox; ru
 
   return (
     <>
-      <div className="grid gap-2.5 sm:grid-cols-3" role="tablist" aria-label="Rule stages, in the order they run">
+      <div className="grid gap-2.5 sm:grid-cols-2 xl:grid-cols-4" role="tablist" aria-label="Rule stages, in the order they run">
         {STAGES.map((s, i) => (
           <button key={s.value} type="button" role="tab" aria-selected={stage === s.value} onClick={() => setStage(s.value)} className={cn(choiceTile(stage === s.value), "flex items-start gap-3 px-4 py-3.5")}>
             <span className={cn("grid size-[26px] shrink-0 place-items-center rounded-full text-[13px] font-semibold", stage === s.value ? "bg-primary text-primary-foreground" : "bg-muted")}>{i + 1}</span>
@@ -110,10 +135,11 @@ export function RulesTab({ inbox, rules, targets, onRelays }: { inbox: Inbox; ru
                         <span>{j === 0 ? "When" : r.match_type === "any" ? "or" : "and"}</span>
                         <Mono>{x.field}</Mono>
                         <span>{OP_LABELS[x.op]}</span>
-                        {valued(x.op) && <Mono>{x.value === "" ? '""' : x.value}</Mono>}
+                        {valued(x.op) && <Mono>{x.value === "" ? '""' : shown(x.value)}</Mono>}
                       </Fragment>
                     ))}
                   </div>
+                  {r.action.type === "reject" && <div className="mt-0.5 text-[13px] break-words text-muted-foreground">Sender is told: {r.action.message}</div>}
                 </div>
               </div>
               <div className="ml-auto flex items-center gap-4">
@@ -138,10 +164,10 @@ export function RulesTab({ inbox, rules, targets, onRelays }: { inbox: Inbox; ru
         )}
       </Panel>
 
-      {stage === "drop" && (
+      {stage !== "relay" && (
         <div className="flex flex-wrap items-center gap-2">
           <span className="text-muted-foreground">Start from</span>
-          {presets(inbox).map(([name, conditions]) => <Button key={name} variant="outline" className={settingsButton} onClick={() => setDraft(blankRule("drop", { name, conditions }))}>{name}</Button>)}
+          {presets(inbox, stage).map(([name, conditions, message = ""]) => <Button key={name} variant="outline" className={settingsButton} onClick={() => setDraft(blankRule(stage, { name, conditions, message }))}>{name}</Button>)}
         </div>
       )}
 

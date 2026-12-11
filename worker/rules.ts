@@ -1,9 +1,10 @@
 // An inbox's rules in the database: reading them, checking what someone typed, and testing a draft on recent messages.
-// Three stages, in order: drop (never saved), categorize (saved as spam or archived, not relayed), relay (who gets it).
+// Four stages, in order: drop (never saved), check (turned away, told why), categorize (saved as spam or archived, not
+// relayed), relay (who gets it). How a sender gets in at all (keys, signatures, websites) is settled before any of them.
 
 import type { Env } from "./env";
 import {
-  MAX_CONDITIONS, RULE_STAGES, conditionProblem, holds, matches, readField, valued, asText,
+  ANY_FIELD, MAX_CONDITIONS, MAX_MESSAGE, RULE_STAGES, conditionProblem, holds, matches, readField, valued, asText,
   type Condition, type Envelope, type Rule, type RuleAction, type RuleStage, type RuleTest, type TestResult,
 } from "../shared/rules";
 import { uuid } from "./crypto";
@@ -43,6 +44,16 @@ export async function listRules(env: Env, inboxId: string, enabledOnly = false):
 export const ofStage = (rules: Rule[], stage: RuleStage) => rules.filter((r) => r.stage === stage);
 export const firstMatch = (rules: Rule[], stage: RuleStage, envelope: Envelope) => ofStage(rules, stage).find((r) => matches(r, envelope));
 export const allMatches = (rules: Rule[], stage: RuleStage, envelope: Envelope) => ofStage(rules, stage).filter((r) => matches(r, envelope));
+
+/** The error code a sender gets from a check, by what it was looking for. */
+export function checkCode(rule: Pick<Rule, "conditions">): string {
+  switch (rule.conditions[0]?.op) {
+    case "blank": case "not_exists": return "missing_field";
+    case "longer_than": return "field_too_long";
+    case "not_email": return "invalid_email";
+    default: return "check_failed";
+  }
+}
 
 /** One write, however many rules matched. */
 export function countHits(env: Env, rules: Rule[]): D1PreparedStatement[] {
@@ -100,7 +111,7 @@ export function parseConditions(raw: unknown): Condition[] {
   return raw.map((item) => {
     const o = (item ?? {}) as Record<string, unknown>;
     const op = o.op as Condition["op"];
-    const c: Condition = { field: String(o.field ?? "").trim(), op, value: typeof o.value === "string" || typeof o.value === "number" ? String(o.value).trim() : "" };
+    const c: Condition = { field: String(o.field ?? "").trim(), op, value: typeof o.value === "string" || typeof o.value === "number" ? String(o.value).replace(/\r\n?/g, "\n").trim() : "" };
     const problem = conditionProblem(c);
     if (problem) throw new ValidationError(problem, "conditions");
     return valued(c.op) ? c : { ...c, value: "" };
@@ -108,9 +119,14 @@ export function parseConditions(raw: unknown): Condition[] {
 }
 
 function parseAction(stage: RuleStage, raw: unknown, targets: Set<string>): RuleAction {
-  const a = (raw ?? {}) as { type?: unknown; target_ids?: unknown; all?: unknown };
+  const a = (raw ?? {}) as { type?: unknown; target_ids?: unknown; all?: unknown; message?: unknown };
   const bad = (message: string) => new ValidationError(message, "action");
   if (stage === "drop") return { type: "drop" };
+  if (stage === "check") {
+    const message = typeof a.message === "string" ? a.message.trim() : "";
+    if (message.length > MAX_MESSAGE) throw bad(`What the sender is told can be at most ${MAX_MESSAGE} characters.`);
+    return { type: "reject", message: message || "This message didn't pass the inbox's checks." };
+  }
   if (stage === "categorize") {
     if (a.type !== "spam" && a.type !== "archive") throw bad("Choose spam or archive.");
     return { type: a.type };
@@ -130,7 +146,7 @@ export function parseRuleInput(body: unknown, targets: Set<string>, existing?: R
   if (!body || typeof body !== "object") throw new ValidationError("Invalid body");
   const b = body as Record<string, unknown>;
   const stage = existing?.stage ?? (RULE_STAGES.find((s) => s === b.stage) as RuleStage | undefined);
-  if (!stage) throw new ValidationError("stage must be drop, categorize or relay.", "stage");
+  if (!stage) throw new ValidationError("stage must be drop, check, categorize or relay.", "stage");
   const name = typeof b.name === "string" ? b.name.trim() : (existing?.name ?? "");
   if (!name || name.length > 80) throw new ValidationError("Give the rule a name (up to 80 characters).", "name");
   const match_type = b.match_type === undefined ? (existing?.match_type ?? "all") : b.match_type === "any" ? "any" : "all";
@@ -178,17 +194,20 @@ function pathsOf(env: Envelope, into: Map<string, string>) {
       else add(`${prefix}${key}`, asText(value));
     }
   };
+  add(ANY_FIELD, "any field");
   walk(env.body, "body.", 1);
   for (const [name, value] of Object.entries(env.header)) add(`header.${name}`, value);
-  for (const key of ["content_type", "country", "size_bytes"] as const) if (env.meta[key] !== null) add(`meta.${key}`, String(env.meta[key]));
+  for (const key of ["content_type", "country", "size_bytes", "links", "auth"] as const) if (env.meta[key] !== null) add(`meta.${key}`, String(env.meta[key]));
+  add("meta.ip", "not saved");
   add("raw", env.raw);
 }
 
-const unsavedHeader = (field: string) => field.startsWith("header.") && !isKeptHeader(field.slice(7).trim().toLowerCase());
+/** What a stored message can't answer: headers that carry secrets, and the sender's address. */
+const unsavedField = (field: string) => field === "meta.ip" || (field.startsWith("header.") && !isKeptHeader(field.slice(7).trim().toLowerCase()));
 
 function whyNot(conditions: Condition[], env: Envelope): string {
-  const failed = conditions.find((c) => !unsavedHeader(c.field) && !holds(c, env));
-  if (!failed) return "";
+  const failed = conditions.find((c) => !unsavedField(c.field) && !holds(c, env));
+  if (!failed || failed.field === ANY_FIELD) return "";
   const value = readField(env, failed.field);
   if (value === undefined) return `${failed.field} is missing`;
   return `${failed.field} is ${value.trim() ? value.replace(/\s+/g, " ").slice(0, 40) : "empty"}`;
@@ -202,7 +221,7 @@ export async function testRule(env: Env, inbox: ViewInbox & { id: string }, draf
      ORDER BY created_at DESC LIMIT ?`,
   ).bind(inbox.id, RECENT).all<SourceRow & { id: string; created_at: number; country: string | null }>()).results;
   const fields = new Map<string, string>();
-  const unsaved = [...new Set(draft.conditions.map((c) => c.field).filter(unsavedHeader))];
+  const unsaved = [...new Set(draft.conditions.map((c) => c.field).filter(unsavedField))];
   const results: TestResult[] = [];
   for (const row of rows.slice(0, pageThatFits(rows))) {
     let received;
@@ -212,15 +231,15 @@ export async function testRule(env: Env, inbox: ViewInbox & { id: string }, draf
       continue; // its body can't be had from R2
     }
     if (!received) continue;
-    const envelope = await storedEnvelope(received, row.auth_via, row.country);
+    const envelope = await storedEnvelope(received, row.auth_via, row.country, inbox.honeypot_field);
     pathsOf(envelope, fields);
     const view = await viewOf(received, inbox, row);
     const notice = noticeFrom({ inboxName: inbox.name, kind: "generic", subject: view.subject, fields: view.fields, url: "", at: row.created_at });
     const from = view.fields.find(([k]) => k.toLowerCase() === "email")?.[1] ?? "";
     const title = [from, notice.body || notice.title].filter(Boolean).join(" · ").replace(/\s+/g, " ").slice(0, 120);
 
-    // Each condition is yes, no, or (for an unsaved header) unknown.
-    const each = draft.conditions.map((c) => (unsavedHeader(c.field) ? null : holds(c, envelope)));
+    // Each condition is yes, no, or (for something never saved) unknown.
+    const each = draft.conditions.map((c) => (unsavedField(c.field) ? null : holds(c, envelope)));
     const decided = draft.match_type === "any" ? true : false; // the answer that settles it on its own
     const match = !each.length ? null : each.includes(decided) ? decided : each.includes(null) ? null : !decided;
     results.push({ id: row.id, title, created_at: row.created_at, match, why: match === false ? whyNot(draft.conditions, envelope) : "" });
