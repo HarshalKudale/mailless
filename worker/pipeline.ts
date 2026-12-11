@@ -8,6 +8,8 @@ import { viewOf, type View } from "./view";
 import { previewOf } from "./storage";
 import { MAX_FIELDS } from "./payload";
 import { dispatch, planRelays, jobStatements, type RelayResult } from "./relays";
+import { countHits } from "./rules";
+import type { Rule } from "../shared/rules";
 
 /** What is recorded about a receipt, beside the request itself. */
 export interface SubmissionMeta {
@@ -30,6 +32,8 @@ export interface RecordInput {
   meta: SubmissionMeta;
   /** Why a message was rejected as spam. */
   error?: { code: string; message: string } | null;
+  /** Kept for the record: in the inbox, but read and out of the way from the start. */
+  archived?: boolean;
 }
 
 const viewFor = (r: RecordInput): Promise<View> =>
@@ -44,8 +48,8 @@ async function insertMessage(env: Env, id: string, r: RecordInput, at: number, v
   const preview = stored.body_key && env.TENANT !== undefined && env.EXTENSION?.bucket ? (view ?? (await viewFor(r))) : null;
   const statement = env.DB.prepare(
     `INSERT INTO messages (id, mapping_id, status, is_test, error_code, error_message, subject, payload, reply_to, content_type, event,
-       headers, body, body_gz, body_key, body_size, visitor_hash, country, origin, user_agent, auth_via, duration_ms, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       headers, body, body_gz, body_key, body_size, visitor_hash, country, origin, user_agent, auth_via, duration_ms, created_at, read_at, archived_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).bind(
     id,
     r.inbox.id,
@@ -70,6 +74,8 @@ async function insertMessage(env: Env, id: string, r: RecordInput, at: number, v
     r.meta.authVia,
     at - r.meta.startedAt,
     at,
+    r.archived ? at : null,
+    r.archived ? at : null,
   );
   return { statement, key: stored.body_key };
 }
@@ -84,11 +90,11 @@ async function commit(env: Env, key: string | null, statements: D1PreparedStatem
   }
 }
 
-/** Stores one message that goes nowhere else. The Spam folder gets `filtered` / `honeypot`. */
-export async function recordMessage(env: Env, r: RecordInput): Promise<string> {
+/** Stores one message that goes nowhere else: spam (`filtered`), or one a rule archives. `rules` are those that matched it. */
+export async function recordMessage(env: Env, r: RecordInput, rules: Rule[] = []): Promise<string> {
   const id = r.id ?? uuid();
   const { statement, key } = await insertMessage(env, id, r, Date.now());
-  await commit(env, key, [statement]);
+  await commit(env, key, [statement, ...countHits(env, rules)]);
   return id;
 }
 
@@ -103,14 +109,14 @@ export interface Accepted {
  * Puts an accepted message in the inbox together with a job for every relay it has to go to, in one write, so a message
  * is never stored without its relays being on the list. `baseUrl` is where the dashboard is, for links in notifications.
  */
-export async function acceptMessage(env: Env, inbox: InternalInbox, received: Received, meta: SubmissionMeta, baseUrl: string, opts: { once?: boolean; ignoreRules?: boolean } = {}): Promise<Accepted> {
+export async function acceptMessage(env: Env, inbox: InternalInbox, received: Received, meta: SubmissionMeta, baseUrl: string, opts: { once?: boolean; ignoreRules?: boolean; relayRules?: Rule[] } = {}): Promise<Accepted> {
   const id = uuid();
   const at = Date.now();
   const input: RecordInput = { inbox, status: "received", received, meta };
   const view = await viewFor(input);
   const jobs = await planRelays(env, inbox, view.fields, opts);
   const insert = await insertMessage(env, id, input, at, view);
-  await commit(env, insert.key, [insert.statement, ...jobStatements(env, id, jobs, baseUrl, opts.once)]);
+  await commit(env, insert.key, [insert.statement, ...jobStatements(env, id, jobs, baseUrl, opts.once), ...countHits(env, opts.relayRules ?? [])]);
   const message = { id, inbox, view, received, at, isTest: !!meta.isTest, origin: meta.origin, country: meta.country };
   return { id, view, relay: () => dispatch(env, message, jobs, baseUrl, opts.once) };
 }

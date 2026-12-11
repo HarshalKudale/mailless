@@ -1,0 +1,134 @@
+import { useState } from "react";
+import { useSearchParams } from "react-router-dom";
+import { Loader2, X } from "lucide-react";
+import { toast } from "sonner";
+import { Button } from "@/components/ui/button";
+import { Switch } from "@/components/ui/switch";
+import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
+import { Segmented } from "@/components/segmented";
+import { About, Panel, Row, settingsButton } from "@/components/settings-panel";
+import { AddRelay } from "@/components/inbox/add-relay";
+import { PROVIDERS, SenderFields, useConnected } from "@/components/inbox/sender-fields";
+import type { Target } from "@/components/inbox/targets";
+import { inboxToDraft, senderEmail, type Draft } from "@/components/inbox-form";
+import { api, fmtTime, MAIL_KEYS, useApiMutation, useDestinations, useInstance } from "@/lib/api";
+import { cn } from "@/lib/utils";
+import type { Rule } from "@shared/rules";
+import type { Inbox } from "@shared/types";
+
+const MARKS = { email: "@", discord: "D", slack: "S", telegram: "T", ntfy: "n", webhook: "{}" } as const;
+
+export function RelaysTab({ inbox, targets, rules }: { inbox: Inbox; targets: Target[]; rules: Rule[] }) {
+  const [adding, setAdding] = useState(false);
+  const emails = targets.filter((t) => t.type === "email").length;
+  return (
+    <>
+      <Panel>
+        <Row>
+          <About heading title="Where messages are sent" className="flex-[1_1_20rem]">Each one gets every message, or only what a rule routes to it.</About>
+          <Button className={settingsButton} onClick={() => setAdding(true)}>Add relay</Button>
+        </Row>
+        {!targets.length && <Row className="text-muted-foreground">No relays yet. Messages stay in this inbox.</Row>}
+        {targets.map((t) => <TargetRow key={t.id} inbox={inbox} target={t} named={rules.filter((r) => (r.action.type === "route_to" || r.action.type === "suppress") && r.action.target_ids.includes(t.id)).length} />)}
+      </Panel>
+      {(emails > 0 || inbox.sender_email) && <SenderPanel inbox={inbox} />}
+      <p className="text-[13px] text-muted-foreground">Dropped, spam and archived messages are never relayed. A failed relay is retried at once, after 5 minutes and after 30 more.</p>
+      {adding && <AddRelay inbox={inbox} emails={emails} destinations={targets.length - emails} onClose={() => setAdding(false)} />}
+    </>
+  );
+}
+
+/** One relay. Everything here saves as it is changed. */
+function TargetRow({ inbox, target: t, named }: { inbox: Inbox; target: Target; named: number }) {
+  const [confirm, setConfirm] = useState(false);
+  const [tested, setTested] = useState(false);
+  const free = useInstance().data?.instance.forwarding.plan === "free";
+  const verified = useDestinations();
+
+  const keys = [["inbox", inbox.id], ["rules", inbox.id], ...MAIL_KEYS];
+  const address = `/inboxes/${inbox.id}/addresses`;
+  const hook = `/inboxes/${inbox.id}/destinations/${t.id}`;
+  const patch = useApiMutation((body: Record<string, unknown>) => t.type === "email" ? api(address, { method: "PATCH", body: { address: t.address, ...body } }) : api(hook, { method: "PATCH", body }), keys);
+  const clear = useApiMutation(() => t.type === "email" ? api(`/inboxes/${inbox.id}`, { method: "PATCH", body: { forward_rules: [] } }) : api(hook, { method: "PATCH", body: { rules: [] } }), keys);
+  const remove = useApiMutation(() => t.type === "email" ? api(address, { method: "DELETE", body: { address: t.address } }) : api(hook, { method: "DELETE" }), keys);
+  const test = useApiMutation(() => t.type === "email" ? api(`${address}/test`, { method: "POST", body: { address: t.address } }) : api(`${hook}/test`, { method: "POST" }), keys);
+  const run = (fn: Promise<unknown>) => fn.catch((e: Error) => toast.error(e.message));
+
+  const d = t.destination;
+  const failed = d?.last_status === "failed";
+  const unverified = t.type === "email" && inbox.forward_provider === "cloudflare" && free && verified.data?.configured && !verified.data.addresses.some((a) => a.email === t.address && a.verified);
+  const status = d
+    ? failed ? `Failed${d.last_at ? ` ${fmtTime(d.last_at)}` : ""}${d.last_error ? `: ${d.last_error}` : ""}` : d.last_at ? `Last sent ${fmtTime(d.last_at)}` : d.summary
+    : unverified ? "Email · not verified" : "Email";
+  const conditions = d ? d.rules.length : inbox.forward_rules.length;
+
+  return (
+    <Row>
+      <div className="flex min-w-0 flex-[1_1_15rem] items-center gap-3">
+        <span aria-hidden className="grid size-10 shrink-0 place-items-center rounded-[10px] bg-muted font-semibold">{MARKS[t.type]}</span>
+        <div className="min-w-0">
+          <div className="truncate font-semibold">{t.name}</div>
+          <div className={cn("text-[13px] break-words text-muted-foreground", failed && "text-destructive")}>{status}{named > 0 && ` · in ${named} ${named === 1 ? "rule" : "rules"}`}</div>
+          {conditions > 0 && (
+            <div className="text-[13px] text-muted-foreground">
+              Also limited by {conditions} {conditions === 1 ? "condition" : "conditions"} set through the app or API.{" "}
+              <button type="button" className="cursor-pointer font-medium text-primary underline-offset-2 hover:underline" onClick={() => void run(clear.mutateAsync(undefined as never))}>{t.type === "email" ? "Remove from all email" : "Remove"}</button>
+            </div>
+          )}
+        </div>
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        <Segmented label={`What ${t.name} receives`} value={t.mode} onChange={(mode) => void run(patch.mutateAsync({ mode }))} options={[["all", "Every message"], ["rule_only", "Only by rule"]]} />
+        <div className="flex items-center gap-2">
+          <Button variant="ghost" className={cn(settingsButton, "px-3 text-muted-foreground")} disabled={test.isPending}
+            onClick={() => void run(test.mutateAsync(undefined as never).then(() => { setTested(true); setTimeout(() => setTested(false), 2500); }))}>
+            {test.isPending && <Loader2 className="animate-spin" />}{tested ? "Sent" : "Test"}
+          </Button>
+          <Switch checked={t.enabled} disabled={patch.isPending} onCheckedChange={(enabled) => void run(patch.mutateAsync({ enabled }))} aria-label={`${t.name} on or off`} />
+          <Button variant="ghost" size="icon" className="size-11 text-muted-foreground" aria-label={`Remove ${t.name}`} onClick={() => setConfirm(true)}><X /></Button>
+        </div>
+      </div>
+      <AlertDialog open={confirm} onOpenChange={setConfirm}>
+        <AlertDialogContent>
+          <AlertDialogHeader><AlertDialogTitle>Remove {t.name}?</AlertDialogTitle><AlertDialogDescription>Messages stop being sent there{named > 0 ? ", and it is taken out of the rules that name it. A rule left with no relay is switched off" : ""}.</AlertDialogDescription></AlertDialogHeader>
+          <AlertDialogFooter><AlertDialogCancel>Cancel</AlertDialogCancel><AlertDialogAction onClick={() => void run(remove.mutateAsync(undefined as never))}>Remove</AlertDialogAction></AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </Row>
+  );
+}
+
+/** The one sender every email relay of this inbox is sent from. */
+function SenderPanel({ inbox }: { inbox: Inbox }) {
+  const [params] = useSearchParams();
+  const back = params.get("provider"); // set when coming back from connecting a provider
+  const chosen = back === "cloudflare" || back === "resend" ? back : null;
+  const [edit, setEdit] = useState<Draft | null>(() => (chosen ? { ...inboxToDraft(inbox), forward_provider: chosen } : null));
+  const connected = useConnected(inbox.forward_provider);
+  const save = useApiMutation((body: unknown) => api(`/inboxes/${inbox.id}`, { method: "PATCH", body }), [["inbox", inbox.id], ...MAIL_KEYS]);
+
+  const done = async () => {
+    if (!edit) return;
+    const next = { forward_provider: edit.forward_provider, sender_email: senderEmail(edit) };
+    if (next.forward_provider !== inbox.forward_provider || (next.sender_email && next.sender_email !== inbox.sender_email)) {
+      try { await save.mutateAsync(next); toast.success("Sender saved"); } catch (e) { return void toast.error((e as Error).message); }
+    }
+    setEdit(null);
+  };
+
+  return (
+    <Panel>
+      <Row>
+        <About heading title="Email sender" className="flex-[1_1_20rem]">
+          {inbox.sender_email
+            ? <>Sent with {PROVIDERS[inbox.forward_provider]} from <b className="break-all text-foreground">{inbox.sender_email}</b>. Used by every email relay above.{!connected && ` ${PROVIDERS[inbox.forward_provider]} isn’t connected.`}</>
+            : "Choose the address email relays are sent from."}
+        </About>
+        <Button variant="outline" className={settingsButton} aria-expanded={!!edit} disabled={save.isPending} onClick={() => (edit ? void done() : setEdit(inboxToDraft(inbox)))}>
+          {save.isPending && <Loader2 className="animate-spin" />}{edit ? "Done" : "Change"}
+        </Button>
+      </Row>
+      {edit && <Row className="block"><SenderFields d={edit} set={(p) => setEdit((x) => ({ ...x!, ...p }))} /></Row>}
+    </Panel>
+  );
+}

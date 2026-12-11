@@ -1,6 +1,7 @@
 import type { Env } from "./env";
 import { splitStatements } from "./sql";
 import init from "../migrations/0001_init.sql";
+import { convertToRules } from "./legacy-rules";
 
 /**
  * The Worker creates/updates its own tables on first use, so the deploy needs no separate
@@ -30,6 +31,7 @@ export const MIGRATIONS: { version: number; run: (db: D1Database) => Promise<voi
   { version: 11, run: addStoredRequestAndRelays },
   { version: 12, run: addInboxOwner },
   { version: 13, run: addBucketStorage },
+  { version: 14, run: addInboxRules },
 ];
 
 const VERSION_KEY = "schema_version";
@@ -279,6 +281,35 @@ export async function addBucketStorage(db: D1Database): Promise<void> {
     db.prepare("CREATE TABLE IF NOT EXISTS r2_trash (key TEXT PRIMARY KEY)"),
     db.prepare("CREATE TRIGGER IF NOT EXISTS trg_messages_body_trash AFTER DELETE ON messages WHEN OLD.body_key IS NOT NULL BEGIN INSERT OR IGNORE INTO r2_trash (key) VALUES (OLD.body_key); END"),
   ]);
+}
+
+/**
+ * Version 14: rules per inbox (drop, spam or archive, relay), and how each relay target is routed to. What inboxes did
+ * before with a spam trap field or "only when" conditions becomes rules (legacy-rules.ts).
+ */
+export async function addInboxRules(db: D1Database): Promise<void> {
+  const have = await columnsOf(db, "mappings");
+  for (const column of ["drop_response TEXT NOT NULL DEFAULT 'accept'", "dropped_count INTEGER NOT NULL DEFAULT 0", "forward_modes TEXT NOT NULL DEFAULT '{}'"]) {
+    if (!have.has(column.split(" ")[0])) await db.prepare(`ALTER TABLE mappings ADD COLUMN ${column}`).run();
+  }
+  if (!(await columnsOf(db, "destinations")).has("routing_mode")) await db.prepare("ALTER TABLE destinations ADD COLUMN routing_mode TEXT NOT NULL DEFAULT 'all'").run();
+  await db.batch([
+    db.prepare(`CREATE TABLE IF NOT EXISTS inbox_rules (
+      id              TEXT PRIMARY KEY,
+      inbox_id        TEXT NOT NULL REFERENCES mappings(id) ON DELETE CASCADE,
+      stage           TEXT NOT NULL CHECK (stage IN ('drop','categorize','relay')),
+      name            TEXT NOT NULL,
+      enabled         INTEGER NOT NULL DEFAULT 1,
+      priority        INTEGER NOT NULL DEFAULT 0,
+      match_type      TEXT NOT NULL DEFAULT 'all',  -- 'all' (AND) | 'any' (OR)
+      conditions_json TEXT NOT NULL,
+      action_json     TEXT NOT NULL,
+      hit_count       INTEGER NOT NULL DEFAULT 0,
+      created_at      INTEGER NOT NULL
+    )`),
+    db.prepare("CREATE INDEX IF NOT EXISTS idx_rules_inbox_stage ON inbox_rules(inbox_id, stage, priority)"),
+  ]);
+  await convertToRules(db);
 }
 
 /** Runs every migration newer than the recorded version. Exported so tests can run it against a real SQLite. */

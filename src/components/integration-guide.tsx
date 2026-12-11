@@ -53,8 +53,8 @@ form.addEventListener("submit", async (e) => {
   const sites = inbox.allowed_origins.map((o) => o.replace(/^https?:\/\//, ""));
   return (
     <div className="space-y-3">
-      <Endpoint url={url} />
-      {sites.length > 0 && (
+      {!hideUrl && <Endpoint url={url} />}
+      {!hideUrl && sites.length > 0 && (
         <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
           <span>Works on</span>
           {sites.map((x) => <span key={x} className="rounded-md border bg-muted px-2 py-0.5 font-medium text-foreground">{x}</span>)}

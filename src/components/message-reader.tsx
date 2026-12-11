@@ -14,6 +14,7 @@ import { api, fmtTime, MAIL_KEYS, useApiMutation, useMessage } from "@/lib/api";
 import { HINTS, SPAM_LABELS } from "@/lib/hints";
 import { TONE_CLASS, displaySubject, forwardedTo, fullTime, senderOf, severityOf } from "@/lib/message";
 import type { InboxWithStats, MessageRecord } from "@shared/types";
+import { emailRecipients } from "@shared/targets";
 
 /** A small icon-only button: an action (`onClick`), an in-app link (`to`) or a plain link such as `mailto:` (`href`). */
 export function IconAction({ label, onClick, children, disabled, href, to, className }: { label: string; onClick?: () => void; children: React.ReactNode; disabled?: boolean; href?: string; to?: string; className?: string }) {
@@ -56,7 +57,7 @@ export function MessageReader({ id, inboxes, backLabel, onClose }: { id: string;
   const who = senderOf(m);
   const sev = severityOf(m);
   const isForm = m.inbox_kind === "form";
-  const canForward = !!inbox?.forward_enabled && inbox.forward_to.length > 0 && !!inbox.sender_email && m.status === "received";
+  const canForward = !!inbox && emailRecipients(inbox).length > 0 && !!inbox.sender_email && m.status === "received";
 
   const spam = m.status !== "received";
   const hint = (code: string | null) => (code ? HINTS[code] : undefined);
@@ -122,7 +123,7 @@ export function MessageReader({ id, inboxes, backLabel, onClose }: { id: string;
               <Forward className="mt-0.5 size-4 shrink-0" />
               <span className="min-w-0 break-words">
                 {sentTo.length > 0 && <>Relayed to <span className="font-medium text-foreground">{sentTo.join(", ")}</span>. </>}
-                {m.forward_held && m.forward_status === null && "Not emailed: it didn't match this inbox's conditions."}
+                {m.forward_held && m.forward_status === null && "Not emailed: this inbox's rules held it back."}
               </span>
             </p>
           )}
@@ -176,8 +177,8 @@ function Details({ m }: { m: MessageRecord }) {
     ...(m.origin ? [["Website", <span className="break-all">{m.origin}</span>] as [string, React.ReactNode]] : []),
     ...(m.country ? [["Country", m.country] as [string, React.ReactNode]] : []),
     ...(m.visitor_hash ? [["Visitor", <span className="font-mono text-xs">{m.visitor_hash}</span>] as [string, React.ReactNode]] : []),
-    ["Email copy", m.forward_status === "sent" ? `Sent to ${m.forward_to.join(", ")}` : m.forward_status === "failed" ? "Failed" : m.forward_held ? "Held back by conditions" : "None"],
-    ...(m.deliveries.length ? [["Relays", <ul>{m.deliveries.map((d, i) => <li key={i}>{d.name}: {d.status === "held" ? "held back by conditions" : d.status}</li>)}</ul>] as [string, React.ReactNode]] : []),
+    ["Email copy", m.forward_status === "sent" ? `Sent to ${m.forward_to.join(", ")}` : m.forward_status === "failed" ? "Failed" : m.forward_held ? "Held back by a rule" : "None"],
+    ...(m.deliveries.length ? [["Relays", <ul>{m.deliveries.map((d, i) => <li key={i}>{d.name}: {d.status === "held" ? "held back by a rule" : d.status}</li>)}</ul>] as [string, React.ReactNode]] : []),
     ...(m.email_id ? [["Email ID", <span className="break-all font-mono text-xs">{m.email_id}</span>] as [string, React.ReactNode]] : []),
     ["Message ID", <span className="break-all font-mono text-xs">{m.id}</span>],
   ];

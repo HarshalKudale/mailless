@@ -1,15 +1,19 @@
 import { useState } from "react";
-import { KeyRound, Plus, Trash2 } from "lucide-react";
+import { Link } from "react-router-dom";
+import { KeyRound, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
+import { Input } from "@/components/ui/input";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { CopyButton } from "@/components/copy-button";
-import { Endpoint, IntegrationGuide } from "@/components/integration-guide";
+import { IntegrationGuide } from "@/components/integration-guide";
 import { SigningSetup } from "@/components/signing-setup";
-import { api, MAIL_KEYS, timeAgo, useApiMutation } from "@/lib/api";
+import { TagInput } from "@/components/tag-input";
+import { About, choiceTile, Panel, Row, settingsButton, settingsField } from "@/components/settings-panel";
+import type { Draft } from "@/components/inbox-form";
+import { api, MAIL_KEYS, timeAgo, useApiMutation, useInstance } from "@/lib/api";
+import { useUiExtension } from "@/lib/extension";
 import { cn } from "@/lib/utils";
 import type { ApiKey, Inbox, KeyScope } from "@shared/types";
 
@@ -18,21 +22,25 @@ export interface Fresh { key: { value: string; scope: KeyScope } | null; secret:
 
 type Method = "key" | "signed" | "url";
 const METHODS: { value: Method; title: string; text: string }[] = [
-  { value: "key", title: "My own code", text: "A script, CI job or server that can set a header." },
-  { value: "signed", title: "GitHub or similar", text: "A service that asks for a webhook secret." },
-  { value: "url", title: "Only a URL", text: "A service with nowhere to put a key or secret." },
+  { value: "key", title: "My own code", text: "Can set a header" },
+  { value: "signed", title: "GitHub or similar", text: "Asks for a webhook secret" },
+  { value: "url", title: "Only a URL", text: "Nowhere to put a key" },
 ];
 const KEY_NAMES: Record<KeyScope, string> = { send: "Send", hook: "URL", read: "Read" };
 
 /**
- * The Connect tab. Website forms just get their snippet. Otherwise one question, "what is sending?", picks which of the
- * three ways in to show; it only changes what is on screen, since all three work at the same time.
+ * The Connect tab. Website forms get their snippet and who may post. Otherwise one question, "what is sending?", picks
+ * which of the three ways in to show; it only changes what is on screen, since all three work at the same time.
  */
-export function ConnectPanel({ inbox, keys, baseUrl, fresh, setFresh }: { inbox: Inbox; keys: ApiKey[]; baseUrl: string; fresh: Fresh; setFresh: (p: Partial<Fresh>) => void }) {
+export function ConnectPanel({ inbox, keys, baseUrl, fresh, setFresh, d, set }: {
+  inbox: Inbox; keys: ApiKey[]; baseUrl: string; fresh: Fresh; setFresh: (p: Partial<Fresh>) => void; d: Draft; set: (patch: Partial<Draft>) => void;
+}) {
   const url = `${baseUrl}/v1/in/${inbox.slug}`;
   const live = (scope: KeyScope) => keys.some((k) => k.scope === scope && !k.revoked_at);
   const [method, setMethod] = useState<Method>(() => (inbox.signing_configured ? "signed" : live("hook") ? "url" : "key"));
   const [revoke, setRevoke] = useState<string | null>(null);
+  const signingRefused = useInstance().data?.instance.refused?.signing;
+  const hasPlans = !!useUiExtension()?.Pricing;
 
   const refresh = [["inbox", inbox.id], ...MAIL_KEYS];
   const addKey = useApiMutation((v: { name: string; scope: KeyScope }) => api<{ api_key: string }>(`/inboxes/${inbox.id}/keys`, { method: "POST", body: v }), refresh);
@@ -43,86 +51,120 @@ export function ConnectPanel({ inbox, keys, baseUrl, fresh, setFresh }: { inbox:
       setFresh({ key: { value: r.api_key, scope } });
     } catch (e) { toast.error((e as Error).message); }
   };
+  const newKey = (scope: KeyScope) => (
+    <Button variant="outline" className={settingsButton} onClick={() => void createKey(scope)} disabled={addKey.isPending}>New {scope === "hook" ? "URL" : KEY_NAMES[scope].toLowerCase()} key</Button>
+  );
 
-  /** One kind of key: the new one (shown once), the existing ones, and a button for another. */
-  const keyBlock = (scope: KeyScope, note?: React.ReactNode) => {
-    const mine = keys.filter((k) => k.scope === scope);
+  /** A key just made (shown once), then those there are. */
+  const keyRows = (scope: KeyScope) => {
     const shown = fresh.key?.scope === scope ? fresh.key.value : null;
     const value = shown && scope === "hook" ? `${url}?key=${shown}` : shown;
     return (
-      <div className="space-y-2">
+      <>
         {value && (
-          <Alert className="border-amber-500/40 bg-amber-500/5"><KeyRound /><AlertTitle>{scope === "hook" ? "Your new address: copy it now" : `New ${KEY_NAMES[scope].toLowerCase()} key: copy it now`}, it won't be shown again</AlertTitle>
-            <AlertDescription>
-              <div className="mt-1 flex items-center gap-2 rounded-md border bg-background px-3 py-2 font-mono text-sm"><span className="min-w-0 flex-1 break-all">{value}</span><CopyButton value={value} label={scope === "hook" ? "address" : "key"} /></div>
-            </AlertDescription></Alert>
+          <Row className="block">
+            <Alert className="border-amber-500/40 bg-amber-500/5"><KeyRound /><AlertTitle>{scope === "hook" ? "Your new address: copy it now" : `New ${KEY_NAMES[scope].toLowerCase()} key: copy it now`}, it won’t be shown again</AlertTitle>
+              <AlertDescription>
+                <div className="mt-1 flex items-center gap-2 rounded-md border bg-background px-3 py-2 font-mono text-sm"><span className="min-w-0 flex-1 break-all">{value}</span><CopyButton value={value} label={scope === "hook" ? "address" : "key"} /></div>
+              </AlertDescription></Alert>
+          </Row>
         )}
-        {mine.length > 0 && (
-          <ul className="divide-y rounded-lg border text-sm">
-            {mine.map((k) => (
-              <li key={k.id} className={cn("flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2", k.revoked_at && "opacity-50")}>
-                <span className="font-medium">{k.name}</span>
-                <code className="text-xs text-muted-foreground">{k.prefix}…</code>
-                <span className="ml-auto text-xs text-muted-foreground">{k.revoked_at ? "revoked" : `last used ${timeAgo(k.last_used_at)}`}</span>
-                {!k.revoked_at && <Button variant="ghost" size="icon-sm" aria-label={`Revoke ${k.name}`} onClick={() => setRevoke(k.id)}><Trash2 /></Button>}
-              </li>
-            ))}
-          </ul>
-        )}
-        <Button size="sm" variant="outline" onClick={() => void createKey(scope)} disabled={addKey.isPending}><Plus /> New {scope === "hook" ? "URL" : KEY_NAMES[scope].toLowerCase()} key</Button>
-        {note && <p className="text-xs text-muted-foreground">{note}</p>}
-      </div>
+        {keys.filter((k) => k.scope === scope).map((k) => (
+          <Row key={k.id} className={cn("py-3.5", k.revoked_at && "opacity-50")}>
+            <div className="min-w-0 flex-[1_1_16rem]">
+              <span className="font-semibold">{k.name}</span> <code className="text-[13px] text-muted-foreground">{k.prefix}…</code>
+              <div className="text-[13px] text-muted-foreground">{k.revoked_at ? "Revoked" : `Last used ${timeAgo(k.last_used_at)}`}</div>
+            </div>
+            {!k.revoked_at && <Button variant="ghost" size="icon" className="size-11 text-muted-foreground" aria-label={`Revoke ${k.name}`} onClick={() => setRevoke(k.id)}><Trash2 /></Button>}
+          </Row>
+        ))}
+      </>
     );
   };
 
+  const browser = inbox.mode === "browser";
   return (
     <>
-      {inbox.mode === "browser" ? (
-        <Card>
-          <CardHeader><CardTitle className="text-base">Add it to your site</CardTitle><CardDescription>Post to this address and the message shows up in the inbox. No key needed: only your websites are allowed.</CardDescription></CardHeader>
-          <CardContent><IntegrationGuide inbox={inbox} baseUrl={baseUrl} /></CardContent>
-        </Card>
-      ) : (
-        <Card>
-          <CardHeader><CardTitle className="text-base">Send messages to this inbox</CardTitle><CardDescription>Pick what is sending. All three ways use this address and work at the same time.</CardDescription></CardHeader>
-          <CardContent className="space-y-5">
-            <Endpoint url={url} />
-            <RadioGroup value={method} onValueChange={(v) => setMethod(v as Method)} className="grid gap-3 sm:grid-cols-3" aria-label="What is sending?">
-              {METHODS.map((o) => (
-                <label key={o.value} htmlFor={`method-${o.value}`} className={cn("flex cursor-pointer gap-3 rounded-lg border p-3 transition-colors", method === o.value ? "border-primary bg-primary/5" : "hover:bg-muted/50")}>
-                  <RadioGroupItem value={o.value} id={`method-${o.value}`} className="mt-1" />
-                  <div className="space-y-1"><div className="text-sm font-medium">{o.title}</div><p className="text-xs text-muted-foreground">{o.text}</p></div>
-                </label>
-              ))}
-            </RadioGroup>
+      <Panel>
+        <Row>
+          <About heading title={browser ? "Add it to your site" : "Send messages to this inbox"}>
+            {browser ? "Post your form here. No key needed: only your websites are allowed." : "Pick what is sending. All three ways use this address."}
+          </About>
+        </Row>
+        <Row className="flex-nowrap gap-3">
+          <span className="font-mono text-[13px] font-semibold text-primary">POST</span>
+          <code className="min-w-0 flex-1 font-mono text-[12.5px] break-all">{url}</code>
+          <CopyButton value={url} label="URL" size="sm" />
+        </Row>
+        {browser && <Row className="block"><IntegrationGuide inbox={inbox} baseUrl={baseUrl} hideUrl /></Row>}
+        {!browser && (
+          <Row className="grid gap-2.5 sm:grid-cols-3" role="group" aria-label="What is sending?">
+            {METHODS.map((o) => (
+              <button key={o.value} type="button" aria-pressed={method === o.value} onClick={() => setMethod(o.value)} className={cn(choiceTile(method === o.value), "h-full px-3.5 py-3")}>
+                <span className="block font-semibold">{o.title}</span><span className="text-[13px] text-muted-foreground">{o.text}</span>
+              </button>
+            ))}
+          </Row>
+        )}
+        {!browser && method === "key" && (
+          <>
+            <Row>
+              <About title="Send keys" className="flex-[1_1_18rem]">Sent in the <code>Authorization</code> header with every request.</About>
+              {newKey("send")}
+            </Row>
+            {keyRows("send")}
+            <Row className="block"><IntegrationGuide inbox={inbox} baseUrl={baseUrl} apiKey={fresh.key?.scope === "send" ? fresh.key.value : null} hideUrl /></Row>
+          </>
+        )}
+        {!browser && method === "url" && (
+          <>
+            <Row>
+              <About title="URL keys" className="flex-[1_1_18rem]">Part of the address you paste into the service. Addresses end up in logs.</About>
+              {newKey("hook")}
+            </Row>
+            {keyRows("hook")}
+          </>
+        )}
+        {!browser && method === "signed" && (signingRefused && !inbox.signing_configured ? (
+          <Row className="bg-tint">
+            <About title={signingRefused} className="flex-[1_1_18rem]">Use a send key or a URL key instead.</About>
+            {hasPlans && <Button asChild className={settingsButton}><Link to="/pricing">See plans</Link></Button>}
+          </Row>
+        ) : (
+          <Row className="block"><SigningSetup inbox={inbox} url={url} secret={fresh.secret} onSecret={(secret) => setFresh({ secret })} /></Row>
+        ))}
+      </Panel>
 
-            {method === "key" && (
-              <div className="space-y-4">
-                <p className="text-sm text-muted-foreground">A <b>send key</b> works like a password: your code sends it with every request, in the <code>Authorization</code> header.</p>
-                {keyBlock("send")}
-                <IntegrationGuide inbox={inbox} baseUrl={baseUrl} apiKey={fresh.key?.scope === "send" ? fresh.key.value : null} hideUrl />
-              </div>
-            )}
-            {method === "signed" && <SigningSetup inbox={inbox} url={url} secret={fresh.secret} onSecret={(secret) => setFresh({ secret })} />}
-            {method === "url" && (
-              <div className="space-y-4">
-                <p className="text-sm text-muted-foreground">A <b>URL key</b> is part of the address you paste into the service. Web addresses end up in logs, so use this only when the other two won't work.</p>
-                {keyBlock("hook")}
-              </div>
-            )}
-          </CardContent>
-        </Card>
+      {browser && (
+        <Panel>
+          <Row><About heading title="Who can post">Checked before any rule runs.</About></Row>
+          <Row className="grid items-start gap-4 sm:grid-cols-2">
+            <div className="flex min-w-0 flex-col gap-1.5">
+              <label htmlFor="origins" className="font-medium">Allowed websites</label>
+              <TagInput id="origins" value={d.allowed_origins} onChange={(allowed_origins) => set({ allowed_origins })} placeholder="https://example.com"
+                validate={(v) => (/^https?:\/\/(\*\.)?[A-Za-z0-9.-]+(:\d+)?$/.test(v) ? null : "Use scheme + host, e.g. https://example.com or https://*.example.com")} />
+              <span className="text-[13px] text-muted-foreground">Press Enter to add. <code>https://*.example.com</code> covers subdomains.</span>
+            </div>
+            <label className="flex min-w-0 flex-col gap-1.5 font-medium">Cloudflare Turnstile key
+              <Input className={settingsField} type="password" autoComplete="off" placeholder="Optional" value={d.turnstile_secret} onChange={(e) => set({ turnstile_secret: e.target.value })} />
+              <span className="text-[13px] font-normal text-muted-foreground">Adds an “are you human” check.</span>
+            </label>
+          </Row>
+        </Panel>
       )}
 
-      <Card>
-        <CardHeader><CardTitle className="text-base">Read messages from a script</CardTitle><CardDescription>Optional. A <b>read key</b> lets a script take messages out of this inbox. It can't send any.</CardDescription></CardHeader>
-        <CardContent className="space-y-4">
-          {keyBlock("read", "Anyone with a read key can see every message here, including senders' contact details. Keep it on a server.")}
-          {live("read") && (
-            <pre className="overflow-x-auto rounded-md border bg-muted/40 p-3 text-xs">{`curl '${baseUrl}/v1/inbox/${inbox.slug}/messages?unread=1' \\\n  -H 'Authorization: Bearer YOUR_READ_KEY'\n\n# then mark one as read:\ncurl -X PATCH '${baseUrl}/v1/inbox/${inbox.slug}/messages/MESSAGE_ID' \\\n  -H 'Authorization: Bearer YOUR_READ_KEY' -H 'Content-Type: application/json' -d '{"read":true}'`}</pre>
-          )}
-        </CardContent>
-      </Card>
+      <Panel>
+        <Row>
+          <About heading title="Read messages from a script" className="flex-[1_1_20rem]">A read key can list messages here, including senders’ details. It can’t send any.</About>
+          {newKey("read")}
+        </Row>
+        {keyRows("read")}
+        {live("read") && (
+          <Row className="block">
+            <pre className="overflow-x-auto rounded-xl bg-muted p-3.5 font-mono text-xs leading-relaxed">{`curl '${baseUrl}/v1/inbox/${inbox.slug}/messages?unread=1' \\\n  -H 'Authorization: Bearer YOUR_READ_KEY'\n\n# then mark one as read:\ncurl -X PATCH '${baseUrl}/v1/inbox/${inbox.slug}/messages/MESSAGE_ID' \\\n  -H 'Authorization: Bearer YOUR_READ_KEY' -H 'Content-Type: application/json' -d '{"read":true}'`}</pre>
+          </Row>
+        )}
+      </Panel>
 
       <AlertDialog open={!!revoke} onOpenChange={(o) => !o && setRevoke(null)}>
         <AlertDialogContent>

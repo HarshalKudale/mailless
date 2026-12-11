@@ -38,6 +38,10 @@ import { resendStatus } from "../resend-api";
 import * as cfApi from "../cf-api";
 import { CfApiError } from "../cf-api";
 import { markSpam, releaseSpam } from "../spam";
+import { createRule, forgetTarget, listRules, ofStage, parseRuleInput, setSpamTrap, testRule, trapFieldOf, trapRuleId } from "../rules";
+import { MAX_CONDITIONS, MAX_RULES_PER_STAGE, RULE_STAGES, conditionProblem, type Condition } from "../../shared/rules";
+import { emailTargetId, emailTargets } from "../../shared/targets";
+import { composeSubmission, describeError, sendMail } from "../mail";
 
 import { acceptMessage } from "../pipeline";
 import { EMAIL_RELAY, availableRelays, canForward, destinationRows, originalFor, retryByHand } from "../relays";
@@ -214,6 +218,13 @@ admin.get("/instance", async (c) => {
     }
   }
   const exportRefused = env.TENANT === undefined ? null : await env.EXTENSION?.refusal?.(env, env.TENANT, "export");
+  const refused: Record<string, string> = {};
+  if (env.TENANT !== undefined && env.EXTENSION?.refusal) {
+    for (const feature of ["signing", ...DESTINATION_TYPES.map((t) => `relay:${t}` as const)] as const) {
+      const why = await env.EXTENSION.refusal(env, env.TENANT, feature);
+      if (why) refused[feature] = why;
+    }
+  }
   // One owner chooses whether to use R2. An account gets it, or not, with its limits.
   const storage = { r2_available: !!env.BUCKET && env.TENANT === undefined, r2_enabled: env.TENANT === undefined && (await getUseR2(env)), max_message_bytes: (await limitsFor(env)).maxBytes };
   const info: InstanceInfo = {
@@ -221,6 +232,7 @@ admin.get("/instance", async (c) => {
     auth_mode: mode === "setup" ? "password" : mode,
     ...(usage ? { usage } : {}),
     ...(exportRefused ? { export_refused: exportRefused } : {}),
+    ...(Object.keys(refused).length ? { refused } : {}),
     ...(mode === "password" || mode === "setup" ? { admin_password: adminPassword(env).status } : {}),
     base_url: new URL(c.req.url).origin,
     default_retention_days: usage?.retention_limit_days ? Math.min(usage.retention_limit_days, (await getDefaultRetention(env)) || usage.retention_limit_days) : await getDefaultRetention(env),
@@ -499,17 +511,18 @@ admin.post("/inboxes", async (c) => {
   await c.env.DB.prepare(
     `INSERT INTO mappings (id, slug, name, description, status, mode, kind, sender_email, sender_name, sender_domain, receiver_email, subject_template,
        reply_to_field, forward_rules, forward_match, forward_enabled, forward_provider, forward_to, allowed_origins, honeypot_field, turnstile_secret, filters, rate_limit_max, rate_limit_window,
-       daily_limit, retention_days, verified_at, created_at, updated_at, user_id)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)`,
+       daily_limit, retention_days, verified_at, created_at, updated_at, user_id, drop_response)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)`,
   )
     .bind(
       id, input.slug, input.name, input.description, input.status, input.mode, input.kind, input.sender_email, input.sender_name,
       input.sender_email.split("@")[1] ?? "", input.subject_template, input.reply_to_field, JSON.stringify(input.forward_rules), input.forward_match, input.forward_enabled ? 1 : 0,
       input.forward_provider, JSON.stringify(input.forward_to), JSON.stringify(input.allowed_origins), input.honeypot_field, input.turnstile_secret ?? "",
       JSON.stringify(input.filters), input.rate_limit_max, input.rate_limit_window, input.daily_limit, input.retention_days, now, now,
-      c.env.TENANT ?? "",
+      c.env.TENANT ?? "", input.drop_response,
     )
     .run();
+  if (input.honeypot_field) await setSpamTrap(c.env, id, input.honeypot_field);
   let api_key: string | null = null;
   if (input.mode === "server") api_key = await createKey(c.env, id, "Default key");
   const inbox = (await getInboxById(c.env, id))!;
@@ -540,16 +553,19 @@ admin.patch("/inboxes/:id", async (c) => {
   await c.env.DB.prepare(
     `UPDATE mappings SET name=?, description=?, status=?, mode=?, kind=?, sender_email=?, sender_name=?, sender_domain=?, subject_template=?,
        reply_to_field=?, forward_rules=?, forward_match=?, forward_enabled=?, forward_provider=?, forward_to=?, allowed_origins=?, honeypot_field=?, turnstile_secret=?, filters=?, rate_limit_max=?,
-       rate_limit_window=?, daily_limit=?, retention_days=?, updated_at=? WHERE id=?`,
+       rate_limit_window=?, daily_limit=?, retention_days=?, drop_response=?, updated_at=? WHERE id=?`,
   )
     .bind(
       input.name, input.description, input.status, input.mode, input.kind, input.sender_email, input.sender_name, input.sender_email.split("@")[1] ?? "",
       input.subject_template, input.reply_to_field, JSON.stringify(input.forward_rules), input.forward_match, input.forward_enabled ? 1 : 0, input.forward_provider, JSON.stringify(input.forward_to),
       JSON.stringify(input.allowed_origins), input.honeypot_field, input.turnstile_secret ?? existing._turnstile_secret,
-      JSON.stringify(input.filters), input.rate_limit_max, input.rate_limit_window, input.daily_limit, input.retention_days,
+      JSON.stringify(input.filters), input.rate_limit_max, input.rate_limit_window, input.daily_limit, input.retention_days, input.drop_response,
       Date.now(), existing.id,
     )
     .run();
+  if (input.honeypot_field !== existing.honeypot_field) await setSpamTrap(c.env, existing.id, input.honeypot_field);
+  // An address taken off the list is no longer a relay any rule can name.
+  for (const gone of existing.forward_to.filter((a) => !input.forward_to.includes(a))) await forgetTarget(c.env, existing.id, emailTargetId(gone));
   return c.json({ ok: true, inbox: publicInbox((await getInboxById(c.env, existing.id))!) });
 });
 
@@ -559,6 +575,7 @@ admin.delete("/inboxes/:id", async (c) => {
     c.env.DB.prepare("DELETE FROM messages WHERE mapping_id = ?").bind(id),
     c.env.DB.prepare("DELETE FROM api_keys WHERE mapping_id = ?").bind(id),
     c.env.DB.prepare("DELETE FROM destinations WHERE mapping_id = ?").bind(id),
+    c.env.DB.prepare("DELETE FROM inbox_rules WHERE inbox_id = ?").bind(id),
     c.env.DB.prepare("DELETE FROM mappings WHERE id = ?").bind(id),
   ]);
   return c.json({ ok: true });
@@ -592,7 +609,7 @@ admin.post("/inboxes/:id/send-test", async (c) => {
 admin.post("/inboxes/:id/destinations", async (c) => {
   const m = await getInboxById(c.env, c.req.param("id"));
   if (!m) return err(c, 404, "not_found", "Inbox not found");
-  const body = (await c.req.json().catch(() => null)) as { type?: unknown; name?: unknown; config?: unknown; rules?: unknown } | null;
+  const body = (await c.req.json().catch(() => null)) as { type?: unknown; name?: unknown; config?: unknown; rules?: unknown; mode?: unknown } | null;
   if (typeof body?.type !== "string" || !(DESTINATION_TYPES as string[]).includes(body.type)) return err(c, 400, "validation", "Choose Discord, Slack, Telegram, ntfy or Webhook.", "type");
   const parsed = parseDestinationConfig(body.type, body.config);
   if (!parsed.ok) return err(c, 400, "validation", parsed.message, parsed.field);
@@ -606,8 +623,8 @@ admin.post("/inboxes/:id/destinations", async (c) => {
   if ((await destinationRows(c.env, m.id)).length >= MAX_DESTINATIONS_PER_INBOX) return err(c, 400, "too_many_destinations", `At most ${MAX_DESTINATIONS_PER_INBOX} destinations per inbox.`);
   const id = uuid();
   const name = typeof body.name === "string" && body.name.trim() ? body.name.trim().slice(0, 60) : parsed.defaultName;
-  await c.env.DB.prepare("INSERT INTO destinations (id, mapping_id, type, name, summary, config, enabled, rules, created_at) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)")
-    .bind(id, m.id, body.type, name, parsed.summary, await sealConfig(c.env, id, parsed.config), JSON.stringify(rules.rules), Date.now())
+  await c.env.DB.prepare("INSERT INTO destinations (id, mapping_id, type, name, summary, config, enabled, rules, routing_mode, created_at) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?)")
+    .bind(id, m.id, body.type, name, parsed.summary, await sealConfig(c.env, id, parsed.config), JSON.stringify(rules.rules), body.mode === "rule_only" ? "rule_only" : "all", Date.now())
     .run();
   const row = await c.env.DB.prepare("SELECT * FROM destinations WHERE id = ?").bind(id).first<DestinationRow>();
   return c.json({ ok: true, destination: rowToDestination(row!) }, 201);
@@ -617,19 +634,21 @@ admin.post("/inboxes/:id/destinations", async (c) => {
 admin.patch("/inboxes/:id/destinations/:did", async (c) => {
   const row = await c.env.DB.prepare("SELECT * FROM destinations WHERE id = ? AND mapping_id = ?").bind(c.req.param("did"), c.req.param("id")).first<DestinationRow>();
   if (!row) return err(c, 404, "not_found", "Destination not found");
-  const body = (await c.req.json().catch(() => null)) as { name?: unknown; enabled?: unknown; rules?: unknown } | null;
+  const body = (await c.req.json().catch(() => null)) as { name?: unknown; enabled?: unknown; rules?: unknown; mode?: unknown } | null;
+  const mode = body?.mode === "all" || body?.mode === "rule_only" ? body.mode : row.routing_mode;
   const rules = body?.rules === undefined ? null : parseRules(body.rules);
   if (rules && !rules.ok) return err(c, 400, "validation", rules.message, "rules");
   const name = typeof body?.name === "string" && body.name.trim() ? body.name.trim().slice(0, 60) : row.name;
   const enabled = typeof body?.enabled === "boolean" ? (body.enabled ? 1 : 0) : row.enabled;
-  await c.env.DB.prepare("UPDATE destinations SET name = ?, enabled = ?, rules = ? WHERE id = ?")
-    .bind(name, enabled, rules?.ok ? JSON.stringify(rules.rules) : row.rules, row.id)
+  await c.env.DB.prepare("UPDATE destinations SET name = ?, enabled = ?, rules = ?, routing_mode = ? WHERE id = ?")
+    .bind(name, enabled, rules?.ok ? JSON.stringify(rules.rules) : row.rules, mode, row.id)
     .run();
   return c.json({ ok: true, destination: rowToDestination((await c.env.DB.prepare("SELECT * FROM destinations WHERE id = ?").bind(row.id).first<DestinationRow>())!) });
 });
 
 admin.delete("/inboxes/:id/destinations/:did", async (c) => {
-  await c.env.DB.prepare("DELETE FROM destinations WHERE id = ? AND mapping_id = ?").bind(c.req.param("did"), c.req.param("id")).run();
+  const gone = await c.env.DB.prepare("DELETE FROM destinations WHERE id = ? AND mapping_id = ?").bind(c.req.param("did"), c.req.param("id")).run();
+  if (gone.meta.changes) await forgetTarget(c.env, c.req.param("id"), c.req.param("did"));
   return c.json({ ok: true });
 });
 
@@ -641,6 +660,186 @@ admin.post("/inboxes/:id/destinations/:did/test", async (c) => {
   const fields: [string, string][] = [["title", "Test notification"], ["message", "If you can read this, this destination works."], ["status", "ok"], ["source", "MailLess"]];
   const { outcome } = await deliverRow(c.env, row, noticeFrom({ inboxName: m.name, kind: m.kind, subject: "Test notification", fields, url: `${new URL(c.req.url).origin}/mail/inbox/${m.id}`, at: Date.now() }));
   if (!outcome.ok) return err(c, 502, "delivery_failed", outcome.error);
+  return c.json({ ok: true });
+});
+
+// ---- email addresses as relay targets ----------------------------------------------------------
+// Each address on the email relay is routed and switched on or off on its own. (The address goes in the body, not the
+// path.) The sender they share is set with PATCH /inboxes/:id.
+
+type AddressBody = { address?: unknown; mode?: unknown; enabled?: unknown; sender_email?: unknown; sender_name?: unknown; forward_provider?: unknown } | null;
+
+/**
+ * Saves the list of addresses and how each is set up. While forwarding was off every address counted as off, so turning
+ * it on again keeps the others that way.
+ */
+async function saveAddresses(env: Env, inbox: InternalInbox, input: InboxInput, modes: InternalInbox["forward_modes"]) {
+  await env.DB.prepare("UPDATE mappings SET forward_to = ?, forward_enabled = ?, forward_modes = ?, forward_provider = ?, sender_email = ?, sender_name = ?, sender_domain = ?, updated_at = ? WHERE id = ?")
+    .bind(JSON.stringify(input.forward_to), input.forward_enabled ? 1 : 0, JSON.stringify(modes), input.forward_provider, input.sender_email, input.sender_name, input.sender_email.split("@")[1] ?? "", Date.now(), inbox.id)
+    .run();
+}
+
+const switchedOff = (inbox: InternalInbox): InternalInbox["forward_modes"] =>
+  inbox.forward_enabled ? { ...inbox.forward_modes } : Object.fromEntries(inbox.forward_to.map((a) => [a, { ...inbox.forward_modes[a], off: true }]));
+
+const withMode = (set: { mode?: "rule_only"; off?: boolean } | undefined, mode: unknown, enabled: unknown) => ({
+  ...(mode === "rule_only" || (mode === undefined && set?.mode) ? { mode: "rule_only" as const } : {}),
+  ...(enabled === false || (enabled === undefined && set?.off) ? { off: true } : {}),
+});
+
+async function putAddress(c: Context<{ Bindings: Env }>, adding: boolean) {
+  const inbox = await getInboxById(c.env, c.req.param("id") ?? "");
+  if (!inbox) return err(c, 404, "not_found", "Inbox not found");
+  const body = (await c.req.json().catch(() => null)) as AddressBody;
+  const address = typeof body?.address === "string" ? body.address.trim().toLowerCase() : "";
+  const known = inbox.forward_to.includes(address);
+  if (!adding && !known) return err(c, 404, "not_found", "That address isn't on this inbox.", "address");
+  if (adding && !isEmail(address)) return err(c, 400, "validation", "Enter a valid email address.", "address");
+  if (adding && known) return err(c, 400, "validation", "That address is already a relay here.", "address");
+
+  const modes = switchedOff(inbox);
+  modes[address] = withMode(modes[address], body?.mode === "all" || body?.mode === "rule_only" ? body.mode : undefined, adding ? true : body?.enabled);
+  if (body?.mode === "all") delete modes[address].mode;
+  const to = adding ? [...inbox.forward_to, address] : inbox.forward_to;
+  const turningOn = adding || body?.enabled === true;
+  let input: InboxInput;
+  try {
+    input = parseInboxInput({
+      forward_to: to, forward_enabled: turningOn || inbox.forward_enabled,
+      sender_email: body?.sender_email ?? inbox.sender_email, sender_name: body?.sender_name ?? inbox.sender_name, forward_provider: body?.forward_provider ?? inbox.forward_provider,
+    }, inbox);
+  } catch (e) {
+    if (e instanceof ValidationError) return err(c, 400, "validation", e.message, e.field);
+    throw e;
+  }
+  // Only this address has to be one that can be sent to; the others are as they were.
+  if (turningOn) {
+    const blocked = await checkForwarding(c, { ...input, forward_to: [address] }, { ...inbox, forward_to: inbox.forward_to.filter((a) => a !== address) });
+    if (blocked) return blocked;
+  }
+  for (const [a, set] of Object.entries(modes)) if (!to.includes(a) || !Object.keys(set).length) delete modes[a];
+  await saveAddresses(c.env, inbox, input, modes);
+  return c.json({ ok: true, inbox: publicInbox((await getInboxById(c.env, inbox.id))!) }, adding ? 201 : 200);
+}
+
+admin.post("/inboxes/:id/addresses", (c) => putAddress(c, true));
+admin.patch("/inboxes/:id/addresses", (c) => putAddress(c, false));
+
+admin.delete("/inboxes/:id/addresses", async (c) => {
+  const inbox = await getInboxById(c.env, c.req.param("id"));
+  if (!inbox) return err(c, 404, "not_found", "Inbox not found");
+  const body = (await c.req.json().catch(() => null)) as AddressBody;
+  const address = typeof body?.address === "string" ? body.address.trim().toLowerCase() : "";
+  if (!inbox.forward_to.includes(address)) return err(c, 404, "not_found", "That address isn't on this inbox.", "address");
+  const forward_to = inbox.forward_to.filter((a) => a !== address);
+  const modes = { ...inbox.forward_modes };
+  delete modes[address];
+  await saveAddresses(c.env, inbox, { ...inbox, forward_to, forward_enabled: inbox.forward_enabled && forward_to.length > 0 }, modes);
+  await forgetTarget(c.env, inbox.id, emailTargetId(address));
+  return c.json({ ok: true });
+});
+
+/** Sends a sample email to this one address now, whether or not it is switched on. */
+admin.post("/inboxes/:id/addresses/test", async (c) => {
+  const inbox = await getInboxById(c.env, c.req.param("id"));
+  const body = (await c.req.json().catch(() => null)) as AddressBody;
+  const address = typeof body?.address === "string" ? body.address.trim().toLowerCase() : "";
+  if (!inbox || !inbox.forward_to.includes(address)) return err(c, 404, "not_found", "That address isn't on this inbox.");
+  if (!inbox.sender_email) return err(c, 400, "validation", "Choose the address emails are sent from first.", "sender_email");
+  const fields: [string, string][] = [["message", "If you can read this, this relay works."]];
+  const composed = composeSubmission(inbox, fields, { recordId: "test", origin: new URL(c.req.url).origin, country: null, at: Date.now(), isTest: true, event: null });
+  try {
+    await sendMail(c.env, { provider: inbox.forward_provider, from: inbox.sender_email, fromName: inbox.sender_name || inbox.name, to: [address], composed });
+  } catch (e) {
+    return err(c, 502, "delivery_failed", describeError(e).message);
+  }
+  return c.json({ ok: true });
+});
+
+// ---- rules ---------------------------------------------------------------------------------
+
+/** The ids a relay rule may name on this inbox. */
+async function targetIds(env: Env, inbox: InternalInbox): Promise<Set<string>> {
+  return new Set([...emailTargets(inbox).map((t) => t.id), ...(await destinationRows(env, inbox.id)).map((r) => r.id)]);
+}
+
+function ruleError(c: Parameters<typeof err>[0], e: unknown) {
+  if (e instanceof ValidationError) return err(c, 400, "validation", e.message, e.field);
+  throw e;
+}
+
+admin.get("/inboxes/:id/rules", async (c) => {
+  const inbox = await getInboxById(c.env, c.req.param("id"));
+  if (!inbox) return err(c, 404, "not_found", "Inbox not found");
+  return c.json({ ok: true, rules: await listRules(c.env, inbox.id) });
+});
+
+admin.post("/inboxes/:id/rules", async (c) => {
+  const inbox = await getInboxById(c.env, c.req.param("id"));
+  if (!inbox) return err(c, 404, "not_found", "Inbox not found");
+  const body = await c.req.json().catch(() => null);
+  try {
+    const input = parseRuleInput(body, await targetIds(c.env, inbox));
+    if (ofStage(await listRules(c.env, inbox.id), input.stage).length >= MAX_RULES_PER_STAGE) {
+      return err(c, 400, "too_many_rules", `At most ${MAX_RULES_PER_STAGE} rules in a stage.`);
+    }
+    return c.json({ ok: true, rule: await createRule(c.env, inbox.id, input) }, 201);
+  } catch (e) {
+    return ruleError(c, e);
+  }
+});
+
+/** Runs a draft over the latest stored messages, without saving anything. Also lists the fields they have. */
+admin.post("/inboxes/:id/rules/test", async (c) => {
+  const inbox = await getInboxById(c.env, c.req.param("id"));
+  if (!inbox) return err(c, 404, "not_found", "Inbox not found");
+  const body = (await c.req.json().catch(() => null)) as { match_type?: unknown; conditions?: unknown } | null;
+  const given = Array.isArray(body?.conditions) ? (body.conditions as Condition[]).slice(0, MAX_CONDITIONS) : [];
+  const complete = given.every((x) => typeof x?.field === "string" && typeof x.value === "string" && !conditionProblem(x));
+  return c.json({ ok: true, ...(await testRule(c.env, inbox, { match_type: body?.match_type === "any" ? "any" : "all", conditions: complete ? given : [] })) });
+});
+
+/** The order drop and spam / archive rules are checked in: `ids` lists a stage's rules, first one first. */
+admin.put("/inboxes/:id/rules/order", async (c) => {
+  const inbox = await getInboxById(c.env, c.req.param("id"));
+  if (!inbox) return err(c, 404, "not_found", "Inbox not found");
+  const body = (await c.req.json().catch(() => null)) as { stage?: unknown; ids?: unknown } | null;
+  const stage = RULE_STAGES.find((s) => s === body?.stage);
+  const ids = Array.isArray(body?.ids) ? body.ids.filter((x): x is string => typeof x === "string") : [];
+  const mine = stage ? ofStage(await listRules(c.env, inbox.id), stage).map((r) => r.id) : [];
+  if (!stage || ids.length !== mine.length || !mine.every((id) => ids.includes(id))) {
+    return err(c, 400, "validation", "The rules have changed. Reload and try again.", "ids");
+  }
+  if (ids.length) await c.env.DB.batch(ids.map((id, i) => c.env.DB.prepare("UPDATE inbox_rules SET priority = ? WHERE id = ? AND inbox_id = ?").bind(i + 1, id, inbox.id)));
+  return c.json({ ok: true });
+});
+
+admin.patch("/inboxes/:id/rules/:ruleId", async (c) => {
+  const inbox = await getInboxById(c.env, c.req.param("id"));
+  const rule = inbox && (await listRules(c.env, inbox.id)).find((r) => r.id === c.req.param("ruleId"));
+  if (!inbox || !rule) return err(c, 404, "not_found", "Rule not found");
+  const body = await c.req.json().catch(() => null);
+  try {
+    const next = parseRuleInput(body, await targetIds(c.env, inbox), rule);
+    await c.env.DB.prepare("UPDATE inbox_rules SET name = ?, enabled = ?, match_type = ?, conditions_json = ?, action_json = ? WHERE id = ? AND inbox_id = ?")
+      .bind(next.name, next.enabled ? 1 : 0, next.match_type, JSON.stringify(next.conditions), JSON.stringify(next.action), rule.id, inbox.id)
+      .run();
+    // The setting follows the spam trap rule, so the form's sample code and the message view name the same field.
+    if (rule.id === trapRuleId(inbox.id) && trapFieldOf(next.conditions) !== inbox.honeypot_field) {
+      await c.env.DB.prepare("UPDATE mappings SET honeypot_field = ?, updated_at = ? WHERE id = ?").bind(trapFieldOf(next.conditions), Date.now(), inbox.id).run();
+    }
+    return c.json({ ok: true });
+  } catch (e) {
+    return ruleError(c, e);
+  }
+});
+
+admin.delete("/inboxes/:id/rules/:ruleId", async (c) => {
+  const id = c.req.param("id");
+  const ruleId = c.req.param("ruleId");
+  const gone = await c.env.DB.prepare("DELETE FROM inbox_rules WHERE id = ? AND inbox_id = ?").bind(ruleId, id).run();
+  // The spam trap rule and the setting that made it go together, so a form's sample code stops asking for the field.
+  if (gone.meta.changes && ruleId === trapRuleId(id)) await c.env.DB.prepare("UPDATE mappings SET honeypot_field = '', updated_at = ? WHERE id = ?").bind(Date.now(), id).run();
   return c.json({ ok: true });
 });
 
@@ -924,6 +1123,12 @@ admin.delete("/messages/:id", async (c) => {
   return c.json({ ok: true });
 });
 
+/** Who a message's email didn't reach, if it is failing: sending it again goes to them. */
+async function failedEmail(env: Env, messageId: string): Promise<string | undefined> {
+  const job = await env.DB.prepare("SELECT name FROM relay_jobs WHERE message_id = ? AND relay_id = 'email' AND state = 'failed'").bind(messageId).first<{ name: string }>();
+  return job?.name;
+}
+
 /** Sends a stored message by email (again, or for the first time). Ends any automatic retries still scheduled. */
 admin.post("/messages/:id/forward", async (c) => {
   const m = await loadForRelay(c.env, c.req.param("id")).catch((e: Error) => e);
@@ -931,10 +1136,10 @@ admin.post("/messages/:id/forward", async (c) => {
   if (!m) return err(c, 404, "not_found", "Message not found");
   if (m.status !== "received") return err(c, 400, "not_forwardable", "Only messages in the inbox can be relayed, not spam.");
   if (!canForward(m.inbox)) return err(c, 400, "forwarding_off", "The email relay isn't set up for this inbox. Turn it on in the inbox's Relay tab.");
-  const email = (await availableRelays(c.env, m.inbox)).filter((p) => p.relay_id === EMAIL_RELAY);
+  const email = (await availableRelays(c.env, m.inbox, await failedEmail(c.env, m.id))).filter((p) => p.relay_id === EMAIL_RELAY);
   const [out] = await retryByHand(c.env, m, email, new URL(c.req.url).origin);
   if (!out.success) return c.json({ ok: false, error: { code: out.error_code ?? "relay_failed", message: out.error ?? "Couldn't send the message." } }, 502);
-  return c.json({ ok: true, forward_to: m.inbox.forward_to });
+  return c.json({ ok: true, forward_to: email[0].to });
 });
 
 /**
@@ -948,7 +1153,7 @@ admin.post("/messages/:id/replay", async (c) => {
   if (m instanceof Error) return err(c, 502, "body_unavailable", m instanceof MissingBodyError ? m.message : "The message couldn't be fetched from R2. Try again.");
   if (!m) return err(c, 404, "not_found", "Message not found");
   if (m.status !== "received") return err(c, 400, "not_forwardable", "Only messages in the inbox can be relayed, not spam.");
-  const relays = (await availableRelays(c.env, m.inbox)).filter((p) => (target ? p.relay_id === target : !p.held && p.type === "webhook"));
+  const relays = (await availableRelays(c.env, m.inbox, await failedEmail(c.env, m.id))).filter((p) => (target ? p.relay_id === target : !p.held && p.type === "webhook"));
   if (!relays.length) {
     return target ? err(c, 404, "not_found", "Relay not found") : err(c, 400, "no_targets", "This inbox has no webhook relay switched on. Add one in the inbox's Relay tab.");
   }

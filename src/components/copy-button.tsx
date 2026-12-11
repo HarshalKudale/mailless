@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Check, Copy } from "lucide-react";
 import { Button } from "@/components/ui/button";
 
+/** `label` names what is copied. With `size="sm"` the button also says "Copy". */
 export function CopyButton({ value, label, size = "icon-sm" }: { value: string; label?: string; size?: "icon-sm" | "sm" }) {
   const [done, setDone] = useState(false);
   return (
@@ -9,7 +10,7 @@ export function CopyButton({ value, label, size = "icon-sm" }: { value: string; 
       type="button" variant="ghost" size={size} aria-label={`Copy ${label ?? "value"}`}
       onClick={async () => { await navigator.clipboard.writeText(value); setDone(true); setTimeout(() => setDone(false), 1500); }}
     >
-      {done ? <Check className="text-emerald-500" /> : <Copy />}{label && size === "sm" ? (done ? "Copied" : label) : null}
+      {done ? <Check className="text-emerald-500" /> : <Copy />}{size === "sm" ? (done ? "Copied" : "Copy") : null}
     </Button>
   );
 }

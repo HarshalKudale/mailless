@@ -1,5 +1,4 @@
 import { useState } from "react";
-import { CopyButton } from "@/components/copy-button";
 import { ChevronDown, Globe, KeyRound, Loader2 } from "lucide-react";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Input } from "@/components/ui/input";
@@ -12,7 +11,6 @@ import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrig
 import { TagInput } from "@/components/tag-input";
 import { useDomains, useInstance, useResendDomains } from "@/lib/api";
 import { DEFAULT_FILTERS, type Filters, type ForwardProvider, type Inbox, type InboxKind, type InboxMode, type MatchMode, type MatchRule } from "@shared/types";
-import { KINDS } from "@/lib/kinds";
 import { cn } from "@/lib/utils";
 
 export interface Draft {
@@ -97,39 +95,6 @@ export function ModeField({ d, set }: SectionProps) {
   );
 }
 
-export function BasicsSection({ d, set, formId }: SectionProps & { formId?: string }) {
-  return (
-    <FieldGroup>
-      <Field>
-        <FieldLabel htmlFor="name">Name</FieldLabel>
-        <Input id="name" placeholder="Portfolio" value={d.name} onChange={(e) => set({ name: e.target.value })} />
-      </Field>
-      {formId && (
-        <Field>
-          <FieldLabel htmlFor="form-id">Inbox ID</FieldLabel>
-          <InputGroup>
-            <InputGroupInput id="form-id" readOnly value={formId} className="font-mono text-xs" />
-            <InputGroupAddon align="inline-end"><CopyButton value={formId} label="Inbox ID" /></InputGroupAddon>
-          </InputGroup>
-          <FieldDescription>Identifies this inbox. It's part of the web address and can't be changed.</FieldDescription>
-        </Field>
-      )}
-      <Field>
-        <FieldLabel htmlFor="description">Description <span className="text-muted-foreground">(optional)</span></FieldLabel>
-        <Input id="description" placeholder="Contact form on my portfolio" value={d.description} onChange={(e) => set({ description: e.target.value })} />
-      </Field>
-      <Field>
-        <FieldLabel htmlFor="kind">What is it for?</FieldLabel>
-        <Select value={d.kind} onValueChange={(v) => set({ kind: v as InboxKind })}>
-          <SelectTrigger id="kind"><SelectValue /></SelectTrigger>
-          <SelectContent>{KINDS.map((k) => <SelectItem key={k.value} value={k.value}>{k.title}</SelectItem>)}</SelectContent>
-        </Select>
-        <FieldDescription>Only changes how messages are shown here. Your filters and other settings stay as they are.</FieldDescription>
-      </Field>
-    </FieldGroup>
-  );
-}
-
 const OTHER = "__other__";
 
 /** The domains an inbox can send from, as the chosen provider sees them. */
@@ -187,92 +152,12 @@ export function SenderSection({ d, set }: SectionProps) {
   );
 }
 
-/** Website forms only: who may post, and how bots are caught. */
-export function WebsiteSection({ d, set }: SectionProps) {
-  return (
-    <FieldGroup>
-      <Field>
-        <FieldLabel htmlFor="origins">Allowed websites</FieldLabel>
-        <TagInput id="origins" value={d.allowed_origins} onChange={(v) => set({ allowed_origins: v })} placeholder="https://example.com — press Enter to add"
-          validate={(v) => (/^https?:\/\/(\*\.)?[A-Za-z0-9.-]+(:\d+)?$/.test(v) ? null : "Use scheme + host, e.g. https://example.com or https://*.example.com")} />
-        <FieldDescription>Only these websites can send messages. <code>https://*.example.com</code> covers subdomains.</FieldDescription>
-      </Field>
-      <Field>
-        <FieldLabel htmlFor="honeypot">Spam trap field</FieldLabel>
-        <Input id="honeypot" placeholder="website" value={d.honeypot_field} onChange={(e) => set({ honeypot_field: e.target.value.replace(/\s/g, "") })} />
-        <FieldDescription>A hidden field only bots fill in. Those messages are dropped.</FieldDescription>
-      </Field>
-      <Field>
-        <FieldLabel htmlFor="turnstile">Cloudflare Turnstile key <span className="text-muted-foreground">(optional)</span></FieldLabel>
-        <Input id="turnstile" type="password" autoComplete="off" placeholder="0x4AAAAAAA…" value={d.turnstile_secret} onChange={(e) => set({ turnstile_secret: e.target.value })} />
-        <FieldDescription>Adds a "are you human" check to every message.</FieldDescription>
-      </Field>
-    </FieldGroup>
-  );
-}
-
-/** How often, and how big. */
-export function LimitsSection({ d, set }: SectionProps) {
-  const largest = useInstance().data?.instance.storage.max_message_bytes ?? 0;
-  const maxLength = largest > 64 * 1024 ? largest : 20000;
-  const f = d.filters;
-  const patch = (p: Partial<Filters>) => set({ filters: { ...f, ...p } });
-  return (
-    <FieldGroup>
-      <div className="grid items-end gap-4 sm:grid-cols-3">
-        <Field>
-          <FieldLabel htmlFor="rl-max">{d.mode === "browser" ? "Messages per visitor" : "Messages per key"}</FieldLabel>
-          <Input id="rl-max" type="number" min={1} value={d.rate_limit_max} onChange={(e) => set({ rate_limit_max: e.target.value })} />
-        </Field>
-        <Field>
-          <FieldLabel htmlFor="rl-window">Within (seconds)</FieldLabel>
-          <Input id="rl-window" type="number" min={10} value={d.rate_limit_window} onChange={(e) => set({ rate_limit_window: e.target.value })} />
-        </Field>
-        <Field>
-          <FieldLabel htmlFor="daily">Daily cap (0 = none)</FieldLabel>
-          <Input id="daily" type="number" min={0} value={d.daily_limit} onChange={(e) => set({ daily_limit: e.target.value })} />
-        </Field>
-      </div>
-      <div className="grid gap-4 sm:grid-cols-2">
-        <Field>
-          <FieldLabel htmlFor="maxlen">Max length per field</FieldLabel>
-          <Input id="maxlen" type="number" min={1} max={maxLength} value={f.maxFieldLength} onChange={(e) => patch({ maxFieldLength: Number(e.target.value) || 5000 })} />
-        </Field>
-        <Field>
-          <FieldLabel htmlFor="maxlinks">Max links in a message</FieldLabel>
-          <Input id="maxlinks" type="number" min={0} placeholder="unlimited" value={f.maxLinks ?? ""} onChange={(e) => patch({ maxLinks: e.target.value === "" ? null : Number(e.target.value) })} />
-        </Field>
-      </div>
-      {d.mode === "server" && <FieldDescription>Signed webhooks (GitHub and similar) skip the length and link limits.</FieldDescription>}
-    </FieldGroup>
-  );
-}
-
-export function ContentSection({ d, set }: SectionProps) {
-  return (
-    <FieldGroup>
-      <Field>
-        <FieldLabel htmlFor="subject">Subject</FieldLabel>
-        <Input id="subject" value={d.subject_template} onChange={(e) => set({ subject_template: e.target.value })} />
-        <FieldDescription>Shown in the message list, and used for the email if you forward. <code>{"{{name}}"}</code> inserts that field from the message, and <code>{"{{inbox}}"}</code> this inbox's name.</FieldDescription>
-      </Field>
-      <Field>
-        <FieldLabel htmlFor="replyto">Sender's email field</FieldLabel>
-        <Input id="replyto" value={d.reply_to_field} onChange={(e) => set({ reply_to_field: e.target.value.replace(/\s/g, "") })} placeholder="email" />
-        <FieldDescription>The field that holds the sender's email, so “Reply” reaches them.</FieldDescription>
-      </Field>
-      <Field>
-        <FieldLabel htmlFor="ret">Keep messages for (days)</FieldLabel>
-        <Input id="ret" type="number" min={0} placeholder="instance default" value={d.retention_days} onChange={(e) => set({ retention_days: e.target.value })} />
-        <FieldDescription>0 keeps them forever. Empty uses the default.</FieldDescription>
-      </Field>
-    </FieldGroup>
-  );
-}
-
 const lines = (s: string) => s.split("\n").map((x) => x.trim()).filter(Boolean);
 
+/** What a message must look like to be let in, whatever the rules say. */
 export function FiltersSection({ d, set }: SectionProps) {
+  const largest = useInstance().data?.instance.storage.max_message_bytes ?? 0;
+  const maxLength = largest > 64 * 1024 ? largest : 20000;
   const f = d.filters;
   const patch = (p: Partial<Filters>) => set({ filters: { ...f, ...p } });
   // Folded away until needed, but never while one of them is doing something.
@@ -288,6 +173,17 @@ export function FiltersSection({ d, set }: SectionProps) {
         <FieldLabel htmlFor="kw">Blocked words</FieldLabel>
         <Textarea id="kw" rows={3} placeholder={"one per line, capitals don't matter\nviagra\ncrypto giveaway"} value={f.blockedKeywords.join("\n")} onChange={(e) => patch({ blockedKeywords: lines(e.target.value) })} />
       </Field>
+      <div className="grid gap-4 sm:grid-cols-2">
+        <Field>
+          <FieldLabel htmlFor="maxlen">Max length per field</FieldLabel>
+          <Input id="maxlen" type="number" min={1} max={maxLength} value={f.maxFieldLength} onChange={(e) => patch({ maxFieldLength: Number(e.target.value) || 5000 })} />
+        </Field>
+        <Field>
+          <FieldLabel htmlFor="maxlinks">Max links in a message</FieldLabel>
+          <Input id="maxlinks" type="number" min={0} placeholder="unlimited" value={f.maxLinks ?? ""} onChange={(e) => patch({ maxLinks: e.target.value === "" ? null : Number(e.target.value) })} />
+        </Field>
+      </div>
+      {d.mode === "server" && <FieldDescription>Signed webhooks (GitHub and similar) skip the length and link limits.</FieldDescription>}
       <Collapsible open={more} onOpenChange={setMore}>
         <CollapsibleTrigger className="group flex items-center gap-1.5 text-sm font-medium text-muted-foreground hover:text-foreground">
           <ChevronDown className="size-4 transition-transform group-data-[state=closed]:-rotate-90" /> More filters

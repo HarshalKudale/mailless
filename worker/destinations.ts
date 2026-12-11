@@ -334,11 +334,12 @@ export async function deliver(env: Env, type: DestinationType, cfg: DestinationC
 export interface DestinationRow {
   id: string; mapping_id: string; type: string; name: string; summary: string; config: string; enabled: number; rules: string;
   last_status: string | null; last_error: string | null; last_at: number | null; created_at: number;
+  routing_mode: string;
 }
 
 export function rowToDestination(r: DestinationRow): Destination {
   return {
-    id: r.id, inbox_id: r.mapping_id, type: r.type as DestinationType, name: r.name, summary: r.summary, enabled: !!r.enabled, rules: storedRules(r.rules),
+    id: r.id, inbox_id: r.mapping_id, type: r.type as DestinationType, name: r.name, summary: r.summary, enabled: !!r.enabled, mode: r.routing_mode === "rule_only" ? "rule_only" : "all", rules: storedRules(r.rules),
     last_status: r.last_status === "ok" || r.last_status === "failed" ? r.last_status : null, last_error: r.last_error, last_at: r.last_at, created_at: r.created_at,
   };
 }

@@ -2,6 +2,7 @@ import { keepPreviousData, useInfiniteQuery, useQuery, useMutation, useQueryClie
 import type {
   Analytics, ApiKey, DeliveryLog, Destination, DestinationAddress, Inbox, InboxWithStats, InstanceInfo, MessageRecord, ResendDomain, SendingDomain, SessionInfo,
 } from "@shared/types";
+import type { Rule } from "@shared/rules";
 
 export class ApiError extends Error {
   constructor(public status: number, public code: string, message: string, public field?: string, public data?: any) {
@@ -47,6 +48,8 @@ export function useInstanceSoon() {
  */
 export const useInboxes = () => q<{ inboxes: InboxWithStats[] }>(["inboxes"], "/inboxes");
 export const useInbox = (id: string) => q<{ inbox: Inbox; keys: ApiKey[]; destinations: Destination[] }>(["inbox", id], `/inboxes/${id}`);
+
+export const useRules = (id: string) => q<{ rules: Rule[] }>(["rules", id], `/inboxes/${id}/rules`);
 
 export const useAnalytics = (range: string, inbox?: string) =>
   q<{ analytics: Analytics }>(["analytics", range, inbox ?? "all"], `/analytics?range=${range}${inbox ? `&inbox=${inbox}` : ""}`, { placeholderData: keepPreviousData }); // the chart moves from one range to the next

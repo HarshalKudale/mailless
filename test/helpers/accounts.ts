@@ -74,6 +74,7 @@ const snapshot = (raw: Raw, accountId: string) => JSON.stringify([
   raw.prepare("SELECT * FROM mappings WHERE user_id = ?").all(accountId as never),
   raw.prepare("SELECT * FROM messages WHERE mapping_id IN (SELECT id FROM mappings WHERE user_id = ?)").all(accountId as never),
   raw.prepare("SELECT * FROM destinations WHERE mapping_id IN (SELECT id FROM mappings WHERE user_id = ?)").all(accountId as never),
+  raw.prepare("SELECT * FROM inbox_rules WHERE inbox_id IN (SELECT id FROM mappings WHERE user_id = ?)").all(accountId as never),
   raw.prepare("SELECT id, mapping_id, name, revoked_at FROM api_keys WHERE mapping_id IN (SELECT id FROM mappings WHERE user_id = ?)").all(accountId as never),
   raw.prepare("SELECT message_id, relay_id, state, attempts, manual FROM relay_jobs ORDER BY message_id, relay_id").all(),
   raw.prepare("SELECT key, value FROM settings WHERE key LIKE ?").all(`u:${accountId}:%` as never),
@@ -89,12 +90,13 @@ export async function twoAccounts<W extends World>(w: W, alice: Someone, bob: So
   await connect?.(alice);
   const inbox = await inboxFor(alice, { name: "AliceMarkerInbox" });
   const hook = (await alice.api(`/inboxes/${inbox.id}/destinations`, "POST", { type: "webhook", name: "AliceMarkerHook", config: { url: "https://hooks.alice.example/in" } })).body.destination.id as string;
+  const rule = (await alice.api(`/inboxes/${inbox.id}/rules`, "POST", { stage: "relay", name: "AliceMarkerRule", conditions: [{ field: "body.note", op: "exists" }], action: { type: "route_to", target_ids: [hook] } })).body.rule.id as string;
   w.net.failHooks(); // leaves a retry scheduled, which nobody else may cancel or trigger
   const message = ((await (await w.send(inbox.slug, inbox.key, { note: "AliceMarkerMessage" })).json()) as { id: string }).id;
   const keyId = (w.raw.prepare("SELECT id FROM api_keys WHERE mapping_id = ?").get(inbox.id as never) as { id: string }).id;
   const bobInbox = await inboxFor(bob, { name: "Bob" });
   await w.send(bobInbox.slug, bobInbox.key, { note: "bobs own" });
-  return { w, alice, bob, inbox, hook, message, keyId, bobInbox };
+  return { w, alice, bob, inbox, hook, rule, message, keyId, bobInbox };
 }
 
 /**
@@ -102,7 +104,7 @@ export async function twoAccounts<W extends World>(w: W, alice: Someone, bob: So
  * `secrets` are further things of hers that must never appear.
  */
 export async function expectNoReach(two: Awaited<ReturnType<typeof twoAccounts<World>>>, secrets: string[] = []) {
-  const { w, alice, bob, inbox, hook, message, keyId } = two;
+  const { w, alice, bob, inbox, hook, rule, message, keyId } = two;
   const before = snapshot(w.raw, alice.id);
   const routes = [...new Set(w.app.routes.filter((r) => r.method !== "ALL" && r.path.startsWith("/api/admin/")).map((r) => `${r.method} ${r.path.slice("/api/admin".length)}`))];
   expect(routes.length).toBeGreaterThan(40);
@@ -122,6 +124,7 @@ export async function expectNoReach(two: Awaited<ReturnType<typeof twoAccounts<W
       if (param === "id") return pattern.startsWith("/inboxes") ? inbox.id : pattern.startsWith("/messages") ? message : "some-id";
       if (param === "did") return hook;
       if (param === "keyId") return keyId;
+      if (param === "ruleId") return rule;
       throw new Error(`A new route parameter (:${param}): say whose it is in this test, and check it is scoped. ${route}`);
     });
     const r = await bob.api(path + (method === "GET" ? query : ""), method, method === "GET" ? undefined : body);

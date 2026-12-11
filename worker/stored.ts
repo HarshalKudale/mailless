@@ -15,6 +15,9 @@ export interface Received {
  */
 const DROPPED = /^(authorization|proxy-authorization|cookie|set-cookie|host|content-length|connection|keep-alive|accept-encoding|transfer-encoding|te|trailer|upgrade|expect|forwarded|via|cdn-loop|true-client-ip|x-real-ip)$|^(cf-|x-forwarded-)|token|secret|password|credential|api-?key|(^|-)auth(-|$)/;
 
+/** Whether a header of this (lowercase) name is saved with a message. */
+export const isKeptHeader = (name: string): boolean => !DROPPED.test(name);
+
 export function keptHeaders(h: Headers): Record<string, string> {
   const out: Record<string, string> = {};
   let n = 0;

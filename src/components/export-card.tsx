@@ -1,10 +1,9 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
-import { Download, Loader2 } from "lucide-react";
+import { Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { About, choiceTile, Panel, Row, settingsButton, settingsField } from "@/components/settings-panel";
 import { useInboxes } from "@/lib/api";
@@ -23,13 +22,13 @@ function useExport() {
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
   const [downloaded, setDownloaded] = useState<string | null>(null);
 
-  const run = async (inboxId?: string, inboxName?: string) => {
+  const run = async (inboxId?: string, inboxName?: string, as: ExportFormat = format) => {
     setProgress({ done: 0, total: 0 });
     setDownloaded(null);
     try {
       const inboxes = (boxes?.inboxes ?? []).filter((i) => !inboxId || i.id === inboxId);
       const r = await exportMessages({
-        inbox: inboxId, folder: spam ? "all" : "inbox", format,
+        inbox: inboxId, folder: spam ? "all" : "inbox", format: as,
         onProgress: (done, total) => setProgress({ done, total }),
         extra: { inbox_name: inboxName, inboxes: inboxes.map(inboxSummary) },
       });
@@ -43,30 +42,20 @@ function useExport() {
   return { inboxes: boxes?.inboxes ?? [], format, setFormat, spam, setSpam, busy: progress !== null, counted, downloaded, forget: () => setDownloaded(null), run };
 }
 
-/** In an inbox's own settings: that inbox. */
-export function ExportCard({ inboxId, inboxName }: { inboxId: string; inboxName: string }) {
+/** In an inbox's own settings: that inbox, as a row of a panel. */
+export function ExportRow({ inboxId, inboxName, refused }: { inboxId: string; inboxName: string; refused?: string }) {
   const x = useExport();
+  const off = !!refused || x.busy;
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle className="text-base">Export</CardTitle>
-        <CardDescription>Download everything in <b>{inboxName}</b> to keep, or to open in a spreadsheet. The file has no keys, tokens or secrets.</CardDescription>
-      </CardHeader>
-      <CardContent className="space-y-4">
-        <div className="flex flex-wrap items-center gap-3">
-          <Select value={x.format} onValueChange={(v) => x.setFormat(v as ExportFormat)} disabled={x.busy}>
-            <SelectTrigger className="w-56" aria-label="File format"><SelectValue /></SelectTrigger>
-            <SelectContent>
-              <SelectItem value="csv">CSV (spreadsheet)</SelectItem>
-              <SelectItem value="json">JSON</SelectItem>
-            </SelectContent>
-          </Select>
-          <Button onClick={() => x.run(inboxId, inboxName)} disabled={x.busy}>{x.busy ? <Loader2 className="animate-spin" /> : <Download />} {x.busy ? "Preparing…" : "Download"}</Button>
-          {x.counted && <span className="text-sm text-muted-foreground" role="status">{x.counted}</span>}
-        </div>
-        <label className="flex items-center gap-2 text-sm"><Checkbox checked={x.spam} onCheckedChange={(v) => x.setSpam(v === true)} disabled={x.busy} /> Include messages blocked as spam</label>
-      </CardContent>
-    </Card>
+    <Row>
+      <About heading title="Export" className="flex-[1_1_18rem]">
+        {refused ?? x.counted ?? "Every message in this inbox. No keys or secrets in the file."}
+        {!refused && <label className="mt-1.5 flex items-center gap-2"><Checkbox checked={x.spam} onCheckedChange={(v) => x.setSpam(v === true)} disabled={off} /> Include spam</label>}
+      </About>
+      <div className="flex gap-2">
+        {(["csv", "json"] as const).map((format) => <Button key={format} variant="outline" className={settingsButton} disabled={off} onClick={() => x.run(inboxId, inboxName, format)}>{format.toUpperCase()}</Button>)}
+      </div>
+    </Row>
   );
 }
 

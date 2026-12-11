@@ -12,6 +12,8 @@ import { SIGNING_SCHEMES, signatureHeaderPresent, verifySignature } from "../sig
 import { applyFilters } from "../filters";
 import { hit } from "../ratelimit";
 import { acceptMessage, recordMessage, type SubmissionMeta } from "../pipeline";
+import { allMatches, countHits, firstMatch, listRules, trapRuleId } from "../rules";
+import { envelopeFrom } from "../envelope";
 import { envFor } from "../tenant";
 import { limitsFor } from "../bodies";
 import { maybeRunMaintenance } from "../maintenance";
@@ -252,13 +254,15 @@ const receive = async (c: Ctx) => {
   // 4) Read the body. It is stored exactly as it arrived; parsing it here is only to check and filter it.
   let fields: Fields;
   let received: Received;
+  let entries: [string, unknown][];
   try {
     received = { bytes: signedBody ?? (await readCapped(c.req.raw, keyLimit)), headers: keptHeaders(c.req.raw.headers) };
     // The relay-loop counter only means something from a backend. A website visitor must not be able to set it.
     if (inbox.mode === "browser") delete received.headers["x-mailless-hops"];
     const { bytes, contentType } = unwrapGithub(received, authVia);
     // A verified payload is bounded by its total size only: one of GitHub's objects can be far longer than a form field.
-    fields = toFields((await parseEntries(bytes, contentType)).entries, signedBody ? limits.signedBytes : Math.max(HARD_VALUE_CAP, limits.r2 ? keyLimit : 0), MAX_FIELDS);
+    ({ entries } = await parseEntries(bytes, contentType));
+    fields = toFields(entries, signedBody ? limits.signedBytes : Math.max(HARD_VALUE_CAP, limits.r2 ? keyLimit : 0), MAX_FIELDS);
   } catch (e) {
     if (e instanceof PayloadError) return withCors({ status: e.status, code: e.code, message: e.message });
     throw e;
@@ -274,7 +278,8 @@ const receive = async (c: Ctx) => {
   };
   const turnstileToken = take("cf-turnstile-response");
   const redirectRaw = take("_redirect");
-  const honeypotValue = inbox.honeypot_field ? take(inbox.honeypot_field) : "";
+  // The spam trap is a rule's business; it is only kept out of the checks below.
+  if (inbox.honeypot_field) take(inbox.honeypot_field);
 
   let redirect: string | null = null;
   if (redirectRaw && inbox.mode === "browser") {
@@ -289,20 +294,36 @@ const receive = async (c: Ctx) => {
   const created = new URL(c.req.url).pathname.startsWith("/v1/in/") ? 201 : 200;
   const success = (data: Record<string, unknown>) => withCors({ status: created, data, redirect });
 
-  // 5) Honeypot: look successful to the bot, keep it in Spam, forward nothing.
-  if (honeypotValue) {
-    if (await room("spam")) await recordMessage(env, { inbox, status: "honeypot", received, meta, error: { code: "honeypot", message: "Honeypot field was filled" } });
-    return success({ id: crypto.randomUUID() });
-  }
-
-  // 6) Turnstile (browser inboxes with a secret configured).
+  // 5) Turnstile (browser inboxes with a secret configured).
   if (inbox.mode === "browser" && inbox._turnstile_secret) {
     if (!(await verifyTurnstile(inbox._turnstile_secret, turnstileToken, ip))) {
       return withCors({ status: 403, code: "captcha_failed", message: "Human verification failed" });
     }
   }
 
-  // 7) Filters.
+  // 6) The inbox's rules, which see the request as it arrived: every header, and every field before any is taken out.
+  const rules = await listRules(env, inbox.id, true);
+  const envelope = envelopeFrom({ entries, bytes: received.bytes, headers: Object.fromEntries(c.req.raw.headers), country: (c.req.raw.cf?.country as string | undefined) ?? country });
+
+  // Stage 1, drop: nothing is saved, counted or relayed. By default the sender can't tell it from success.
+  const drop = firstMatch(rules, "drop", envelope);
+  if (drop) {
+    await env.DB.batch([env.DB.prepare("UPDATE mappings SET dropped_count = dropped_count + 1 WHERE id = ?").bind(inbox.id), ...countHits(env, [drop])]);
+    return inbox.drop_response === "forbid" ? withCors({ status: 403, code: "rejected", message: "Submission rejected" }) : success({ id: crypto.randomUUID() });
+  }
+
+  // Stage 2, spam or archive: saved, never relayed.
+  const sort = firstMatch(rules, "categorize", envelope);
+  if (sort?.action.type === "spam") {
+    // The spam trap is counted apart from the rest (Insights shows both).
+    const why = sort.id === trapRuleId(inbox.id) && sort.conditions.every((x) => x.field === `body.${inbox.honeypot_field}`)
+      ? { status: "honeypot" as const, error: { code: "honeypot", message: "Honeypot field was filled" } }
+      : { status: "filtered" as const, error: { code: "rule", message: `Matched the rule “${sort.name}”.` } };
+    if (await room("spam")) await recordMessage(env, { inbox, received, meta, ...why }, [sort]);
+    return success({ id: crypto.randomUUID() });
+  }
+
+  // 7) The inbox's checks on what was sent (required fields, length, links and the like).
   const filtered = applyFilters(fields, inbox.filters, { ip, replyToField: inbox.reply_to_field, signed: !!signedBody });
   if (!filtered.ok) {
     if (await room("spam")) await recordMessage(env, { inbox, status: "filtered", received, meta, error: { code: filtered.code, message: filtered.message } });
@@ -319,8 +340,15 @@ const receive = async (c: Ctx) => {
 
   if (!(await room("message"))) return withCors({ status: 429, code: "quota_exceeded", message: "This inbox has used up its messages for the month." });
 
-  // 9) Store it, with its relays. That is what the sender is told about: once it's in the inbox, the message is safe.
-  const accepted = await acceptMessage(env, inbox, received, meta, new URL(c.req.url).origin);
+  if (sort) {
+    const id = await recordMessage(env, { inbox, status: "received", archived: true, received, meta }, [sort]);
+    return success({ id });
+  }
+
+  // 9) Store it, with its relays (stage 3 decides which). That is what the sender is told about: once it's in the inbox,
+  // the message is safe.
+  const relayRules = allMatches(rules, "relay", envelope);
+  const accepted = await acceptMessage(env, inbox, received, meta, new URL(c.req.url).origin, { relayRules });
 
   // 10) Relaying happens after the response. A failure is recorded on the message (shown in the dashboard) and retried,
   // never turned into an error for the sender who already got through.

@@ -22,7 +22,7 @@ client: folders, unread counts, search, a reading pane, stars, a spam folder, re
 no third party.
 
 **Relays are optional.** Anything an inbox receives can be sent on by email (Cloudflare or Resend), to another webhook, or to
-Discord, Slack, Telegram or ntfy, all of it or only what matches your conditions. The inbox stays the source of truth, and a
+Discord, Slack, Telegram or ntfy, all of it or only what your rules route there. The inbox stays the source of truth, and a
 failed relay never loses a message.
 
 ## Not just forms: webhooks
@@ -66,11 +66,31 @@ When you create an inbox you say what it is for. The kind starts you off with se
 | **Webhook** | Secret keys, nothing required, no honeypot, no link limit, long fields allowed | The source (`source`, `service`, `app`…, else the inbox name) and a coloured badge from `status` / `level` / `severity` (error, warn, ok…) |
 | **General** | Your choice of browser or key posting, nothing required | Plain messages |
 
+## Rules
+
+Under an inbox's **Rules** tab. A rule looks at the request itself, so it works the same for a contact form, a GitHub webhook or a Stripe event:
+
+| Field | Is | For example |
+| --- | --- | --- |
+| `header.*` | an HTTP header, by name | `header.x-github-event`, `header.user-agent` |
+| `body.*` | a field of a JSON or form body, nested ones by dots | `body.email`, `body.repository.name` |
+| `meta.*` | `country`, `content_type`, `size_bytes` | `meta.country` |
+| `raw` | the body as text | `raw` contains `unsubscribe` |
+
+Compare with *equals, does not equal, contains, does not contain, starts with, ends with, exists, does not exist, is greater than, is less than*. Text ignores capitals. **A field the message doesn't have never matches, except with *does not exist*.** There are no regular expressions or scripts.
+
+Rules run in three stages:
+
+1. **Drop.** The message is never saved, counted or relayed, and cannot be recovered. The sender sees the usual success (or a 403, your choice). The inbox only counts how many were dropped.
+2. **Spam or archive.** Saved, never relayed. Spam can be moved back; an archived message is kept for the record, already read.
+3. **Relay.** Each relay takes *every message* or *only by rule*. A rule can send to relays or hold messages back from them, and holding back wins.
+
+Drop and spam/archive rules are checked top to bottom and the first match decides. Every matching relay rule applies. **Test on recent messages** shows which of the last 20 stored messages a rule would match (headers that carry secrets are never stored, so a rule that reads one can't be tried this way). The websites allowed to post, Turnstile, keys, signatures and rate limits are checked before any rule.
+
 ## Relays
 
-Under an inbox's **Relay** tab. Email, plus up to 5 others per inbox (**Discord**, **Slack**, **Telegram**, **ntfy** or **your own HTTPS endpoint**), each with its own on/off switch, a **Test** button and optional **conditions**.
+Under an inbox's **Relays** tab. Email addresses (up to 10), plus up to 5 others per inbox (**Discord**, **Slack**, **Telegram**, **ntfy** or **your own HTTPS endpoint**), each with its own on/off switch, a **Test** button and what it receives.
 
-- **Conditions** ("send only when `status` is `error`") are a short list of checks on a message's fields (is, is not, contains, doesn't contain, is filled in); capitals don't matter. Leave them empty to send everything. A relay needs all of its conditions to hold; for email you choose between *every condition* and *any one*.
 - **Retries:** a relay that fails is tried again at once, then 5 minutes later, then 30 minutes after that. After the third retry it waits for you. Retrying by hand from the message cancels the ones still scheduled. Marking a message as spam cancels them too.
 - **Every attempt is listed** on the message under **Relays**, with the status code and the start of the response, next to when the next retry is due. A script can send again with `POST /api/admin/messages/:id/replay` (dashboard session), with `{"target_id":"…"}` (`"email"` for the email relay) or `{}` for every enabled webhook.
 - **Safety:** for chat and push, only the services' own addresses are accepted (a Discord webhook must really be on discord.com, and so on). A webhook can be any public `https://` hostname (no IP addresses or local names, and not this MailLess itself). Requests never follow redirects, and every webhook address, bot token and topic is stored encrypted and never shown again. Text from strangers can't ping `@everyone` or format your chat.
@@ -112,11 +132,12 @@ Each message is stored **once**: the request body as it arrived, and its headers
 
 ## What you get
 
-- **Inboxes**: one per form or app, each with its own address (`POST /v1/in/:id`), keys, allowed websites, limits and filters.
+- **Inboxes**: one per form or app, each with its own address (`POST /v1/in/:id`), keys, allowed websites, limits and rules.
 - **A mail client for them**: all-inboxes view, per-inbox view, unread / starred / spam, search, mark all read, reply, delete. Works on a phone.
 - **Spam you can correct**: *Mark as spam* moves a message out of the inbox, *Not spam* brings a wrongly caught one back (it isn't relayed automatically; send it from the message). Failed signature checks can't be brought back.
 - **No Cloudflare token needed to start.** Deploy, set a password, create an inbox, paste the snippet. That's it.
-- **Relays** under each inbox's **Relay** tab: email (Cloudflare Email or Resend), webhooks, chat and push, with automatic retries.
+- **Rules** that drop, mark as spam, archive or route, on any header or body field.
+- **Relays** under each inbox's **Relays** tab: email (Cloudflare Email or Resend), webhooks, chat and push, with automatic retries.
 - **Ingest API**: JSON, `application/x-www-form-urlencoded`, `multipart/form-data` (a plain HTML `<form>` works) or `text/plain`.
 - **Spam protection**: honeypot, Turnstile, origin allow-list, rate limits, daily cap and content filters. Blocked messages go to **Spam**, not to you.
 - **Insights**: volume over time, what was blocked, how email copies went, top websites and countries.
@@ -137,17 +158,17 @@ and use the same inboxes. Download the APK from its [latest release](https://git
 
    **Choose your password.** The first screen asks you to pick one (at least 12 characters). Do it right after deploying: until a password is set, whoever opens the page first chooses it. An unclaimed dashboard can't do anything harmful, but you'd be locked out of your own instance. The password is stored as a salted hash in your D1 database, and you can change it from the sign-in screen with the [`ADMIN_PASSWORD` secret](#forgot-or-want-to-change-your-password). If you'd rather nobody else could be first, set that secret before opening the page.
 
-   **Create your first inbox.** Name it and enter your website. You get a snippet to paste into your site straight away, and you're live. The last screen asks if you'd also like email copies: *Open inbox* skips it, *Yes, set up email* takes you to the inbox's Relay tab.
+   **Create your first inbox.** Name it and enter your website. You get a snippet to paste into your site straight away, and you're live. The last screen asks if you'd also like email copies: *Open inbox* skips it, *Yes, set up email* takes you to the inbox's Relays tab.
 
 ### Relay by email (optional)
 
-Turn it on per inbox, under *Inbox settings → Relay → Email*. Choose who sends: **Cloudflare Email** or **Resend**. The **From** part (domain and sender name) is the same for both; only the **To** part depends on the provider. A provider that isn't connected shows **Configure Cloudflare** / **Configure Resend**, which takes you to *Account settings* and brings you straight back when you're done.
+Add it per inbox, under *Inbox settings → Relays → Add relay → Email*. Choose who sends: **Cloudflare Email** or **Resend**. The **From** part (domain and sender name) is the same for both and shared by every address of the inbox; only the **To** part depends on the provider. A provider that isn't connected shows **Configure Cloudflare** / **Configure Resend**, which takes you to *Account settings* and brings you straight back when you're done.
 
 #### With Cloudflare Email
 
 1. **Connect Cloudflare** (about a minute). Click **Create token on Cloudflare**; it opens the token page with the permissions filled in (see your domains, add and list verified addresses, set up domains for sending). The token box is already waiting when you come back (with the link again, in case you closed the tab). Paste the token and the check starts by itself, then you land back on the inbox. The token is stored encrypted in D1 with a random key that is also kept in D1: that keeps it out of the dashboard, logs and ordinary queries, but someone who can read your whole database can read the token, so give it only the permissions listed. A `CF_API_TOKEN` Worker secret also works and takes precedence.
 2. **From:** pick one of your Cloudflare domains and a sender name (`contact@example.com`). If the domain isn't onboarded for *Email Sending* yet, one button does it for you (the same as *Email Sending → Onboard Domain*). Cloudflare adds the DNS records itself, which can take a few minutes. A `workers.dev` address can't be a sender, and the domain must use Cloudflare DNS.
-3. **To:** pick from your verified addresses or add a new one. On Workers Free, a new address shows *Email needs to be verified*; press **Verify**, Cloudflare emails it a link, then **Check again**. On Workers Paid any address works and there is nothing to verify.
+3. **To:** enter the address. On Workers Free, an address that isn't verified yet offers **Send the verification link**; open the link Cloudflare emails it, then press **Add relay** again. On Workers Paid any address works and there is nothing to verify.
 
 #### With Resend
 
@@ -161,7 +182,7 @@ Turn it on per inbox, under *Inbox settings → Relay → Email*. Choose who sen
 
 > Free plan: sends to verified destination addresses are free and don't count against Email Sending quotas. Sending to *any other* recipient needs Workers Paid.
 
-**Choose which messages are emailed.** Under *Which messages*, add conditions such as `message` contains `quote`. Matching messages are emailed and marked with the addresses; the rest stay in the inbox, marked as not emailed. **Send a test message** and **Email a copy now** send regardless of the conditions.
+**Choose which messages are emailed.** Set an address to *Only by rule* and add a relay rule such as `body.message` contains `quote`. **Send a test** and **Email a copy now** send regardless of the rules.
 
 A relay never blocks a message. The visitor is told "sent" once the message is in the inbox; the email goes out afterwards, and if it fails the message shows the reason, is [retried](#relays), and has a **Retry now** button.
 
@@ -260,10 +281,11 @@ Public form endpoints can't be made "secret" — anything in a browser can be co
 | --- | --- | --- |
 | **API key** (hashed, per inbox, revocable) | Anyone without your backend's secret | server |
 | **Origin allow-list + CORS** (exact or `https://*.example.com`, never `*`) | Other *websites* and browsers embedding your endpoint. **Not** `curl`, which can fake `Origin`. | browser |
-| **Honeypot field** | Naive form-filling bots (they get a fake success; it's stored, never relayed) | browser |
+| **Spam trap** (a hidden field, kept as a spam rule) | Naive form-filling bots (they get a fake success; it's stored, never relayed) | browser |
 | **Cloudflare Turnstile** (per-inbox secret) | Scripts that copied the endpoint from dev tools — the only control that does | browser |
 | **Rate limits** — at the edge (300 a minute per inbox, and per visitor on website forms; counted per Cloudflare location), per visitor/key, and a daily cap | Floods | both |
-| **Filters** — required/allowed fields, max length, max links, keywords, email-domain and IP blocklists | Spam content | both |
+| **Rules** — drop, spam or archive on any header or body field | Whatever you can describe | both |
+| **Checks** (Settings) — required/allowed fields, max length, max links, keywords, email-domain and IP blocklists | Spam content | both |
 | **Sanitisation** | Header injection (CR/LF stripped from subject/names), HTML injection (every value escaped in relayed email, rendered as plain text in the dashboard), prototype pollution, oversized bodies (64 KiB / 50 fields), bidi/control characters | both |
 | **Relayed email: From = your domain, submitter in Reply-To** | DMARC failures / spoofing | both |
 | **Verified recipients (Workers Free)** | Relaying email to an address you don't control: Cloudflare only sends to addresses whose owner clicked its verification link | both |

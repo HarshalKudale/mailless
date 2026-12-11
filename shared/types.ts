@@ -76,8 +76,10 @@ export interface Inbox {
   forward_enabled: boolean;
   /** Which service sends the email copies. */
   forward_provider: ForwardProvider;
-  /** Addresses that get a copy of every message while forwarding is on. */
+  /** The email relay's addresses. While forwarding is on, each gets what `forward_modes` says. */
   forward_to: string[];
+  /** Addresses set up differently from the default (every message, switched on). See shared/targets.ts. */
+  forward_modes: Record<string, { mode?: "rule_only"; off?: boolean }>;
   /** The address forwarded mail comes from (on a domain onboarded for Email Sending). "" until forwarding is set up. */
   sender_email: string;
   sender_name: string;
@@ -94,6 +96,9 @@ export interface Inbox {
   rate_limit_window: number;
   daily_limit: number;
   retention_days: number | null;
+  /** What a sender sees when a drop rule discards its message: the usual success (`accept`), or a 403. */
+  drop_response: "accept" | "forbid";
+  dropped_count: number;
   created_at: number;
   updated_at: number;
 }
@@ -163,6 +168,9 @@ export interface Destination {
   /** Masked, e.g. "Discord · …4821". */
   summary: string;
   enabled: boolean;
+  /** `all`: every message unless a rule holds it back. `rule_only`: only what a relay rule sends it. */
+  mode: "all" | "rule_only";
+  /** Conditions set over the API (the phone app does). Rules made in the dashboard are `inbox_rules`. */
   rules: MatchRule[];
   last_status: "ok" | "failed" | null;
   last_error: string | null;
@@ -257,6 +265,8 @@ export interface InstanceInfo {
   usage?: PlanUsage;
   /** With accounts: why messages can't be exported, when the account may not. */
   export_refused?: string;
+  /** With accounts: what else the plan leaves out, each with why ("signing", "relay:slack"). */
+  refused?: Record<string, string>;
   /** Where large messages go, and how large one may be. `r2_available`: self-hosted with a bucket bound. */
   storage: { r2_available: boolean; r2_enabled: boolean; max_message_bytes: number };
   base_url: string;

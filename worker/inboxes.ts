@@ -28,6 +28,9 @@ export interface InboxRow {
   forward_enabled: number;
   forward_provider: string;
   forward_to: string;
+  forward_modes: string;
+  drop_response: string;
+  dropped_count: number;
   allowed_origins: string;
   honeypot_field: string;
   turnstile_secret: string;
@@ -63,6 +66,9 @@ export function rowToInbox(r: InboxRow): InternalInbox {
     forward_enabled: !!r.forward_enabled,
     forward_provider: r.forward_provider === "resend" ? "resend" : "cloudflare",
     forward_to: parseJson<string[]>(r.forward_to, []),
+    forward_modes: parseJson<Inbox["forward_modes"]>(r.forward_modes ?? "{}", {}),
+    drop_response: r.drop_response === "forbid" ? "forbid" : "accept",
+    dropped_count: r.dropped_count ?? 0,
     sender_email: r.sender_email,
     sender_name: r.sender_name,
     subject_template: r.subject_template,
@@ -187,6 +193,7 @@ export interface InboxInput {
   rate_limit_window: number;
   daily_limit: number;
   retention_days: number | null;
+  drop_response: "accept" | "forbid";
 }
 
 export const MAX_FORWARD_RECIPIENTS = 10;
@@ -300,7 +307,11 @@ export function parseInboxInput(body: unknown, existing?: InternalInbox): InboxI
   const retention = pick("retention_days", existing?.retention_days ?? null);
   const retention_days = retention === null || retention === "" ? null : int(retention, "retention_days", 0, 3650, 0);
 
+  const drop_response = pick("drop_response", existing?.drop_response ?? "accept");
+  if (drop_response !== "accept" && drop_response !== "forbid") throw new ValidationError("drop_response must be 'accept' or 'forbid'", "drop_response");
+
   return {
+    drop_response,
     slug,
     name,
     description,

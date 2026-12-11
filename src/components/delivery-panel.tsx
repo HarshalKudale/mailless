@@ -5,6 +5,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { api, fmtTime, MAIL_KEYS, useApiMutation, useInbox } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import type { DeliveryLog, MessageRecord } from "@shared/types";
+import { emailRecipients } from "@shared/targets";
 
 const REASONS: Record<number, string> = {
   200: "OK", 201: "Created", 202: "Accepted", 204: "No Content", 400: "Bad Request", 401: "Unauthorized", 403: "Forbidden", 404: "Not Found",
@@ -28,8 +29,8 @@ export function DeliveryPanel({ m, log }: { m: MessageRecord; log: DeliveryLog[]
 
   const targets: Target[] = [];
   const of = (key: string) => log.filter((l) => (l.target_id ?? "email") === key);
-  const emailOn = !!inbox?.forward_enabled && inbox.forward_to.length > 0 && !!inbox.sender_email;
-  if (emailOn) targets.push({ key: "email", id: "email", name: `Email to ${inbox.forward_to.join(", ")}`, tries: of("email"), retryAt: m.forward_retry_at });
+  const emailTo = inbox ? emailRecipients(inbox) : [];
+  if (emailTo.length && inbox?.sender_email) targets.push({ key: "email", id: "email", name: `Email to ${emailTo.join(", ")}`, tries: of("email"), retryAt: m.forward_retry_at });
   for (const d of data?.destinations ?? []) {
     targets.push({ key: d.id, id: d.id, name: d.name, tries: of(d.id), retryAt: m.deliveries.find((x) => x.relay_id === d.id)?.retry_at });
   }

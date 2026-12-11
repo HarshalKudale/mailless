@@ -1,63 +1,79 @@
 import { useEffect, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
-import { FlaskConical, Globe, Inbox as InboxIcon, KeyRound, Loader2, Pause, Play, Save, Trash2 } from "lucide-react";
+import { Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import { useQueryClient } from "@tanstack/react-query";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { ConnectPanel, type Fresh } from "@/components/connect-panel";
-import { EmailCopies, useEmailProblem } from "@/components/forwarding-section";
 import { PageHeader } from "@/components/page-header";
-import { BasicsSection, ContentSection, FiltersSection, LimitsSection, WebsiteSection, draftToBody, inboxToDraft, type Draft } from "@/components/inbox-form";
-import { api, MAIL_KEYS, useApiMutation, useInbox, useInstance } from "@/lib/api";
-import { ExportCard } from "@/components/export-card";
-import { DestinationsSection } from "@/components/destinations-section";
+import { settingsButton } from "@/components/settings-panel";
+import { RulesTab } from "@/components/inbox/rules-tab";
+import { RelaysTab } from "@/components/inbox/relays-tab";
+import { SettingsTab } from "@/components/inbox/settings-tab";
+import { targetsOf } from "@/components/inbox/targets";
+import { draftToBody, inboxToDraft, type Draft } from "@/components/inbox-form";
+import { api, MAIL_KEYS, useApiMutation, useInbox, useInstance, useRules } from "@/lib/api";
 import { kindMeta } from "@/lib/kinds";
+import { cn } from "@/lib/utils";
+import type { Inbox } from "@shared/types";
 
-const emptyForProblem = { forward_enabled: false, forward_provider: "cloudflare", forward_to: [], sender_domain: "", sender_local: "" } as unknown as Draft;
+const TABS = [["connect", "Connect"], ["rules", "Rules"], ["relays", "Relays"], ["settings", "Settings"]] as const;
+/** Earlier names of the Relays tab, still in links people have. */
+const ALIASES: Record<string, string> = { relay: "relays", forwarding: "relays", email: "relays", forward: "relays" };
+
+/** What the Connect and Settings tabs save. Rules and relays save themselves, so none of theirs is sent from here. */
+function editable(d: Draft, inbox: Inbox) {
+  const body = draftToBody(d);
+  const { name, description, kind, subject_template, reply_to_field, filters, rate_limit_max, rate_limit_window, daily_limit, retention_days, allowed_origins, turnstile_secret } = body;
+  return {
+    name, description, kind, subject_template, reply_to_field, filters, rate_limit_max, rate_limit_window, daily_limit, retention_days,
+    ...(inbox.mode === "browser" ? { allowed_origins, turnstile_secret } : {}),
+  };
+}
 
 export default function InboxSettings() {
   const { id = "" } = useParams();
   const navigate = useNavigate();
   const qc = useQueryClient();
   const [params, setParams] = useSearchParams();
-  const rawTab = params.get("tab");
-  const tab = rawTab === "forwarding" || rawTab === "email" || rawTab === "forward" ? "relay" : (rawTab ?? "connect"); // (earlier names of this tab)
+  const raw = params.get("tab") ?? "connect";
+  const named = ALIASES[raw] ?? raw;
+  const tab = TABS.some(([v]) => v === named) ? named : "connect";
   const { data, isLoading } = useInbox(id);
+  const { data: ruleData } = useRules(id);
   const { data: instance } = useInstance();
-  const [d, setD] = useState<Draft | null>(null);
+  /** Only what has been changed here, so that something saved elsewhere on the page never undoes it. */
+  const [edits, setEdits] = useState<Partial<Draft>>({});
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [fresh, setFresh] = useState<Fresh>({ key: null, secret: null });
-  useEffect(() => setFresh({ key: null, secret: null }), [id]); // never show one inbox's new key on another
-
-  const m = data?.inbox;
-  useEffect(() => {
-    if (!m) return;
-    const d0 = inboxToDraft(m);
-    const chosen = params.get("provider"); // set when coming back from connecting a provider
-    setD(chosen === "cloudflare" || chosen === "resend" ? { ...d0, forward_provider: chosen } : d0);
-  }, [m?.updated_at, m?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { setFresh({ key: null, secret: null }); setEdits({}); }, [id]); // never show one inbox's new key, or edits, on another
 
   const refresh = [["inbox", id], ...MAIL_KEYS, ["instance"]];
   const patch = useApiMutation((body: unknown) => api(`/inboxes/${id}`, { method: "PATCH", body }), refresh);
   const remove = useApiMutation(() => api(`/inboxes/${id}`, { method: "DELETE" }), refresh);
-  const sendTest = useApiMutation(() => api<{ forwarded: boolean }>(`/inboxes/${id}/send-test`, { method: "POST" }), refresh);
+  const sendTest = useApiMutation(() => api<{ forwarded: boolean }>(`/inboxes/${id}/send-test`, { method: "POST" }), [...refresh, ["rule-test", id]]);
 
-  const emailProblem = useEmailProblem(d ?? emptyForProblem, { enabled: !!m?.forward_enabled, to: m?.forward_to ?? [], provider: m?.forward_provider ?? "cloudflare" });
+  const m = data?.inbox;
+  if (isLoading || !m) return <div className="space-y-4"><Skeleton className="h-10 w-64" /><Skeleton className="h-96" /></div>;
 
-  if (isLoading || !m || !d) return <div className="space-y-4"><Skeleton className="h-10 w-64" /><Skeleton className="h-96" /></div>;
-
-  const set = (p: Partial<Draft>) => setD((x) => ({ ...x!, ...p }));
+  const saved = inboxToDraft(m);
+  const d = { ...saved, ...edits };
+  const set = (p: Partial<Draft>) => setEdits((x) => ({ ...x, ...p }));
+  const dirty = JSON.stringify(editable(d, m)) !== JSON.stringify(editable(saved, m));
   const baseUrl = instance?.instance.base_url ?? location.origin;
-  const dirty = JSON.stringify(draftToBody(d)) !== JSON.stringify(draftToBody(inboxToDraft(m)));
+  const rules = ruleData?.rules ?? [];
+  const targets = targetsOf(m, data!.destinations ?? []);
+  const counts: Record<string, number> = { rules: rules.length, relays: targets.length };
 
   const save = async () => {
     try {
-      await patch.mutateAsync({ ...draftToBody(d), turnstile_secret: d.turnstile_secret === m.turnstile_secret ? undefined : d.turnstile_secret });
+      const body = editable(d, m);
+      await patch.mutateAsync({ ...body, turnstile_secret: d.turnstile_secret === m.turnstile_secret ? undefined : body.turnstile_secret });
+      await qc.invalidateQueries({ queryKey: ["inbox", id] });
+      setEdits({});
       toast.success("Saved");
     } catch (e) { toast.error((e as Error).message); }
   };
@@ -72,71 +88,51 @@ export default function InboxSettings() {
     } catch (e) { toast.warning("The test message is in the inbox, but the email copy failed", { description: (e as Error).message }); }
   };
 
+  const quiet = cn(settingsButton, "px-3 font-medium text-muted-foreground");
   return (
-    <div className="space-y-6">
+    <div className="max-w-[960px] space-y-5">
       <PageHeader
-        title={<span className="flex flex-wrap items-center gap-2">{m.name}
-          <Badge variant={m.status === "active" ? "secondary" : "outline"}>{m.status}</Badge>
-          <Badge variant="outline" className="gap-1">{(() => { const k = kindMeta(m.kind); return <><k.icon className="size-3" />{k.title}</>; })()}</Badge>
-          <Badge variant="outline" className="gap-1">{m.mode === "server" ? <KeyRound className="size-3" /> : <Globe className="size-3" />}{m.mode === "server" ? "from a service" : "from the browser"}</Badge></span>}
-        description={m.forward_enabled && m.forward_to.length ? <span className="text-xs">{m.forward_rules.length ? "Emails matching messages to" : "Also emails a copy to"} {m.forward_to.join(", ")}</span> : <span className="text-xs">Messages stay in this inbox. No email copies.</span>}
+        title={<span className="flex flex-wrap items-center gap-2.5">{m.name}
+          <span className="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium tracking-normal"><span className={cn("size-[7px] rounded-full", m.status === "active" ? "bg-ok" : "bg-muted-foreground")} />{m.status === "active" ? "Active" : "Paused"}</span></span>}
+        description={`${kindMeta(m.kind).title} inbox, receiving from ${m.mode === "browser" ? "the browser" : "services"}`}
         actions={<>
-          <Button asChild size="sm"><Link to={`/mail/inbox/${id}`}><InboxIcon /> Open inbox</Link></Button>
-          <Button variant="outline" size="sm" onClick={runTest} disabled={sendTest.isPending}>{sendTest.isPending ? <Loader2 className="animate-spin" /> : <FlaskConical />} Send a test message</Button>
-          <Button variant="outline" size="sm" onClick={toggleStatus} disabled={patch.isPending}>{m.status === "active" ? <><Pause /> Pause</> : <><Play /> Resume</>}</Button>
+          <Button variant="ghost" className={quiet} onClick={runTest} disabled={sendTest.isPending}>{sendTest.isPending && <Loader2 className="animate-spin" />}Send a test</Button>
+          <Button variant="ghost" className={quiet} onClick={toggleStatus} disabled={patch.isPending}>{m.status === "active" ? "Pause" : "Resume"}</Button>
+          <Button asChild variant="outline" className={settingsButton}><Link to={`/mail/inbox/${id}`}>Open inbox</Link></Button>
         </>}
       />
 
-      <Tabs value={tab} onValueChange={(v) => setParams({ tab: v }, { replace: true })}>
-        <TabsList>
-          <TabsTrigger value="connect">Connect</TabsTrigger>
-          <TabsTrigger value="relay">Relay</TabsTrigger>
-          <TabsTrigger value="settings">Settings</TabsTrigger>
+      <Tabs value={tab} onValueChange={(v) => setParams({ tab: v }, { replace: true })} className="gap-5">
+        <TabsList variant="line" className="h-11! w-full justify-start overflow-x-auto overflow-y-hidden border-b p-0">
+          {TABS.map(([v, label]) => (
+            <TabsTrigger key={v} value={v} className="h-11! flex-none gap-2 px-3.5 after:bg-primary group-data-horizontal/tabs:after:bottom-0 data-active:font-semibold">
+              {label}
+              {counts[v] > 0 && <span className="min-w-5 rounded-full bg-muted px-1.5 text-xs font-medium text-muted-foreground">{counts[v]}</span>}
+            </TabsTrigger>
+          ))}
         </TabsList>
 
-        <TabsContent value="connect" className="space-y-6 pt-4">
-          <ConnectPanel key={m.id} inbox={m} keys={data!.keys} baseUrl={baseUrl} fresh={fresh} setFresh={(p) => setFresh((f) => ({ ...f, ...p }))} />
+        <TabsContent value="connect" className="space-y-5">
+          <ConnectPanel key={m.id} inbox={m} keys={data!.keys} baseUrl={baseUrl} fresh={fresh} setFresh={(p) => setFresh((f) => ({ ...f, ...p }))} d={d} set={set} />
         </TabsContent>
-
-        <TabsContent value="relay" className="space-y-6 pt-4">
-          <p className="text-sm text-muted-foreground">The inbox keeps every message. A relay also sends new ones on, all of them or only those matching its conditions. Spam is never relayed. If a relay fails it is tried again at once, after 5 minutes and after 30 more; after that, retry it from the message.</p>
-          <Card>
-            <CardHeader><CardTitle className="text-base">Email</CardTitle><CardDescription>Emails a copy through Cloudflare or Resend. Changes here are saved with “Save changes”.</CardDescription></CardHeader>
-            <CardContent><EmailCopies d={d} set={set} /></CardContent>
-          </Card>
-          <Card>
-            <CardHeader><CardTitle className="text-base">Chat, push and webhooks</CardTitle><CardDescription>Discord, Slack, Telegram, your phone (ntfy) or your own HTTPS endpoint. Each can have its own conditions.</CardDescription></CardHeader>
-            <CardContent><DestinationsSection inboxId={m.id} destinations={data!.destinations ?? []} /></CardContent>
-          </Card>
-        </TabsContent>
-
-        <TabsContent value="settings" className="space-y-6 pt-4">
-          <Card><CardHeader><CardTitle className="text-base">General</CardTitle></CardHeader><CardContent><BasicsSection d={d} set={set} formId={m.slug} /></CardContent></Card>
-          {m.mode === "browser" && <Card><CardHeader><CardTitle className="text-base">Spam protection</CardTitle><CardDescription>Keeps bots and other websites out of your form.</CardDescription></CardHeader><CardContent><WebsiteSection d={d} set={set} /></CardContent></Card>}
-          <Card><CardHeader><CardTitle className="text-base">Limits</CardTitle><CardDescription>Stops floods and oversized messages.</CardDescription></CardHeader><CardContent><LimitsSection d={d} set={set} /></CardContent></Card>
-          <Card><CardHeader><CardTitle className="text-base">Filters</CardTitle><CardDescription>Messages these reject go to Spam. Which messages get relayed is set on the Relay tab.</CardDescription></CardHeader><CardContent><FiltersSection d={d} set={set} /></CardContent></Card>
-          <Card><CardHeader><CardTitle className="text-base">Subject, replies and storage</CardTitle></CardHeader><CardContent><ContentSection d={d} set={set} /></CardContent></Card>
-          <ExportCard inboxId={m.id} inboxName={m.name} />
-          <Card className="border-destructive/40">
-            <CardHeader><CardTitle className="text-base text-destructive">Danger zone</CardTitle><CardDescription>Removes the inbox, its keys and every stored message.</CardDescription></CardHeader>
-            <CardContent><Button variant="destructive" onClick={() => setConfirmDelete(true)}><Trash2 /> Delete inbox</Button></CardContent>
-          </Card>
-        </TabsContent>
+        <TabsContent value="rules" className="space-y-5"><RulesTab key={m.id} inbox={m} rules={rules} targets={targets} onRelays={() => setParams({ tab: "relays" }, { replace: true })} /></TabsContent>
+        <TabsContent value="relays" className="space-y-5"><RelaysTab key={m.id} inbox={m} targets={targets} rules={rules} /></TabsContent>
+        <TabsContent value="settings" className="space-y-5"><SettingsTab key={m.id} inbox={m} d={d} set={set} onDelete={() => setConfirmDelete(true)} /></TabsContent>
       </Tabs>
 
-      {tab !== "connect" && (
-        <div className="sticky bottom-4 z-10 flex items-center justify-between gap-3 rounded-lg border bg-background/95 p-3 shadow-lg backdrop-blur">
-          <span className="text-sm text-muted-foreground">{emailProblem ?? (dirty ? "You have unsaved changes." : "All changes saved.")}</span>
+      {dirty && (tab === "connect" || tab === "settings") && (
+        <div className="rise sticky bottom-4 z-10 flex items-center justify-between gap-3 rounded-2xl border bg-card py-2.5 pr-2.5 pl-4 shadow-lg">
+          <span className="text-muted-foreground" role="status">You have unsaved changes.</span>
           <div className="flex gap-2">
-            <Button variant="ghost" onClick={() => setD(inboxToDraft(m))} disabled={!dirty}>Discard</Button>
-            <Button onClick={save} disabled={!dirty || patch.isPending || !!emailProblem}>{patch.isPending ? <Loader2 className="animate-spin" /> : <Save />} Save changes</Button>
+            <Button variant="ghost" className={settingsButton} onClick={() => setEdits({})}>Discard</Button>
+            <Button className={settingsButton} onClick={save} disabled={patch.isPending}>{patch.isPending && <Loader2 className="animate-spin" />}Save changes</Button>
           </div>
         </div>
       )}
 
       <AlertDialog open={confirmDelete} onOpenChange={setConfirmDelete}>
         <AlertDialogContent>
-          <AlertDialogHeader><AlertDialogTitle>Delete “{m.name}”?</AlertDialogTitle><AlertDialogDescription>This deletes the inbox, its keys and all its messages. Forms posting to it will get a “not found”.</AlertDialogDescription></AlertDialogHeader>
+          <AlertDialogHeader><AlertDialogTitle>Delete “{m.name}”?</AlertDialogTitle><AlertDialogDescription>This deletes the inbox, its keys, its rules and all its messages. Forms posting to it will get a “not found”.</AlertDialogDescription></AlertDialogHeader>
           <AlertDialogFooter><AlertDialogCancel>Cancel</AlertDialogCancel>
             <AlertDialogAction onClick={async () => { await remove.mutateAsync(undefined as never); qc.removeQueries({ queryKey: ["inbox", id] }); toast.success("Inbox deleted"); navigate("/mail"); }}>Delete</AlertDialogAction></AlertDialogFooter>
         </AlertDialogContent>

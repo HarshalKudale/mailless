@@ -116,7 +116,7 @@ export default function InboxWizard() {
                 <span className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary"><MailPlus className="size-5" /></span>
                 <div><div className="font-medium">Also email me a copy?</div><p className="text-sm text-muted-foreground">Optional. Messages are already saved in this inbox.</p></div>
               </div>
-              <Button variant="outline" size="lg" className="shrink-0" onClick={() => navigate(`/inboxes/${done.inbox.id}?tab=forward`)}>Yes, set up email</Button>
+              <Button variant="outline" size="lg" className="shrink-0" onClick={() => navigate(`/inboxes/${done.inbox.id}?tab=relays`)}>Yes, set up email</Button>
             </div>
           </div>
         </>

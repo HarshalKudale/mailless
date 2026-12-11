@@ -15,6 +15,7 @@ import { Segmented } from "@/components/segmented";
 import { useLeaving } from "@/hooks/use-leaving";
 import { api, MAIL_KEYS, useApiMutation, useInboxes, useMessages, type Folder } from "@/lib/api";
 import { pathFor, readPath, type View } from "@/lib/scope";
+import { emailRecipients } from "@shared/targets";
 import { cn } from "@/lib/utils";
 import type { InboxWithStats, MessageRecord } from "@shared/types";
 
@@ -254,13 +255,13 @@ function SendTest({ inboxes, inbox, onSent }: { inboxes: InboxWithStats[]; inbox
 
 /** What this inbox does with a message besides keeping it, in one line. */
 function InboxStrip({ inbox }: { inbox: InboxWithStats }) {
-  const fwd = inbox.forward_enabled && inbox.forward_to.length > 0;
+  const to = emailRecipients(inbox);
   return (
     <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
       {inbox.status === "paused" && <Badge variant="outline" className="gap-1"><Pause className="size-3" />Paused</Badge>}
-      <span className="inline-flex items-center gap-1"><Forward className="size-3" />{fwd ? `${inbox.forward_rules.length ? "Matching messages" : "Copies"} emailed to ${inbox.forward_to.length === 1 ? inbox.forward_to[0] : `${inbox.forward_to.length} addresses`}` : "Messages stay here (no email copies)"}</span>
+      <span className="inline-flex items-center gap-1"><Forward className="size-3" />{to.length ? `Emailed to ${to.length === 1 ? to[0] : `${to.length} addresses`}` : "Messages stay here (no email copies)"}</span>
       {inbox.stats.destinations > 0 && <span className="inline-flex items-center gap-1"><BellRing className="size-3" />Also relayed to {inbox.stats.destinations} {inbox.stats.destinations === 1 ? "other place" : "other places"}</span>}
-      {inbox.stats.destination_failed > 0 && <Link to={`/inboxes/${inbox.id}?tab=relay`} className="inline-flex items-center gap-1 text-destructive hover:underline"><AlertTriangle className="size-3" />{inbox.stats.destination_failed} {inbox.stats.destination_failed === 1 ? "relay is" : "relays are"} failing</Link>}
+      {inbox.stats.destination_failed > 0 && <Link to={`/inboxes/${inbox.id}?tab=relays`} className="inline-flex items-center gap-1 text-destructive hover:underline"><AlertTriangle className="size-3" />{inbox.stats.destination_failed} {inbox.stats.destination_failed === 1 ? "relay is" : "relays are"} failing</Link>}
       {inbox.stats.forward_failed > 0 && <Link to={pathFor("failed", inbox.id)} className="inline-flex items-center gap-1 text-destructive hover:underline"><AlertTriangle className="size-3" />{inbox.stats.forward_failed} copy failed</Link>}
     </div>
   );

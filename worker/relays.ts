@@ -14,6 +14,8 @@ import { logDelivery } from "./delivery-log";
 import { toData } from "../shared/message-view";
 import type { Received } from "./stored";
 import type { View } from "./view";
+import type { Rule } from "../shared/rules";
+import { emailRecipients, emailTargets } from "../shared/targets";
 
 export const EMAIL_RELAY = "email";
 /** The wait before the next automatic try, by how many have been made. Nothing after the fourth. */
@@ -40,6 +42,8 @@ export interface Planned {
   held: boolean;
   /** The destination, for everything but email. */
   row?: DestinationRow;
+  /** The addresses, for email: one message goes to all of them. */
+  to?: string[];
 }
 
 export interface RelayResult {
@@ -55,24 +59,57 @@ export interface RelayResult {
   retry_at: number | null;
 }
 
-/** Forwarding is on, there is somewhere to send to, and a sender to send from. */
+/** Forwarding is on, there is an address switched on, and a sender to send from. */
 export function canForward(inbox: InternalInbox): boolean {
-  return inbox.forward_enabled && inbox.forward_to.length > 0 && !!inbox.sender_email;
+  return emailRecipients(inbox).length > 0 && !!inbox.sender_email;
 }
 
-const emailPlan = (inbox: InternalInbox, held: boolean): Planned => ({ relay_id: EMAIL_RELAY, type: "email", name: inbox.forward_to.join(", "), held });
+const emailPlan = (to: string[], held: boolean): Planned => ({ relay_id: EMAIL_RELAY, type: "email", name: to.join(", "), held, to });
 
 export const destinationRows = async (env: Env, inboxId: string): Promise<DestinationRow[]> =>
   (await env.DB.prepare("SELECT * FROM destinations WHERE mapping_id = ? ORDER BY created_at").bind(inboxId).all<DestinationRow>()).results;
 
-/** Where a new message has to go. A relay whose conditions it doesn't match is listed as held back. */
-export async function planRelays(env: Env, inbox: InternalInbox, fields: [string, string][], opts: { ignoreRules?: boolean } = {}): Promise<Planned[]> {
+/**
+ * Whether one target gets a new message. A target that takes every message gets it by default; a rule can send it to any
+ * target, and a rule that holds it back wins over both. `held` is for one that would have had it but for a rule (or its
+ * own conditions); a rule-only target nothing sends to is simply not part of the message.
+ */
+function routing(rules: Rule[], ignore: boolean) {
+  const sent = new Set<string>();
+  const stopped = new Set<string>();
+  let nobody = false;
+  for (const { action } of rules) {
+    if (action.type === "route_to") action.target_ids.forEach((id) => sent.add(id));
+    if (action.type === "suppress") {
+      if (action.all) nobody = true;
+      action.target_ids.forEach((id) => stopped.add(id));
+    }
+  }
+  return (id: string, mode: string, ownConditions: () => boolean): "send" | "held" | "none" => {
+    if (ignore) return "send";
+    const wanted = sent.has(id) || (mode !== "rule_only" && ownConditions());
+    if (wanted && !nobody && !stopped.has(id)) return "send";
+    return sent.has(id) || mode !== "rule_only" ? "held" : "none";
+  };
+}
+
+/** Where a new message has to go. `relayRules` are the inbox's relay rules that it matched. */
+export async function planRelays(env: Env, inbox: InternalInbox, fields: [string, string][], opts: { ignoreRules?: boolean; relayRules?: Rule[] } = {}): Promise<Planned[]> {
   const plan: Planned[] = [];
-  if (canForward(inbox)) plan.push(emailPlan(inbox, !opts.ignoreRules && !matchesRules(inbox.forward_rules, fields, inbox.forward_match)));
+  const decide = routing(opts.relayRules ?? [], !!opts.ignoreRules);
+  if (canForward(inbox)) {
+    const own = () => matchesRules(inbox.forward_rules, fields, inbox.forward_match);
+    const each = emailTargets(inbox).filter((t) => t.enabled).map((t) => [t.address, decide(t.id, t.mode, own)] as const);
+    const to = each.filter(([, d]) => d === "send").map(([a]) => a);
+    const held = each.filter(([, d]) => d === "held").map(([a]) => a);
+    if (to.length) plan.push(emailPlan(to, false));
+    else if (held.length) plan.push(emailPlan(held, true));
+  }
   try {
     for (const row of await destinationRows(env, inbox.id)) {
       if (!row.enabled) continue;
-      plan.push({ relay_id: row.id, type: row.type as DestinationType, name: row.name, held: !opts.ignoreRules && !matchesRules(storedRules(row.rules), fields), row });
+      const d = decide(row.id, row.routing_mode, () => matchesRules(storedRules(row.rules), fields));
+      if (d !== "none") plan.push({ relay_id: row.id, type: row.type as DestinationType, name: row.name, held: d === "held", row });
     }
   } catch (e) {
     console.error("couldn't load an inbox's relays", e); // the message is still stored
@@ -100,11 +137,11 @@ export function originalFor(m: RelayMessage): Original {
 
 type Send = Omit<RelayResult, "relay_id" | "type" | "name" | "retry_at"> & { retryable: boolean; emailId?: string | null };
 
-async function sendEmail(env: Env, m: RelayMessage): Promise<Send> {
+async function sendEmail(env: Env, m: RelayMessage, to: string[]): Promise<Send> {
   const { inbox, view } = m;
   const composed = composeSubmission(inbox, view.fields, { recordId: m.id, origin: m.origin, country: m.country, at: m.at, isTest: m.isTest, event: view.event });
   try {
-    const res = await sendMail(env, { provider: inbox.forward_provider, from: inbox.sender_email, fromName: inbox.sender_name || inbox.name, to: inbox.forward_to, composed: { ...composed, subject: view.subject || composed.subject, replyTo: view.reply_to } });
+    const res = await sendMail(env, { provider: inbox.forward_provider, from: inbox.sender_email, fromName: inbox.sender_name || inbox.name, to, composed: { ...composed, subject: view.subject || composed.subject, replyTo: view.reply_to } });
     return { success: true, status_code: null, response_snippet: null, retryable: true, emailId: res.messageId ?? null };
   } catch (e) {
     const error = describeError(e);
@@ -130,7 +167,7 @@ async function runJob(env: Env, m: RelayMessage, p: Planned, mode: "auto" | "onc
   for (;;) {
     let sent: Send;
     try {
-      sent = p.type === "email" ? await sendEmail(env, m) : await sendDestination(env, m, p.row!, baseUrl);
+      sent = p.type === "email" ? await sendEmail(env, m, p.to!) : await sendDestination(env, m, p.row!, baseUrl);
     } catch (e) {
       console.error("relay failed", p.relay_id, e);
       sent = { success: false, status_code: null, response_snippet: "Couldn't send it.", error: "Couldn't send it.", retryable: true };
@@ -179,16 +216,28 @@ export async function retryByHand(env: Env, m: RelayMessage, plan: Planned[], ba
   return Promise.all(plan.map((p) => runJob(env, m, p, "manual", baseUrl)));
 }
 
-/** The relays a message can be sent to by hand: the email one if it is set up, and the inbox's destinations. */
-export async function availableRelays(env: Env, inbox: InternalInbox): Promise<Planned[]> {
+/**
+ * Which addresses an email that is being sent again goes to: those it was going to, if they are still switched on.
+ */
+export const stillWanted = (inbox: InternalInbox, jobName: string): string[] => {
+  const was = jobName.split(", ");
+  return emailRecipients(inbox).filter((a) => was.includes(a));
+};
+
+/**
+ * The relays a message can be sent to by hand: the email one if it is set up, and the inbox's destinations. For a message
+ * whose email failed (`emailJob`), email means the addresses it failed for.
+ */
+export async function availableRelays(env: Env, inbox: InternalInbox, emailJob?: string): Promise<Planned[]> {
   const rows = await destinationRows(env, inbox.id);
+  const wanted = emailJob === undefined ? [] : stillWanted(inbox, emailJob);
   return [
-    ...(canForward(inbox) ? [emailPlan(inbox, false)] : []),
+    ...(canForward(inbox) ? [emailPlan(wanted.length ? wanted : emailRecipients(inbox), false)] : []),
     ...rows.map((row): Planned => ({ relay_id: row.id, type: row.type as DestinationType, name: row.name, held: !row.enabled, row })),
   ];
 }
 
-export interface DueJob { message_id: string; relay_id: string; type: string; attempts: number; base_url: string }
+export interface DueJob { message_id: string; relay_id: string; type: string; name: string; attempts: number; base_url: string }
 
 /**
  * Takes up to `limit` jobs that are due, so that two runs can't both send one. Only messages still in the inbox.
@@ -199,7 +248,7 @@ export async function claimDue(env: Env, limit: number, now = Date.now()): Promi
     `UPDATE relay_jobs SET next_attempt_at = ? WHERE rowid IN (
        SELECT j.rowid FROM relay_jobs j CROSS JOIN messages m ON m.id = j.message_id
        WHERE j.next_attempt_at <= ? AND j.manual = 0 AND m.status = 'received' ORDER BY j.next_attempt_at LIMIT ?
-     ) RETURNING message_id, relay_id, type, attempts, base_url`,
+     ) RETURNING message_id, relay_id, type, name, attempts, base_url`,
   ).bind(now + LEASE_MS, now, limit).all<DueJob>()).results;
 }
 
@@ -212,6 +261,13 @@ export async function giveUp(env: Env, job: DueJob, why: string): Promise<void> 
 /** The tries one claimed job is due for. */
 export async function retryDue(env: Env, m: RelayMessage, job: DueJob): Promise<void> {
   const relay = (await availableRelays(env, m.inbox)).find((p) => p.relay_id === job.relay_id);
-  if (!relay || relay.held) return giveUp(env, job, "This relay was switched off before it could be retried.");
+  const off = "This relay was switched off before it could be retried.";
+  if (!relay || relay.held) return giveUp(env, job, off);
+  if (relay.type === "email") {
+    // Only the addresses it was going to, never everyone who is on the list now.
+    relay.to = stillWanted(m.inbox, job.name);
+    relay.name = relay.to.join(", ");
+    if (!relay.to.length) return giveUp(env, job, off);
+  }
   await runJob(env, m, { ...relay, held: false }, "auto", job.base_url, job.attempts);
 }
