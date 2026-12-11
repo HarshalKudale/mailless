@@ -9,7 +9,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Segmented } from "@/components/segmented";
 import { choiceTile, settingsButton, settingsField } from "@/components/settings-panel";
-import { Drawer } from "@/components/inbox/drawer";
+import { Drawer, drawerActions } from "@/components/inbox/drawer";
 import type { Target } from "@/components/inbox/targets";
 import { api, useApiMutation } from "@/lib/api";
 import { cn } from "@/lib/utils";
@@ -66,6 +66,8 @@ function usePaused<T>(value: T, ms = 350): T {
 }
 
 const field = cn(settingsField, "w-auto min-w-0");
+/** The value box sits beside the test on a phone. */
+const beside = "max-sm:col-span-2 max-sm:col-start-2 max-sm:row-start-2 max-sm:w-full";
 
 export function RuleDrawer({ inboxId, initial, targets, onClose }: { inboxId: string; initial: RuleDraft; targets: Target[]; onClose: () => void }) {
   const [d, setD] = useState(initial);
@@ -113,8 +115,8 @@ export function RuleDrawer({ inboxId, initial, targets, onClose }: { inboxId: st
   return (
     <Drawer open onClose={onClose} title={`${d.id ? "Edit" : "New"} ${TITLES[d.stage]}`}
       footer={<>
-        <div>{d.id && <Button variant="ghost" className={cn(settingsButton, "text-destructive hover:text-destructive")} disabled={remove.isPending} onClick={() => void run(() => remove.mutateAsync(undefined as never), "Rule deleted")}>Delete rule</Button>}</div>
-        <div className="flex gap-2">
+        <div className="max-sm:empty:hidden">{d.id && <Button variant="ghost" className={cn(settingsButton, "text-destructive hover:text-destructive max-sm:px-2")} disabled={remove.isPending} onClick={() => void run(() => remove.mutateAsync(undefined as never), "Rule deleted")}>Delete rule</Button>}</div>
+        <div className={drawerActions}>
           <Button variant="outline" className={settingsButton} onClick={onClose}>Cancel</Button>
           <Button className={settingsButton} disabled={!d.name.trim() || !ready || !hasAction || save.isPending} onClick={() => void run(() => save.mutateAsync(undefined as never), "Rule saved")}>{save.isPending && <Loader2 className="animate-spin" />}Save rule</Button>
         </div>
@@ -132,17 +134,18 @@ export function RuleDrawer({ inboxId, initial, targets, onClose }: { inboxId: st
           const problem = x.field.trim() && (x.value || !valued(x.op)) ? conditionProblem(x) : null;
           return (
             <div key={i} className="flex flex-col gap-1.5">
-              <div className="flex flex-wrap gap-1.5">
-                <Input className={cn(field, "flex-[2_1_13rem] font-mono text-[12.5px]")} value={x.field} aria-label="Field" placeholder="body.email" autoComplete="off" spellCheck={false} aria-invalid={!!problem}
+              {i > 0 && <span className="text-center text-[13px] font-semibold text-muted-foreground sm:hidden">{d.match_type === "any" ? "or" : "and"}</span>}
+              <div className="flex flex-wrap gap-1.5 max-sm:grid max-sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_2.75rem] max-sm:gap-2 max-sm:rounded-xl max-sm:border max-sm:bg-muted/60 max-sm:p-2.5">
+                <Input className={cn(field, "flex-[2_1_13rem] font-mono text-[12.5px] max-sm:col-span-2 max-sm:col-start-1 max-sm:row-start-1")} value={x.field} aria-label="Field" placeholder="body.email" autoComplete="off" spellCheck={false} aria-invalid={!!problem}
                   onChange={(e) => { change(i, { field: e.target.value }); setPicking(i); }} onFocus={() => setPicking(i)} onKeyDown={(e) => { if (e.key === "Escape" && picking === i) { e.stopPropagation(); setPicking(null); } }} />
                 <Select value={x.op} onValueChange={(op) => change(i, { op: op as Condition["op"] })}>
-                  <SelectTrigger className={cn(field, "h-11! flex-[1_1_9rem]")} aria-label="Operator" onFocus={() => setPicking(null)}><SelectValue /></SelectTrigger>
+                  <SelectTrigger className={cn(field, "h-11! flex-[1_1_9rem] max-sm:row-start-2 max-sm:w-full max-sm:px-2.5", valued(x.op) ? "max-sm:col-start-1" : "max-sm:col-span-3")} aria-label="Operator" onFocus={() => setPicking(null)}><SelectValue /></SelectTrigger>
                   <SelectContent>{RULE_OPS.map((op) => <SelectItem key={op} value={op}>{OP_LABELS[op]}</SelectItem>)}</SelectContent>
                 </Select>
                 {valued(x.op) && (takesList(x.op)
-                  ? <Textarea className={cn(field, "h-auto max-h-40 min-h-11 flex-[1_1_7rem] field-sizing-fixed resize-none py-2.5")} rows={Math.min(6, x.value.split("\n").length)} value={x.value} aria-label="Value" placeholder="value" spellCheck={false} onFocus={() => setPicking(null)} onChange={(e) => change(i, { value: e.target.value })} />
-                  : <Input className={cn(field, "flex-[1_1_7rem]")} value={x.value} aria-label="Value" placeholder="number" inputMode="numeric" onFocus={() => setPicking(null)} onChange={(e) => change(i, { value: e.target.value })} />)}
-                <Button variant="ghost" size="icon" className="size-11 text-muted-foreground" aria-label="Remove condition" disabled={d.conditions.length === 1} onClick={() => { set({ conditions: d.conditions.filter((_, j) => j !== i) }); setPicking(null); }}><X /></Button>
+                  ? <Textarea className={cn(field, "h-auto max-h-40 min-h-11 flex-[1_1_7rem] field-sizing-fixed resize-none py-2.5", beside)} rows={Math.min(6, x.value.split("\n").length)} value={x.value} aria-label="Value" placeholder="value" spellCheck={false} onFocus={() => setPicking(null)} onChange={(e) => change(i, { value: e.target.value })} />
+                  : <Input className={cn(field, "flex-[1_1_7rem]", beside)} value={x.value} aria-label="Value" placeholder="number" inputMode="numeric" onFocus={() => setPicking(null)} onChange={(e) => change(i, { value: e.target.value })} />)}
+                <Button variant="ghost" size="icon" className="size-11 text-muted-foreground max-sm:col-start-3 max-sm:row-start-1" aria-label="Remove condition" disabled={d.conditions.length === 1} onClick={() => { set({ conditions: d.conditions.filter((_, j) => j !== i) }); setPicking(null); }}><X /></Button>
               </div>
               {problem && <p className="text-[13px] text-destructive">{problem}</p>}
               {picking === i && paths.length > 0 && (
@@ -161,9 +164,9 @@ export function RuleDrawer({ inboxId, initial, targets, onClose }: { inboxId: st
             </div>
           );
         })}
-        <div className="flex flex-wrap gap-2">
+        <div className="flex flex-wrap gap-2 max-sm:grid max-sm:grid-cols-2">
           <Button variant="outline" className={settingsButton} disabled={d.conditions.length >= MAX_CONDITIONS} onClick={() => { set({ conditions: [...d.conditions, empty()] }); setPicking(null); }}>Add condition</Button>
-          <Button variant="ghost" className={settingsButton} onClick={() => setPicking(picking === null ? d.conditions.length - 1 : null)}>Browse fields</Button>
+          <Button variant="ghost" className={cn(settingsButton, "max-sm:border-border")} onClick={() => setPicking(picking === null ? d.conditions.length - 1 : null)}>Browse fields</Button>
         </div>
         {picking !== null && test.data && !paths.length && <p className="text-[13px] text-muted-foreground">No stored messages yet, so there are no fields to choose from. Type one, such as body.email.</p>}
         <p className="text-[13px] text-muted-foreground">One value per line matches any of them, and body.* means any field. A field the message doesn’t have never matches, except with “does not exist” and “is missing or empty”.</p>
@@ -194,7 +197,7 @@ export function RuleDrawer({ inboxId, initial, targets, onClose }: { inboxId: st
         )}
         {d.stage === "relay" && (
           <>
-            <Segmented className="self-start" label="Relay action" value={d.relay} onChange={(relay) => set({ relay, every: relay === "suppress" && d.every })} options={[["route_to", "Send to"], ["suppress", "Don’t send to"]]} />
+            <Segmented className="self-start max-sm:self-stretch" label="Relay action" value={d.relay} onChange={(relay) => set({ relay, every: relay === "suppress" && d.every })} options={[["route_to", "Send to"], ["suppress", "Don’t send to"]]} />
             <div className="rounded-xl border px-3.5 py-1">
               {d.relay === "suppress" && (
                 <label className="flex min-h-11 cursor-pointer items-center gap-2.5"><Checkbox className="size-[18px]" checked={d.every} onCheckedChange={(v) => set({ every: v === true })} /><span className="font-semibold">All relays</span></label>

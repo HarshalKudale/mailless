@@ -1,12 +1,12 @@
 import { useState } from "react";
 import { useSearchParams } from "react-router-dom";
-import { Loader2, X } from "lucide-react";
+import { Ellipsis, Loader2, X } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { Segmented } from "@/components/segmented";
-import { About, Panel, Row, settingsButton } from "@/components/settings-panel";
+import { About, headRow, Panel, phoneSwitch, Row, settingsButton } from "@/components/settings-panel";
 import { AddRelay } from "@/components/inbox/add-relay";
 import { PROVIDERS, SenderFields, useConnected } from "@/components/inbox/sender-fields";
 import type { Target } from "@/components/inbox/targets";
@@ -24,7 +24,7 @@ export function RelaysTab({ inbox, targets, rules }: { inbox: Inbox; targets: Ta
   return (
     <>
       <Panel>
-        <Row>
+        <Row className={headRow}>
           <About heading title="Where messages are sent" className="flex-[1_1_20rem]">Each one gets every message, or only what a rule routes to it.</About>
           <Button className={settingsButton} onClick={() => setAdding(true)}>Add relay</Button>
         </Row>
@@ -42,6 +42,8 @@ export function RelaysTab({ inbox, targets, rules }: { inbox: Inbox; targets: Ta
 function TargetRow({ inbox, target: t, named }: { inbox: Inbox; target: Target; named: number }) {
   const [confirm, setConfirm] = useState(false);
   const [tested, setTested] = useState(false);
+  /** On a phone, Test and Remove wait behind a "more" button. */
+  const [more, setMore] = useState(false);
   const free = useInstance().data?.instance.forwarding.plan === "free";
   const verified = useDestinations();
 
@@ -53,6 +55,7 @@ function TargetRow({ inbox, target: t, named }: { inbox: Inbox; target: Target; 
   const remove = useApiMutation(() => t.type === "email" ? api(address, { method: "DELETE", body: { address: t.address } }) : api(hook, { method: "DELETE" }), keys);
   const test = useApiMutation(() => t.type === "email" ? api(`${address}/test`, { method: "POST", body: { address: t.address } }) : api(`${hook}/test`, { method: "POST" }), keys);
   const run = (fn: Promise<unknown>) => fn.catch((e: Error) => toast.error(e.message));
+  const sendTest = () => void run(test.mutateAsync(undefined as never).then(() => { setTested(true); setTimeout(() => setTested(false), 2500); }));
 
   const d = t.destination;
   const failed = d?.last_status === "failed";
@@ -63,7 +66,7 @@ function TargetRow({ inbox, target: t, named }: { inbox: Inbox; target: Target; 
   const conditions = d ? d.rules.length : inbox.forward_rules.length;
 
   return (
-    <Row>
+    <Row className="max-sm:grid max-sm:grid-cols-[minmax(0,1fr)_auto] max-sm:gap-x-3 max-sm:gap-y-3 max-sm:px-4 max-sm:py-4">
       <div className="flex min-w-0 flex-[1_1_15rem] items-center gap-3">
         <span aria-hidden className="grid size-10 shrink-0 place-items-center rounded-[10px] bg-muted font-semibold">{MARKS[t.type]}</span>
         <div className="min-w-0">
@@ -77,16 +80,22 @@ function TargetRow({ inbox, target: t, named }: { inbox: Inbox; target: Target; 
           )}
         </div>
       </div>
-      <div className="flex flex-wrap items-center gap-2">
-        <Segmented label={`What ${t.name} receives`} value={t.mode} onChange={(mode) => void run(patch.mutateAsync({ mode }))} options={[["all", "Every message"], ["rule_only", "Only by rule"]]} />
-        <div className="flex items-center gap-2">
-          <Button variant="ghost" className={cn(settingsButton, "px-3 text-muted-foreground")} disabled={test.isPending}
-            onClick={() => void run(test.mutateAsync(undefined as never).then(() => { setTested(true); setTimeout(() => setTested(false), 2500); }))}>
+      <div className="flex flex-wrap items-center gap-2 max-sm:contents">
+        <Segmented className="max-sm:col-start-1 max-sm:row-start-2 max-sm:h-11" label={`What ${t.name} receives`} value={t.mode} onChange={(mode) => void run(patch.mutateAsync({ mode }))} options={[["all", "Every message"], ["rule_only", "Only by rule"]]} />
+        <div className="flex items-center gap-2 max-sm:contents">
+          <Button variant="ghost" className={cn(settingsButton, "px-3 text-muted-foreground max-sm:hidden")} disabled={test.isPending} onClick={sendTest}>
             {test.isPending && <Loader2 className="animate-spin" />}{tested ? "Sent" : "Test"}
           </Button>
-          <Switch checked={t.enabled} disabled={patch.isPending} onCheckedChange={(enabled) => void run(patch.mutateAsync({ enabled }))} aria-label={`${t.name} on or off`} />
-          <Button variant="ghost" size="icon" className="size-11 text-muted-foreground" aria-label={`Remove ${t.name}`} onClick={() => setConfirm(true)}><X /></Button>
+          <Switch className={cn(phoneSwitch, "max-sm:col-start-2 max-sm:row-start-1 max-sm:self-start max-sm:justify-self-end")} checked={t.enabled} disabled={patch.isPending} onCheckedChange={(enabled) => void run(patch.mutateAsync({ enabled }))} aria-label={`${t.name} on or off`} />
+          <Button variant="ghost" size="icon" className="size-11 text-muted-foreground max-sm:hidden" aria-label={`Remove ${t.name}`} onClick={() => setConfirm(true)}><X /></Button>
         </div>
+        <Button variant="outline" size="icon" className="col-start-2 row-start-2 size-11 rounded-[10px] sm:hidden" aria-label={`More for ${t.name}`} aria-expanded={more} onClick={() => setMore(!more)}><Ellipsis /></Button>
+        {more && (
+          <div className="col-span-2 grid grid-cols-2 gap-2 sm:hidden">
+            <Button variant="outline" className={settingsButton} disabled={test.isPending} onClick={sendTest}>{test.isPending && <Loader2 className="animate-spin" />}{tested ? "Test sent" : "Send a test"}</Button>
+            <Button variant="outline" className={cn(settingsButton, "text-destructive hover:text-destructive")} aria-label={`Remove ${t.name}`} onClick={() => setConfirm(true)}>Remove</Button>
+          </div>
+        )}
       </div>
       <AlertDialog open={confirm} onOpenChange={setConfirm}>
         <AlertDialogContent>

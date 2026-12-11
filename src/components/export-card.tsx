@@ -52,7 +52,7 @@ export function ExportRow({ inboxId, inboxName, refused }: { inboxId: string; in
         {refused ?? x.counted ?? "Every message in this inbox. No keys or secrets in the file."}
         {!refused && <label className="mt-1.5 flex items-center gap-2"><Checkbox checked={x.spam} onCheckedChange={(v) => x.setSpam(v === true)} disabled={off} /> Include spam</label>}
       </About>
-      <div className="flex gap-2">
+      <div className="flex gap-2 max-sm:grid max-sm:w-full max-sm:grid-cols-2">
         {(["csv", "json"] as const).map((format) => <Button key={format} variant="outline" className={settingsButton} disabled={off} onClick={() => x.run(inboxId, inboxName, format)}>{format.toUpperCase()}</Button>)}
       </div>
     </Row>
@@ -83,7 +83,7 @@ export function ExportPanel({ refused }: { refused?: string }) {
           <Row>
             <label htmlFor="export-which" className="font-semibold">Which messages</label>
             <Select value={which} onValueChange={(v) => { setWhich(v); x.forget(); }} disabled={off}>
-              <SelectTrigger id="export-which" className={cn(settingsField, "h-11! min-w-60")}><SelectValue /></SelectTrigger>
+              <SelectTrigger id="export-which" className={cn(settingsField, "h-11! min-w-60 max-sm:w-full")}><SelectValue /></SelectTrigger>
               <SelectContent>
                 <SelectItem value="all">Every inbox</SelectItem>
                 {x.inboxes.map((i) => <SelectItem key={i.id} value={i.id}>{i.name}</SelectItem>)}
@@ -100,7 +100,7 @@ export function ExportPanel({ refused }: { refused?: string }) {
           </Row>
           <Row>
             <label className="flex min-h-11 items-center gap-2.5"><Checkbox className="size-[18px]" checked={x.spam} onCheckedChange={(v) => x.setSpam(v === true)} disabled={off} /> Include messages blocked as spam</label>
-            <Button className={settingsButton} disabled={off} onClick={() => x.run(chosen?.id, chosen?.name)}>
+            <Button className={cn(settingsButton, "max-sm:w-full")} disabled={off} onClick={() => x.run(chosen?.id, chosen?.name)}>
               {x.busy && <Loader2 className="animate-spin" />}{x.busy ? "Preparing…" : `Download ${x.format.toUpperCase()}`}
             </Button>
           </Row>

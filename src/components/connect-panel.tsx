@@ -67,8 +67,8 @@ export function ConnectPanel({ inbox, keys, baseUrl, fresh, setFresh }: {
           </Row>
         )}
         {keys.filter((k) => k.scope === scope).map((k) => (
-          <Row key={k.id} className={cn("py-3.5", k.revoked_at && "opacity-50")}>
-            <div className="min-w-0 flex-[1_1_16rem]">
+          <Row key={k.id} className={cn("py-3.5 max-sm:flex-nowrap", k.revoked_at && "opacity-50")}>
+            <div className="min-w-0 flex-[1_1_16rem] max-sm:flex-1">
               <span className="font-semibold">{k.name}</span> <code className="text-[13px] text-muted-foreground">{k.prefix}…</code>
               <div className="text-[13px] text-muted-foreground">{k.revoked_at ? "Revoked" : `Last used ${timeAgo(k.last_used_at)}`}</div>
             </div>
@@ -90,14 +90,14 @@ export function ConnectPanel({ inbox, keys, baseUrl, fresh, setFresh }: {
               : "Pick what is sending. All three ways use this address."}
           </About>
         </Row>
-        <Row className="flex-nowrap gap-3">
+        <Row className="flex-nowrap gap-3 max-sm:grid max-sm:grid-cols-[minmax(0,1fr)_auto] max-sm:gap-y-2.5">
           <span className="font-mono text-[13px] font-semibold text-primary">POST</span>
-          <code className="min-w-0 flex-1 font-mono text-[12.5px] break-all">{url}</code>
+          <code className="min-w-0 flex-1 font-mono text-[12.5px] break-all max-sm:col-span-2 max-sm:row-start-2 max-sm:rounded-[10px] max-sm:bg-muted max-sm:p-2.5">{url}</code>
           <CopyButton value={url} label="URL" size="sm" />
         </Row>
         {browser && <Row className="block"><IntegrationGuide inbox={inbox} baseUrl={baseUrl} hideUrl /></Row>}
         {!browser && (
-          <Row className="grid gap-2.5 sm:grid-cols-3" role="group" aria-label="What is sending?">
+          <Row className="grid gap-2.5 max-sm:grid-cols-1 sm:grid-cols-3" role="group" aria-label="What is sending?">
             {METHODS.map((o) => (
               <button key={o.value} type="button" aria-pressed={method === o.value} onClick={() => setMethod(o.value)} className={cn(choiceTile(method === o.value), "h-full px-3.5 py-3")}>
                 <span className="block font-semibold">{o.title}</span><span className="text-[13px] text-muted-foreground">{o.text}</span>

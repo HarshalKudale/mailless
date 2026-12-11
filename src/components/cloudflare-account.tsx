@@ -74,25 +74,25 @@ export function VerifiedAddresses() {
       <Panel>
         <Row>
           <About heading title="Verified addresses" className="flex-[1_1_16rem]">{needsVerifying ? "Copies go only to these. Cloudflare emails each new one a link to confirm." : "On Workers Paid you can send to any address. This list matters only on Free."}</About>
-          <form className="flex flex-wrap gap-2" onSubmit={async (e) => {
+          <form className="flex flex-wrap gap-2 max-sm:w-full max-sm:flex-nowrap" onSubmit={async (e) => {
             e.preventDefault();
             try { await add.mutateAsync(email.trim().toLowerCase()); toast.success(`Verification email sent to ${email}`); setEmail(""); } catch (err) { toast.error((err as Error).message); }
           }}>
-            <Input type="email" required aria-label="Address to verify" placeholder="you@example.com" className={cn(settingsField, "w-56")} value={email} onChange={(e) => setEmail(e.target.value)} />
+            <Input type="email" required aria-label="Address to verify" placeholder="you@example.com" className={cn(settingsField, "w-56 max-sm:w-auto max-sm:flex-1")} value={email} onChange={(e) => setEmail(e.target.value)} />
             <Button type="submit" className={settingsButton} disabled={add.isPending}>{add.isPending && <Loader2 className="animate-spin" />} Add</Button>
           </form>
         </Row>
         {isLoading && <Row className="justify-start text-muted-foreground"><Loader2 className="size-4 animate-spin" /> Getting your addresses…</Row>}
         {error && <Row className="justify-start text-destructive"><AlertTriangle className="size-4" /> Couldn't load addresses. {(error as Error).message}</Row>}
         {data?.configured && (
-          <PanelTable head={[["Address", "40%"], ["Status", "18%"], ["Used by", "27%"], ["Remove", "15%"]]}>
+          <PanelTable className="max-sm:[&_tbody_th]:col-span-1 max-sm:[&_tbody_th]:self-center" head={[["Address", "40%"], ["Status", "18%"], ["Used by", "27%"], ["Remove", "15%"]]}>
             {data.addresses.length === 0 && <tr><td colSpan={4} className="text-muted-foreground">No addresses yet.</td></tr>}
             {data.addresses.map((a) => (
               <tr key={a.id}>
                 <th scope="row" className="font-medium break-all">{a.email}</th>
-                <td className={cn("font-semibold", a.verified ? "text-ok" : "text-muted-foreground")}>{a.verified ? "Verified" : "Waiting"}</td>
-                <td className="text-muted-foreground">{a.used_by.length ? a.used_by.join(", ") : "Not used"}</td>
-                <td><Button variant="outline" className="size-11 rounded-[10px]" aria-label={`Remove ${a.email}`} onClick={() => setDel(a)}><X /></Button></td>
+                <td data-label="Status" className={cn("font-semibold", a.verified ? "text-ok" : "text-muted-foreground")}>{a.verified ? "Verified" : "Waiting"}</td>
+                <td data-label="Used by" className="text-muted-foreground">{a.used_by.length ? a.used_by.join(", ") : "Not used"}</td>
+                <td className="max-sm:col-start-2 max-sm:row-start-1 max-sm:justify-self-end"><Button variant="outline" className="size-11 rounded-[10px]" aria-label={`Remove ${a.email}`} onClick={() => setDel(a)}><X /></Button></td>
               </tr>
             ))}
           </PanelTable>

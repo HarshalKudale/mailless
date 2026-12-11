@@ -19,7 +19,7 @@ function Labelled({ label, help, children }: { label: string; help?: React.React
   );
 }
 
-const columns = "grid items-start gap-4 sm:grid-cols-3";
+const columns = "grid items-start gap-4 max-sm:grid-cols-1 sm:grid-cols-3";
 
 export function SettingsTab({ inbox, d, set, onDelete }: { inbox: Inbox; d: Draft; set: (patch: Partial<Draft>) => void; onDelete: () => void }) {
   const instance = useInstance().data?.instance;
@@ -55,7 +55,7 @@ export function SettingsTab({ inbox, d, set, onDelete }: { inbox: Inbox; d: Draf
 
       <Panel>
         <Row><About heading title="Flood limit">Turns away anyone sending too much, too fast. Not part of rules.</About></Row>
-        <Row className={cn(columns, "items-end")}>
+        <Row className={cn(columns, "items-end max-sm:grid-cols-2 max-sm:[&>label:last-child]:col-span-2")}>
           <Labelled label={d.mode === "browser" ? "Messages per visitor" : "Messages per key"}><Input className={settingsField} type="number" min={1} value={d.rate_limit_max} onChange={(e) => set({ rate_limit_max: e.target.value })} /></Labelled>
           <Labelled label="Within (seconds)"><Input className={settingsField} type="number" min={10} value={d.rate_limit_window} onChange={(e) => set({ rate_limit_window: e.target.value })} /></Labelled>
           <Labelled label="Daily cap (0 = none)"><Input className={settingsField} type="number" min={0} value={d.daily_limit} onChange={(e) => set({ daily_limit: e.target.value })} /></Labelled>

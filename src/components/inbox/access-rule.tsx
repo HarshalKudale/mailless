@@ -4,7 +4,7 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { TagInput } from "@/components/tag-input";
-import { Drawer } from "@/components/inbox/drawer";
+import { Drawer, drawerActions } from "@/components/inbox/drawer";
 import { settingsButton, settingsField } from "@/components/settings-panel";
 import { api, MAIL_KEYS, useApiMutation } from "@/lib/api";
 import type { Inbox } from "@shared/types";
@@ -19,10 +19,10 @@ const ORIGIN = /^https?:\/\/(\*\.)?[A-Za-z0-9.-]+(:\d+)?$/;
 export function AccessRule({ inbox, Mono }: { inbox: Inbox; Mono: (p: { children: React.ReactNode }) => React.ReactNode }) {
   const [open, setOpen] = useState(false);
   return (
-    <div className="flex flex-wrap items-center gap-x-3 gap-y-2 py-3.5 pr-4 pl-3">
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-2 py-3.5 pr-4 pl-3 max-sm:gap-y-3 max-sm:pl-4">
       <div className="flex min-w-0 flex-[1_1_20rem] items-center gap-3">
         {/* As wide as the arrows that move other rules, so the names line up. */}
-        <span className="grid w-6 shrink-0 place-items-center text-muted-foreground"><Lock className="size-3.5" aria-hidden /></span>
+        <span className="grid w-6 shrink-0 place-items-center text-muted-foreground max-sm:hidden"><Lock className="size-3.5" aria-hidden /></span>
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2">
             <span className="font-semibold">Who can post</span>
@@ -37,7 +37,7 @@ export function AccessRule({ inbox, Mono }: { inbox: Inbox; Mono: (p: { children
           </div>
         </div>
       </div>
-      <div className="ml-auto flex items-center gap-4">
+      <div className="ml-auto flex items-center gap-4 max-sm:w-full max-sm:justify-between">
         <span className="text-[13px] text-muted-foreground">Always on, runs first</span>
         <Button variant="outline" className={settingsButton} aria-label="Edit who can post" onClick={() => setOpen(true)}>Edit</Button>
       </div>
@@ -66,8 +66,8 @@ function AccessDrawer({ inbox, onClose }: { inbox: Inbox; onClose: () => void })
   return (
     <Drawer open onClose={onClose} title="Who can post"
       footer={<>
-        <div />
-        <div className="flex gap-2">
+        <div className="max-sm:hidden" />
+        <div className={drawerActions}>
           <Button variant="outline" className={settingsButton} onClick={onClose}>Cancel</Button>
           <Button className={settingsButton} disabled={!origins.length || patch.isPending} onClick={() => void save()}>{patch.isPending && <Loader2 className="animate-spin" />}Save rule</Button>
         </div>

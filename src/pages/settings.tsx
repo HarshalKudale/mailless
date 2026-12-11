@@ -1,9 +1,10 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { useTheme } from "next-themes";
-import { Loader2 } from "lucide-react";
+import { ChevronDown, Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { About, Panel, PanelTable, Row, settingsButton, settingsField, Title } from "@/components/settings-panel";
@@ -40,7 +41,7 @@ function Profile({ plan }: { plan?: string }) {
             <div className="text-lg font-semibold break-all">{session?.email}</div>
             {plan && <div className="text-muted-foreground">{capital(plan)} plan</div>}
           </div>
-          <Button variant="outline" className={settingsButton} onClick={signOut}>Sign out</Button>
+          <Button variant="outline" className={cn(settingsButton, "max-sm:w-full")} onClick={signOut}>Sign out</Button>
         </Row>
       </Panel>
       {Methods && <Methods />}
@@ -147,11 +148,11 @@ function Usage({ usage, inboxes: count, maxBytes }: { usage: PlanUsage; inboxes:
             </>
           )}
         </div>
-        <dl className="grid grid-cols-[repeat(auto-fit,minmax(200px,1fr))]">
+        <dl className="grid grid-cols-[repeat(auto-fit,minmax(200px,1fr))] max-sm:grid-cols-[repeat(3,auto)] max-sm:justify-between max-sm:gap-x-2 max-sm:px-6">
           {figures.map(([name, value, note]) => (
-            <div key={name} className="px-6 py-[18px]">
-              <dt className="text-muted-foreground">{name}</dt>
-              <dd className="text-[22px] font-bold">{value}</dd>
+            <div key={name} className="px-6 py-[18px] max-sm:px-0 max-sm:py-3.5">
+              <dt className="text-muted-foreground max-sm:text-xs">{name}</dt>
+              <dd className="text-[22px] font-bold max-sm:text-lg">{value}</dd>
               {note && <dd className="text-[13px] text-destructive">{note}</dd>}
             </div>
           ))}
@@ -159,14 +160,14 @@ function Usage({ usage, inboxes: count, maxBytes }: { usage: PlanUsage; inboxes:
       </Panel>
       <Panel>
         <Row><Title>What's in each inbox now</Title></Row>
-        <PanelTable head={[["Inbox", "34%"], ["Messages", "18%"], ["Spam", "14%"], ["Relay failed", "16%"], ["Last message", "18%"]]}>
+        <PanelTable className="max-sm:[&_tbody_tr]:grid-cols-[repeat(4,auto)] max-sm:[&_tbody_tr]:justify-between max-sm:[&_tbody_tr]:gap-x-2" head={[["Inbox", "34%"], ["Messages", "18%"], ["Spam", "14%"], ["Relay failed", "16%"], ["Last message", "18%"]]}>
           {data?.inboxes.map((i) => (
             <tr key={i.id}>
               <th scope="row">{i.name}</th>
-              <td>{i.stats.total.toLocaleString("en-US")}</td>
-              <td>{i.stats.spam.toLocaleString("en-US")}</td>
-              <td className={cn(i.stats.relay_failed > 0 && "text-destructive")}>{i.stats.relay_failed}</td>
-              <td>{when(i.stats.last_at)}</td>
+              <td data-label="Messages">{i.stats.total.toLocaleString("en-US")}</td>
+              <td data-label="Spam">{i.stats.spam.toLocaleString("en-US")}</td>
+              <td data-label="Relay failed" className={cn(i.stats.relay_failed > 0 && "text-destructive")}>{i.stats.relay_failed}</td>
+              <td data-label="Last message">{when(i.stats.last_at)}</td>
             </tr>
           ))}
           {data?.inboxes.length === 0 && <tr><td colSpan={5} className="text-muted-foreground">No inboxes yet.</td></tr>}
@@ -209,7 +210,7 @@ function Retention({ days, max }: { days: number; max: number | null }) {
               days
             </label>
           )}
-          <Button type="submit" variant={lit ? "default" : "secondary"} className={cn(settingsButton, "min-w-30")} disabled={!saved && (!valid || save.isPending || n === days)}>
+          <Button type="submit" variant={lit ? "default" : "secondary"} className={cn(settingsButton, "min-w-30 max-sm:w-full")} disabled={!saved && (!valid || save.isPending || n === days)}>
             {save.isPending && <Loader2 className="animate-spin" />}<span key={String(saved)} className="rise">{saved ? "Saved" : "Save"}</span>
           </Button>
         </Row>
@@ -232,8 +233,8 @@ function Defaults({ instance }: { instance: InstanceInfo }) {
             <tr key={i.id}>
               <th scope="row"><Link to={`/inboxes/${i.id}`} className="rounded-sm hover:text-primary">{i.name}</Link></th>
               {/* A plan's limit applies over whatever an inbox says. */}
-              <td>{daysText(i.retention_days === null ? fallback : max ? Math.min(i.retention_days || max, max) : i.retention_days)}</td>
-              <td>{i.retention_days === null ? "Default" : "Its own setting"}</td>
+              <td data-label="Keeps messages">{daysText(i.retention_days === null ? fallback : max ? Math.min(i.retention_days || max, max) : i.retention_days)}</td>
+              <td data-label="Set by">{i.retention_days === null ? "Default" : "Its own setting"}</td>
             </tr>
           ))}
           {data?.inboxes.length === 0 && <tr><td colSpan={3} className="text-muted-foreground">No inboxes yet.</td></tr>}
@@ -251,32 +252,60 @@ type Section = "account" | "plan" | "usage" | "defaults" | "export" | "cloudflar
 
 interface Item { id: Section; label: string; note?: string; connected?: boolean }
 
-/** The sections, grouped. A column beside the page where there is room, otherwise one row that scrolls sideways. */
-function SectionNav({ groups, current }: { groups: [string, Item[]][]; current: Section }) {
-  const here = useRef<HTMLAnchorElement>(null);
-  // Braces matter: newer browsers return a promise from scrollIntoView, which React would call as the cleanup.
-  useEffect(() => { here.current?.scrollIntoView({ block: "nearest", inline: "nearest" }); }, [current]);
+const sectionPath = (id: Section) => (id === "account" ? "/settings" : `/settings?tab=${id}`);
+
+/** What sits after a section's name: whether a connector is on, or what its plan says about it. */
+function SectionNote({ item }: { item: Item }) {
+  if (!item.note && item.connected === undefined) return null;
   return (
-    <nav aria-label="Settings" className="relative flex shrink-0 gap-0.5 overflow-x-auto border-b px-3 py-2 @[720px]:w-60 @[720px]:flex-col @[720px]:gap-[22px] @[720px]:border-r @[720px]:border-b-0 @[720px]:px-3.5 @[720px]:py-[22px]">
-      <h2 className="hidden px-2.5 text-xl font-bold tracking-[-0.02em] @[720px]:block">Settings</h2>
-      {groups.map(([name, items]) => (
-        <div key={name} role="group" aria-label={name} className="flex shrink-0 gap-0.5 @[720px]:flex-col">
-          <div aria-hidden className="hidden px-2.5 pb-1.5 text-xs font-semibold text-muted-foreground @[720px]:block">{name}</div>
-          {items.map((item) => (
-            <Link key={item.id} ref={item.id === current ? here : undefined} to={item.id === "account" ? "/settings" : `/settings?tab=${item.id}`} replace aria-current={item.id === current ? "page" : undefined}
-              className={cn("flex min-h-11 items-center justify-between gap-2 rounded-[10px] px-2.5 whitespace-nowrap outline-none transition-colors hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50", item.id === current && "bg-muted font-semibold")}>
-              <span>{item.label}</span>
-              {(item.note || item.connected !== undefined) && (
-                <span className="flex items-center gap-[5px] text-[11.5px] font-medium text-muted-foreground">
-                  {item.connected !== undefined && <span className={cn("size-[7px] rounded-full", item.connected ? "bg-ok" : "bg-border")} />}
-                  {item.connected !== undefined ? <span className="sr-only @[720px]:not-sr-only">{item.connected ? "Connected" : "Off"}</span> : item.note}
-                </span>
-              )}
-            </Link>
-          ))}
-        </div>
-      ))}
-    </nav>
+    <span className="flex items-center gap-[5px] text-[11.5px] font-medium text-muted-foreground">
+      {item.connected !== undefined && <span className={cn("size-[7px] rounded-full", item.connected ? "bg-ok" : "bg-border")} />}
+      {item.connected !== undefined ? (item.connected ? "Connected" : "Off") : item.note}
+    </span>
+  );
+}
+
+/** The sections, grouped. A column beside the page where there is room, otherwise one box that opens onto the same list. */
+function SectionNav({ groups, current }: { groups: [string, Item[]][]; current: Section }) {
+  const here = groups.flatMap(([, items]) => items).find((item) => item.id === current);
+  return (
+    <>
+      <div className="px-4 pt-4 @[720px]:hidden">
+        <DropdownMenu>
+          <DropdownMenuTrigger aria-label="Settings section" className="flex min-h-11 w-full cursor-pointer items-center justify-between gap-3 rounded-xl border bg-card px-3.5 text-left outline-none focus-visible:ring-3 focus-visible:ring-ring/50 data-[state=open]:border-primary">
+            <span className="min-w-0 truncate"><span className="text-muted-foreground">Settings · </span>{here?.label}</span>
+            <ChevronDown className="size-[18px] shrink-0" aria-hidden />
+          </DropdownMenuTrigger>
+          <DropdownMenuContent className="rounded-xl p-1.5">
+            {groups.map(([name, items]) => (
+              <DropdownMenuGroup key={name}>
+                <DropdownMenuLabel className="px-2.5 pt-2 text-xs font-semibold">{name}</DropdownMenuLabel>
+                {items.map((item) => (
+                  <DropdownMenuItem key={item.id} asChild className={cn("min-h-11 justify-between rounded-[10px] px-2.5", item.id === current && "bg-muted font-semibold")}>
+                    <Link to={sectionPath(item.id)} replace aria-current={item.id === current ? "page" : undefined}><span>{item.label}</span><SectionNote item={item} /></Link>
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuGroup>
+            ))}
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </div>
+      <nav aria-label="Settings" className="hidden w-60 shrink-0 flex-col gap-[22px] border-r px-3.5 py-[22px] @[720px]:flex">
+        <h2 className="px-2.5 text-xl font-bold tracking-[-0.02em]">Settings</h2>
+        {groups.map(([name, items]) => (
+          <div key={name} role="group" aria-label={name} className="flex shrink-0 flex-col gap-0.5">
+            <div aria-hidden className="px-2.5 pb-1.5 text-xs font-semibold text-muted-foreground">{name}</div>
+            {items.map((item) => (
+              <Link key={item.id} to={sectionPath(item.id)} replace aria-current={item.id === current ? "page" : undefined}
+                className={cn("flex min-h-11 items-center justify-between gap-2 rounded-[10px] px-2.5 whitespace-nowrap outline-none transition-colors hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50", item.id === current && "bg-muted font-semibold")}>
+                <span>{item.label}</span>
+                <SectionNote item={item} />
+              </Link>
+            ))}
+          </div>
+        ))}
+      </nav>
+    </>
   );
 }
 

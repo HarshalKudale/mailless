@@ -1,10 +1,11 @@
 import { Fragment, useState } from "react";
-import { ChevronDown, ChevronUp } from "lucide-react";
+import { ArrowDown, ArrowUp, ChevronDown, ChevronUp } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Switch } from "@/components/ui/switch";
 import { Segmented } from "@/components/segmented";
-import { About, choiceTile, Panel, Row, settingsButton } from "@/components/settings-panel";
+import { About, choiceTile, headRow, Panel, phoneSwitch, Row, settingsButton } from "@/components/settings-panel";
 import { AccessRule } from "@/components/inbox/access-rule";
 import { blankRule, draftOf, RuleDrawer, type RuleDraft } from "@/components/inbox/rule-drawer";
 import type { Target } from "@/components/inbox/targets";
@@ -66,6 +67,36 @@ function actionOf(rule: Rule, targets: Target[]): { text: string; bad: boolean }
   return { text: a.type === "suppress" ? `Not to ${names}` : `Send to ${names}`, bad: false };
 }
 
+const badge = (on: boolean) => cn("grid size-[26px] shrink-0 place-items-center rounded-full text-[13px] font-semibold", on ? "bg-primary text-primary-foreground" : "bg-muted");
+
+const StageName = ({ stage }: { stage: (typeof STAGES)[number] }) => (
+  <span className="min-w-0"><span className="block font-semibold">{stage.name}</span><span className="block text-[13px] text-muted-foreground">{stage.fact}</span></span>
+);
+
+/** The four stages in one box, for a phone: only one is ever open. */
+function StagePicker({ stage, onChange }: { stage: RuleStage; onChange: (stage: RuleStage) => void }) {
+  const at = STAGES.findIndex((s) => s.value === stage);
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger aria-label="Rule stage" className="flex w-full cursor-pointer items-center gap-3 rounded-xl border bg-card px-3.5 py-2.5 text-left outline-none focus-visible:ring-3 focus-visible:ring-ring/50 data-[state=open]:border-primary sm:hidden">
+        <span className={badge(true)}>{at + 1}</span>
+        <StageName stage={STAGES[at]} />
+        <ChevronDown className="ml-auto size-[18px] shrink-0" aria-hidden />
+      </DropdownMenuTrigger>
+      <DropdownMenuContent className="rounded-xl p-1.5">
+        <DropdownMenuRadioGroup value={stage} onValueChange={(v) => onChange(v as RuleStage)}>
+          {STAGES.map((s, i) => (
+            <DropdownMenuRadioItem key={s.value} value={s.value} className="min-h-14 gap-3 rounded-[10px] px-2.5 data-[state=checked]:bg-tint">
+              <span className={badge(stage === s.value)}>{i + 1}</span>
+              <StageName stage={s} />
+            </DropdownMenuRadioItem>
+          ))}
+        </DropdownMenuRadioGroup>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
 const Mono = ({ children }: { children: React.ReactNode }) => <span className="rounded-md bg-muted px-1.5 font-mono text-[12.5px] break-all">{children}</span>;
 
 export function RulesTab({ inbox, rules, targets, onRelays }: { inbox: Inbox; rules: Rule[]; targets: Target[]; onRelays: () => void }) {
@@ -91,17 +122,18 @@ export function RulesTab({ inbox, rules, targets, onRelays }: { inbox: Inbox; ru
 
   return (
     <>
-      <div className="grid gap-2.5 sm:grid-cols-2 xl:grid-cols-4" role="tablist" aria-label="Rule stages, in the order they run">
+      <StagePicker stage={stage} onChange={setStage} />
+      <div className="grid gap-2.5 max-sm:hidden sm:grid-cols-2 xl:grid-cols-4" role="tablist" aria-label="Rule stages, in the order they run">
         {STAGES.map((s, i) => (
           <button key={s.value} type="button" role="tab" aria-selected={stage === s.value} onClick={() => setStage(s.value)} className={cn(choiceTile(stage === s.value), "flex items-start gap-3 px-4 py-3.5")}>
-            <span className={cn("grid size-[26px] shrink-0 place-items-center rounded-full text-[13px] font-semibold", stage === s.value ? "bg-primary text-primary-foreground" : "bg-muted")}>{i + 1}</span>
-            <span className="min-w-0"><span className="block font-semibold">{s.name}</span><span className="block text-[13px] text-muted-foreground">{s.fact}</span></span>
+            <span className={badge(stage === s.value)}>{i + 1}</span>
+            <StageName stage={s} />
           </button>
         ))}
       </div>
 
       <Panel key={stage}>
-        <Row>
+        <Row className={headRow}>
           <About heading title={info.title} className="flex-[1_1_20rem]">{info.help}</About>
           <Button className={settingsButton} onClick={() => setDraft(blankRule(stage))}>Add rule</Button>
         </Row>
@@ -116,16 +148,16 @@ export function RulesTab({ inbox, rules, targets, onRelays }: { inbox: Inbox; ru
         {mine.map((r, i) => {
           const action = actionOf(r, targets);
           return (
-            <div key={r.id} className="flex flex-wrap items-center gap-x-3 gap-y-2 py-3.5 pr-4 pl-3">
-              <div className="flex min-w-0 flex-[1_1_20rem] items-center gap-3">
-                {stage === "relay" ? <span className="w-2" /> : (
-                  <div className="flex shrink-0 flex-col">
-                    <Button variant="ghost" size="icon-xs" aria-label={`Move ${r.name} up`} disabled={i === 0 || order.isPending} onClick={() => move(i, -1)}><ChevronUp /></Button>
-                    <Button variant="ghost" size="icon-xs" aria-label={`Move ${r.name} down`} disabled={i === mine.length - 1 || order.isPending} onClick={() => move(i, 1)}><ChevronDown /></Button>
+            <div key={r.id} className="flex flex-wrap items-center gap-x-3 gap-y-2 py-3.5 pr-4 pl-3 max-sm:grid max-sm:grid-cols-[minmax(0,1fr)_auto_auto] max-sm:gap-x-2 max-sm:gap-y-3 max-sm:pl-4">
+              <div className="flex min-w-0 flex-[1_1_20rem] items-center gap-3 max-sm:contents">
+                {stage === "relay" ? <span className="w-2 max-sm:hidden" /> : (
+                  <div className="flex shrink-0 flex-col max-sm:col-start-2 max-sm:row-start-2 max-sm:flex-row max-sm:divide-x max-sm:overflow-hidden max-sm:rounded-[10px] max-sm:border">
+                    <Button variant="ghost" size="icon-xs" className="max-sm:size-11 max-sm:rounded-none max-sm:[&_svg]:size-4!" aria-label={`Move ${r.name} up`} disabled={i === 0 || order.isPending} onClick={() => move(i, -1)}><ChevronUp className="max-sm:hidden" /><ArrowUp className="sm:hidden" /></Button>
+                    <Button variant="ghost" size="icon-xs" className="max-sm:size-11 max-sm:rounded-none max-sm:[&_svg]:size-4!" aria-label={`Move ${r.name} down`} disabled={i === mine.length - 1 || order.isPending} onClick={() => move(i, 1)}><ChevronDown className="max-sm:hidden" /><ArrowDown className="sm:hidden" /></Button>
                   </div>
                 )}
-                <div className={cn("min-w-0 flex-1", !r.enabled && "opacity-50")}>
-                  <div className="flex flex-wrap items-center gap-2">
+                <div className={cn("min-w-0 flex-1 max-sm:col-span-2 max-sm:col-start-1 max-sm:row-start-1", !r.enabled && "opacity-50")}>
+                  <div className={cn("flex flex-wrap items-center gap-2", stage === "relay" && "max-sm:flex-col max-sm:items-start max-sm:gap-1")}>
                     <span className="font-semibold break-words">{r.name}</span>
                     <span className={cn("rounded-full border px-2.5 py-0.5 text-xs font-medium", action.bad && "text-destructive")}>{action.text}</span>
                   </div>
@@ -142,10 +174,10 @@ export function RulesTab({ inbox, rules, targets, onRelays }: { inbox: Inbox; ru
                   {r.action.type === "reject" && <div className="mt-0.5 text-[13px] break-words text-muted-foreground">Sender is told: {r.action.message}</div>}
                 </div>
               </div>
-              <div className="ml-auto flex items-center gap-4">
-                <span className="text-[13px] text-muted-foreground tabular-nums">{r.hit_count.toLocaleString()} matched</span>
-                <Switch checked={r.enabled} onCheckedChange={(enabled) => void run(patch.mutateAsync({ id: r.id, body: { enabled } }))} aria-label={`${r.name} on or off`} />
-                <Button variant="outline" className={settingsButton} onClick={() => setDraft(draftOf(r))}>Edit</Button>
+              <div className="ml-auto flex items-center gap-4 max-sm:contents">
+                <span className="text-[13px] text-muted-foreground tabular-nums max-sm:col-start-1 max-sm:row-start-2 max-sm:self-center">{r.hit_count.toLocaleString()} matched</span>
+                <Switch className={cn(phoneSwitch, "max-sm:col-start-3 max-sm:row-start-1 max-sm:self-start max-sm:justify-self-end")} checked={r.enabled} onCheckedChange={(enabled) => void run(patch.mutateAsync({ id: r.id, body: { enabled } }))} aria-label={`${r.name} on or off`} />
+                <Button variant="outline" className={cn(settingsButton, "max-sm:col-start-3 max-sm:row-start-2")} onClick={() => setDraft(draftOf(r))}>Edit</Button>
               </div>
             </div>
           );
@@ -153,21 +185,21 @@ export function RulesTab({ inbox, rules, targets, onRelays }: { inbox: Inbox; ru
         {stage === "drop" && (
           <Row>
             <About title="What a dropped sender sees" className="flex-[1_1_16rem]">200 keeps bots from learning they were caught.</About>
-            <Segmented label="Response to dropped messages" value={inbox.drop_response} onChange={(drop_response) => void run(settings.mutateAsync({ drop_response }))} options={[["accept", "200 OK, silently"], ["forbid", "403 Forbidden"]]} />
+            <Segmented className="max-sm:w-full" label="Response to dropped messages" value={inbox.drop_response} onChange={(drop_response) => void run(settings.mutateAsync({ drop_response }))} options={[["accept", "200 OK, silently"], ["forbid", "403 Forbidden"]]} />
           </Row>
         )}
         {stage === "relay" && (
           <Row className="rounded-b-2xl bg-muted/50">
             <div className="min-w-0 flex-[1_1_18rem]"><span className="text-muted-foreground">With no matching rule, a message goes to </span><span className="font-semibold break-words">{usual || "no relay"}</span></div>
-            <Button variant="ghost" className={settingsButton} onClick={onRelays}>Change in Relays</Button>
+            <Button variant="ghost" className={cn(settingsButton, "max-sm:w-full max-sm:border-border max-sm:bg-card")} onClick={onRelays}>Change in Relays</Button>
           </Row>
         )}
       </Panel>
 
       {stage !== "relay" && (
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="text-muted-foreground">Start from</span>
-          {presets(inbox, stage).map(([name, conditions, message = ""]) => <Button key={name} variant="outline" className={settingsButton} onClick={() => setDraft(blankRule(stage, { name, conditions, message }))}>{name}</Button>)}
+        <div className="flex flex-wrap items-center gap-2 max-sm:grid max-sm:grid-cols-2">
+          <span className="text-muted-foreground max-sm:col-span-2">Start from</span>
+          {presets(inbox, stage).map(([name, conditions, message = ""]) => <Button key={name} variant="outline" className={cn(settingsButton, "max-sm:h-auto max-sm:min-h-11 max-sm:px-2 max-sm:whitespace-normal max-sm:even:last:col-span-2")} onClick={() => setDraft(blankRule(stage, { name, conditions, message }))}>{name}</Button>)}
         </div>
       )}
 

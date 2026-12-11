@@ -82,24 +82,24 @@ export default function InboxSettings() {
     } catch (e) { toast.warning("The test message is in the inbox, but the email copy failed", { description: (e as Error).message }); }
   };
 
-  const quiet = cn(settingsButton, "px-3 font-medium text-muted-foreground");
+  const quiet = cn(settingsButton, "px-3 font-medium text-muted-foreground max-sm:border-border max-sm:bg-card max-sm:px-1.5 max-sm:text-foreground");
   return (
     <div className="max-w-[960px] space-y-5">
       <PageHeader
         title={<span className="flex flex-wrap items-center gap-2.5">{m.name}
           <span className="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium tracking-normal"><span className={cn("size-[7px] rounded-full", m.status === "active" ? "bg-ok" : "bg-muted-foreground")} />{m.status === "active" ? "Active" : "Paused"}</span></span>}
         description={`${kindMeta(m.kind).title} inbox, receiving from ${m.mode === "browser" ? "the browser" : "services"}`}
-        actions={<>
+        actions={<div className="flex flex-wrap items-center gap-2 max-sm:grid max-sm:w-full max-sm:grid-cols-3">
           <Button variant="ghost" className={quiet} onClick={runTest} disabled={sendTest.isPending}>{sendTest.isPending && <Loader2 className="animate-spin" />}Send a test</Button>
           <Button variant="ghost" className={quiet} onClick={toggleStatus} disabled={patch.isPending}>{m.status === "active" ? "Pause" : "Resume"}</Button>
-          <Button asChild variant="outline" className={settingsButton}><Link to={`/mail/inbox/${id}`}>Open inbox</Link></Button>
-        </>}
+          <Button asChild variant="outline" className={cn(settingsButton, "max-sm:px-1.5")}><Link to={`/mail/inbox/${id}`}>Open inbox</Link></Button>
+        </div>}
       />
 
       <Tabs value={tab} onValueChange={(v) => setParams({ tab: v }, { replace: true })} className="gap-5">
         <TabsList variant="line" className="h-11! w-full justify-start overflow-x-auto overflow-y-hidden border-b p-0">
           {TABS.map(([v, label]) => (
-            <TabsTrigger key={v} value={v} className="h-11! flex-none gap-2 px-3.5 after:bg-primary group-data-horizontal/tabs:after:bottom-0 data-active:font-semibold">
+            <TabsTrigger key={v} value={v} className="h-11! flex-none gap-2 px-3.5 after:bg-primary max-sm:flex-auto max-sm:gap-1.5 max-sm:px-1.5 group-data-horizontal/tabs:after:bottom-0 data-active:font-semibold">
               {label}
               {counts[v] > 0 && <span className="min-w-5 rounded-full bg-muted px-1.5 text-xs font-medium text-muted-foreground">{counts[v]}</span>}
             </TabsTrigger>
@@ -115,10 +115,10 @@ export default function InboxSettings() {
       </Tabs>
 
       {dirty && tab === "settings" && (
-        <div className="rise sticky bottom-4 z-10 flex items-center justify-between gap-3 rounded-2xl border bg-card py-2.5 pr-2.5 pl-4 shadow-lg">
+        <div className="rise sticky bottom-4 z-10 flex items-center justify-between gap-3 rounded-2xl border bg-card py-2.5 pr-2.5 pl-4 shadow-lg max-sm:flex-col max-sm:items-stretch max-sm:p-3">
           <span className="text-muted-foreground" role="status">You have unsaved changes.</span>
-          <div className="flex gap-2">
-            <Button variant="ghost" className={settingsButton} onClick={() => setEdits({})}>Discard</Button>
+          <div className="flex gap-2 max-sm:grid max-sm:grid-cols-2">
+            <Button variant="ghost" className={cn(settingsButton, "max-sm:border-border")} onClick={() => setEdits({})}>Discard</Button>
             <Button className={settingsButton} onClick={save} disabled={patch.isPending}>{patch.isPending && <Loader2 className="animate-spin" />}Save changes</Button>
           </div>
         </div>

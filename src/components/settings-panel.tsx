@@ -17,6 +17,12 @@ export function Row({ className, ...props }: ComponentProps<"div">) {
   return <div className={cn("flex flex-wrap items-center justify-between gap-x-6 gap-y-3.5 px-6 py-5", className)} {...props} />;
 }
 
+/** A switch drawn a size up where a finger works it. */
+export const phoneSwitch = "max-sm:origin-right max-sm:scale-125";
+
+/** A heading row whose one button stays beside the title on a phone, instead of dropping under the text. */
+export const headRow = "max-sm:flex-nowrap max-sm:items-start max-sm:gap-x-3";
+
 export function Title({ children, className }: { children: ReactNode; className?: string }) {
   return <h2 className={cn("text-base font-semibold", className)}>{children}</h2>;
 }
@@ -49,16 +55,19 @@ export function ConnectorHead({ mark, name, connected, status, children }: { mar
           </div>
         </div>
       </div>
-      {children && <div className="flex flex-wrap gap-2">{children}</div>}
+      {children && <div className="flex flex-wrap gap-2 max-sm:grid max-sm:w-full max-sm:grid-cols-2 max-sm:[&>:last-child:nth-child(odd)]:col-span-2">{children}</div>}
     </Row>
   );
 }
+
+/** On a phone each row stands by itself: its name, then its figures, each under the column name its `data-label` gives. */
+const stacked = "max-sm:block max-sm:min-w-0 max-sm:[&_thead]:hidden max-sm:[&_tbody]:block max-sm:[&_tbody_tr]:grid max-sm:[&_tbody_tr]:grid-cols-2 max-sm:[&_tbody_tr]:gap-x-4 max-sm:[&_tbody_tr]:gap-y-2.5 max-sm:[&_tbody_tr]:px-6 max-sm:[&_tbody_tr]:py-4 max-sm:[&_td]:p-0 max-sm:[&_th]:p-0 max-sm:[&_tbody_th]:col-span-full max-sm:[&_tbody_th]:break-words max-sm:[&_td[colspan]]:col-span-full max-sm:[&_td[data-label]]:before:block max-sm:[&_td[data-label]]:before:text-xs max-sm:[&_td[data-label]]:before:font-normal max-sm:[&_td[data-label]]:before:text-muted-foreground max-sm:[&_td[data-label]]:before:content-[attr(data-label)]";
 
 /** A table that runs to the edges of its panel. Fixed shares, so it doesn't shift as rows change. */
 export function PanelTable({ head, children, className }: { head: [string, string][]; children: ReactNode; className?: string }) {
   return (
     <div className="overflow-x-auto">
-      <table className={cn("w-full min-w-[520px] border-collapse tabular-nums [&_td]:px-6 [&_td]:py-3 [&_th]:px-6 [&_th]:py-3 [&_th]:text-left [&_tbody_tr]:border-t", className)}>
+      <table className={cn("w-full min-w-[520px] border-collapse tabular-nums [&_td]:px-6 [&_td]:py-3 [&_th]:px-6 [&_th]:py-3 [&_th]:text-left [&_tbody_tr]:border-t", stacked, className)}>
         <thead>
           <tr>{head.map(([name, width]) => <th key={name} scope="col" style={{ width }} className="text-[13px] font-medium text-muted-foreground">{name}</th>)}</tr>
         </thead>

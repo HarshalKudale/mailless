@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { choiceTile, settingsButton, settingsField } from "@/components/settings-panel";
 import { ConfigureProvider } from "@/components/configure-provider";
-import { Drawer } from "@/components/inbox/drawer";
+import { Drawer, drawerActions } from "@/components/inbox/drawer";
 import { SenderFields } from "@/components/inbox/sender-fields";
 import { inboxToDraft, senderEmail } from "@/components/inbox-form";
 import { api, ApiError, MAIL_KEYS, useApiMutation, useInstance } from "@/lib/api";
@@ -70,7 +70,7 @@ export function AddRelay({ inbox, emails, destinations, onClose }: { inbox: Inbo
 
   return (
     <Drawer open onClose={onClose} title="Add a relay"
-      footer={<div className="ml-auto flex gap-2">
+      footer={<div className={cn(drawerActions, "ml-auto")}>
         <Button variant="outline" className={settingsButton} onClick={onClose}>Cancel</Button>
         <Button type="submit" form="add-relay" className={settingsButton} disabled={!filled || full || create.isPending}>{create.isPending && <Loader2 className="animate-spin" />}Add relay</Button>
       </div>}>

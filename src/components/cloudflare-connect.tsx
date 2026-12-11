@@ -267,8 +267,8 @@ export function CloudflareConnect({ returnTo }: { returnTo: string | null }) {
               <Input id="cf-token" type="password" required minLength={TOKEN_LENGTH} autoComplete="off" spellCheck={false} aria-label="Cloudflare API token" placeholder="Paste your token" className={cn(settingsField, "flex-[1_1_16rem] font-mono")}
                 value={token} onChange={(e) => setToken(e.target.value)}
                 onPaste={(e) => { const t = e.clipboardData.getData("text").trim(); if (t.length >= TOKEN_LENGTH) { e.preventDefault(); setToken(t); start(t); } }} />
-              <Button asChild variant="outline" className={settingsButton}><a href={tokenLink()} target="_blank" rel="noreferrer">Create token <ExternalLink /></a></Button>
-              <Button type="submit" className={settingsButton}>Connect</Button>
+              <Button asChild variant="outline" className={cn(settingsButton, "max-sm:flex-1")}><a href={tokenLink()} target="_blank" rel="noreferrer">Create token <ExternalLink /></a></Button>
+              <Button type="submit" className={cn(settingsButton, "max-sm:flex-1")}>Connect</Button>
             </Row>
           </form>
           <Row className="bg-muted/60 text-muted-foreground"><p>Your token is stored encrypted and never shown again. It permits: {TOKEN_PERMISSIONS.map((p) => p.label.toLowerCase()).join("; ")}.</p></Row>
