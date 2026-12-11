@@ -12,13 +12,22 @@ export interface SendEmailBinding {
   }): Promise<{ messageId: string }>;
 }
 
+/** A Workers rate-limiting binding: approximate, and counted per Cloudflare location. */
+export interface EdgeLimiter {
+  limit(opts: { key: string }): Promise<{ success: boolean }>;
+}
+
 export interface Env {
   DB: D1Database;
   ASSETS: Fetcher;
   EMAIL: SendEmailBinding;
   /** Optional R2 bucket for large message bodies (see bodies.ts). */
   BUCKET?: R2Bucket;
-  INGEST_LIMITER?: { limit(opts: { key: string }): Promise<{ success: boolean }> };
+  INGEST_LIMITER?: EdgeLimiter;
+  /** Optional: a second rate-limiting binding, for password and sign-in attempts (counted before any D1 counter). */
+  AUTH_LIMITER?: EdgeLimiter;
+  /** Optional: a queue that brings relay retries back when they are due (relay-queue.ts). The cron works without it. */
+  RELAY_QUEUE?: { send(body: unknown, opts?: { delaySeconds?: number }): Promise<void> };
 
   // Secrets
   CF_API_TOKEN?: string;

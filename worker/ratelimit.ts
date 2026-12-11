@@ -1,4 +1,17 @@
-import type { Env } from "./env";
+import type { EdgeLimiter, Env } from "./env";
+
+/**
+ * Asks an optional Workers rate-limiting binding: counted at the edge, so a flood is turned away before it costs any D1
+ * writes. Without the binding (or if it fails) everything is allowed and the D1 counters still apply.
+ */
+export async function edgeAllows(limiter: EdgeLimiter | undefined, key: string): Promise<boolean> {
+  if (!limiter) return true;
+  try {
+    return (await limiter.limit({ key })).success;
+  } catch {
+    return true;
+  }
+}
 
 /** Fixed-window counter in D1. Returns the count INCLUDING this hit. */
 export async function hit(env: Env, key: string, windowSec: number): Promise<{ count: number; resetIn: number }> {

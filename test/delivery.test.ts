@@ -8,6 +8,7 @@ import { listInboxesWithStats } from "../worker/inboxes";
 import { verifySignature } from "../worker/signing";
 import { sweepRelays } from "../worker/sweep";
 import { claimDue } from "../worker/relays";
+import { takeRetries, type QueuedMessage } from "../worker/relay-queue";
 import type { Env } from "../worker/env";
 import type { DeliveryLog, MessageRecord } from "../shared/types";
 import { sqliteD1 } from "./helpers/d1";
@@ -332,6 +333,81 @@ describe("automatic retries", () => {
     expect(await sweepRelays(env)).toBe(1);
     expect(calls).toHaveLength(2);
     expect(job(raw)).toMatchObject({ state: "sent", attempts: 1 });
+  });
+
+  describe("on a relay queue", () => {
+    /** A stand-in for a Cloudflare queue: keeps what was sent, with its delay. */
+    function queue() {
+      const sent: { body: unknown; delaySeconds?: number }[] = [];
+      return { sent, RELAY_QUEUE: { send: async (body: unknown, opts?: { delaySeconds?: number }) => void sent.push({ body, ...opts }) } };
+    }
+    /** Hands these notes to the consumer at `now`, and says which were acked and which put back. */
+    async function deliver(env: Env, bodies: unknown[], now = Date.now()) {
+      const acked: unknown[] = [];
+      const again: unknown[] = [];
+      const messages: QueuedMessage[] = bodies.map((body) => ({ body, ack: () => void acked.push(body), retry: () => void again.push(body) }));
+      await takeRetries({ messages }, env, now);
+      return { acked, again };
+    }
+
+    it("puts each retry on the queue with its delay, and makes it when the note comes back", async () => {
+      const calls = down();
+      const q = queue();
+      const { env, raw, post, hook } = await setup(undefined, { RELAY_QUEUE: q.RELAY_QUEUE });
+      await hook();
+      await post('{"a":1}');
+      expect(q.sent).toHaveLength(1);
+      expect(q.sent[0].delaySeconds).toBeGreaterThanOrEqual(299);
+      expect(q.sent[0].delaySeconds).toBeLessThanOrEqual(300);
+
+      const note = q.sent[0].body;
+      expect(await deliver(env, [note], job(raw).next_attempt_at!)).toEqual({ acked: [note], again: [] });
+      expect(calls).toHaveLength(3);
+      expect(job(raw)).toMatchObject({ state: "failed", attempts: 3 });
+      expect(q.sent).toHaveLength(2);
+      expect(q.sent[1].delaySeconds).toBeGreaterThan(29 * 60);
+    });
+
+    it("sends nothing for a note that comes back early, twice, or after the cron took it", async () => {
+      const calls = down();
+      const q = queue();
+      const { env, raw, post, hook } = await setup(undefined, { RELAY_QUEUE: q.RELAY_QUEUE });
+      await hook();
+      await post('{"a":1}');
+      const note = q.sent[0].body;
+      const due = job(raw).next_attempt_at!;
+
+      await deliver(env, [note], due - 60_000);
+      expect(calls).toHaveLength(2);
+      await deliver(env, [note, note], due);
+      expect(calls).toHaveLength(3);
+      expect(await sweepRelays(env, due)).toBe(0);
+      await deliver(env, [note], due);
+      expect(calls).toHaveLength(3);
+    });
+
+    it("drops notes for jobs retried by hand, and notes it can't read", async () => {
+      const calls = down();
+      const q = queue();
+      const { env, raw, post, hook, dash } = await setup(undefined, { RELAY_QUEUE: q.RELAY_QUEUE });
+      await hook();
+      const { body } = await post('{"a":1}');
+      const due = job(raw).next_attempt_at!;
+      await dash(`/messages/${body.id}/replay`, "POST", {});
+      const { acked } = await deliver(env, [q.sent[0].body, "junk", { message_id: 1 }], due);
+      expect(acked).toHaveLength(3);
+      expect(calls).toHaveLength(3);
+    });
+
+    it("leaves the retry to the cron when the queue won't take it", async () => {
+      const calls = down();
+      const { env, raw, post, hook } = await setup(undefined, { RELAY_QUEUE: { send: async () => { throw new Error("queue down"); } } });
+      await hook();
+      await post('{"a":1}');
+      expect(job(raw)).toMatchObject({ state: "failed", attempts: 2 });
+      expect(await later(env, raw)).toBe(1);
+      expect(calls).toHaveLength(3);
+    });
   });
 
   it("a test message is tried once and never again", async () => {

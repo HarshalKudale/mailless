@@ -203,7 +203,25 @@ Optional. By default messages live in D1. If your Cloudflare account has R2, ser
 
 Website forms stay at 64 KB. Deleting messages also deletes their objects, within a minute. Removing the binding later leaves those messages unreadable until it is back. Reading a 1 MB message takes more CPU than the Workers Free plan's 10 ms may allow.
 
+#### Faster retries (Queues)
+
+Optional, Workers Paid. Without it, the every-minute cron makes the retries, 5 a run, so a long outage at one webhook can hold up the rest. With a queue, each retry comes back on its own when it is due. The cron keeps running as a backstop, and a retry is never sent twice.
+
+1. `npx wrangler queues create mailless-relay-retries`
+2. In `wrangler.jsonc`, take the comment marks off the `queues` block, then commit and push (or `npm run deploy`).
+
+Queues include a million operations a month on Workers Paid. Each retry uses about three.
+
 **Your own domain.** After deploying, add a custom domain to the Worker in the Cloudflare dashboard (Workers → your Worker → Settings → Domains & Routes). Snippets switch to the new address automatically. You can also try putting it in the deploy command field when deploying: `npm run deploy -- --domain forms.example.com` (needs a domain in your Cloudflare account; not verified against the deploy form).
+
+### Undo a bad change (D1 Time Travel)
+
+D1 keeps a point-in-time history of your database: 30 days on Workers Paid, 7 on Free. If a bad deploy or a mistaken bulk delete damages it, you can put it back.
+
+1. Find the moment just before it went wrong (Unix seconds or RFC 3339): `npx wrangler d1 time-travel info mailless-inbox-db --timestamp=2026-12-01T09:00:00Z`
+2. Restore to it: `npx wrangler d1 time-travel restore mailless-inbox-db --timestamp=2026-12-01T09:00:00Z`
+
+The restore overwrites the database in place, and anything written after that moment is lost. It prints the bookmark of the state it replaced, so `npx wrangler d1 time-travel restore mailless-inbox-db --bookmark=<that bookmark>` undoes it. Messages kept in R2 are not part of it.
 
 ## Upgrading from ContactMeForReal
 
@@ -295,7 +313,7 @@ Public form endpoints can't be made "secret" — anything in a browser can be co
 | **Relayed email: From = your domain, submitter in Reply-To** | DMARC failures / spoofing | both |
 | **Verified recipients (Workers Free)** | Relaying email to an address you don't control: Cloudflare only sends to addresses whose owner clicked its verification link | both |
 
-Dashboard: salted PBKDF2 password hash in D1, HMAC-signed `HttpOnly; Secure; SameSite=Strict` session bound to that hash and to the optional `ADMIN_PASSWORD` secret (changing either logs everyone else out), a first-password-wins setup (an unclaimed instance has no token and can't act on anything), login throttling, same-origin check on writes, strict CSP. IP addresses are stored only as a salted HMAC. Rate-limited and unauthenticated requests are not stored (they'd amplify an attack into D1 writes). Message text is only ever shown as plain text in the dashboard. Plain http is accepted only from your own machine or network (localhost, one-word and `.lan`/`.local` names, private addresses); anywhere else a page is sent to https and anything else is refused, and https answers carry HSTS.
+Dashboard: salted PBKDF2 password hash in D1, HMAC-signed `HttpOnly; Secure; SameSite=Strict` session bound to that hash and to the optional `ADMIN_PASSWORD` secret (changing either logs everyone else out), a first-password-wins setup (an unclaimed instance has no token and can't act on anything), login throttling (bursts turned away at the edge, then per visitor and instance-wide), same-origin check on writes, strict CSP. IP addresses are stored only as a salted HMAC. Rate-limited and unauthenticated requests are not stored (they'd amplify an attack into D1 writes). Message text is only ever shown as plain text in the dashboard. Plain http is accepted only from your own machine or network (localhost, one-word and `.lan`/`.local` names, private addresses); anywhere else a page is sent to https and anything else is refused, and https answers carry HSTS.
 
 ### Gate the dashboard with Zero Trust
 

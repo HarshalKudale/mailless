@@ -171,6 +171,20 @@ describe("forgot password", () => {
     expect((await recover(w, { admin_password: SECRET })).status).toBe(429);
   });
 
+  it("turns a burst away at the edge before counting it in D1", async () => {
+    const keys: string[] = [];
+    const w = await saved({ ADMIN_PASSWORD: SECRET, AUTH_LIMITER: { limit: async ({ key }) => (keys.push(key), { success: keys.length <= 2 }) } });
+    const rows = () => w.env.DB.prepare("SELECT COUNT(*) AS n FROM rate_counters").first<{ n: number }>().then((r) => r!.n);
+    expect((await w.post("/login", { password: "a-wrong-guess-here" })).status).toBe(401);
+    expect((await w.post("/login", { password: "a-wrong-guess-here" })).status).toBe(401);
+    const counted = await rows();
+    const refused = await w.post("/login", { password: SECRET });
+    expect(refused.status).toBe(429);
+    expect(refused.headers.get("retry-after")).toBe("60");
+    expect(await rows()).toBe(counted);
+    expect(keys.every((k) => k.startsWith("login:"))).toBe(true);
+  });
+
   it("is only for dashboards that sign in with a password", async () => {
     const unclaimed = await dashboard();
     expect((await unclaimed.post("/recover", { admin_password: SECRET })).status).toBe(400);

@@ -1,7 +1,7 @@
 import { Hono } from "hono";
 import type { Context } from "hono";
 import type { Env } from "../env";
-import { hashVisitor, randomToken, sha256Hex } from "../crypto";
+import { hashVisitor, sha256Hex } from "../crypto";
 import { getInboxBySlug } from "../inboxes";
 import { originAllowed, requestOrigin } from "../origins";
 import { HARD_VALUE_CAP, MAX_BODY_BYTES, MAX_FIELDS, PayloadError, parseEntries, readCapped, toFields, type Fields } from "../payload";
@@ -9,7 +9,8 @@ import { keptHeaders, type Received } from "../stored";
 import { unwrapGithub } from "../view";
 import { unseal } from "../secret-box";
 import { SIGNING_SCHEMES, signatureHeaderPresent, verifySignature } from "../signing";
-import { hit } from "../ratelimit";
+import { edgeAllows, hit } from "../ratelimit";
+import { verifyTurnstile } from "../turnstile";
 import { acceptMessage, recordMessage, type SubmissionMeta } from "../pipeline";
 import { allMatches, countHits, firstMatch, listRules, trapRuleId, checkCode } from "../rules";
 import { envelopeFrom } from "../envelope";
@@ -39,18 +40,8 @@ h1{font-size:20px;margin:0 0 8px;color:${ok ? "#15803d" : "#b91c1c"}}p{margin:0;
 <main><h1>${esc(title)}</h1><p>${esc(message)}</p></main>`;
 }
 
-/**
- * The optional Workers rate-limiting binding: counted at the edge, so a flood is turned away before it costs any D1 writes.
- * Without the binding (or if it fails) everything is allowed and the D1 counters still apply.
- */
-async function withinEdgeLimit(env: Env, key: string): Promise<boolean> {
-  if (!env.INGEST_LIMITER) return true;
-  try {
-    return (await env.INGEST_LIMITER.limit({ key })).success;
-  } catch {
-    return true;
-  }
-}
+/** The optional ingest rate-limiting binding (see edgeAllows). */
+const withinEdgeLimit = (env: Env, key: string) => edgeAllows(env.INGEST_LIMITER, key);
 
 function corsHeaders(origin: string | null): Record<string, string> {
   return origin
@@ -87,20 +78,6 @@ function reply(c: Ctx, r: Reply): Response {
   });
 }
 
-async function verifyTurnstile(secret: string, token: string, ip: string): Promise<boolean> {
-  if (!token) return false;
-  try {
-    const res = await fetch("https://challenges.cloudflare.com/turnstile/v0/siteverify", {
-      method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({ secret, response: token, ...(ip ? { remoteip: ip } : {}), idempotency_key: randomToken(12) }),
-    });
-    const data = (await res.json()) as { success?: boolean };
-    return data.success === true;
-  } catch {
-    return false;
-  }
-}
 
 /** A key in a header is a send key. A key in the URL (`?key=`, for senders that can't set headers) must be a separate "hook" key. */
 function extractKey(c: Ctx): { key: string; via: "header" | "url" } | null {

@@ -29,14 +29,26 @@
 			"name": "EMAIL"
 		}
 	],
-	// Turns a flood away at the edge, before it costs any database writes (per Cloudflare location). The inbox's own limits still apply.
+	// Turns a flood away at the edge, before it costs any database writes (per Cloudflare location). The inbox's own limits
+	// still apply. AUTH_LIMITER does the same for password guesses, per visitor.
 	"ratelimits": [
 		{
 			"name": "INGEST_LIMITER",
 			"namespace_id": "728104",
 			"simple": { "limit": 300, "period": 60 }
+		},
+		{
+			"name": "AUTH_LIMITER",
+			"namespace_id": "728108",
+			"simple": { "limit": 10, "period": 60 }
 		}
 	],
+	// Optional: relay retries on a queue, so they go out on time however many are due (README, "Faster retries").
+	// Workers Paid only. Create the queue first: npx wrangler queues create mailless-relay-retries
+	// "queues": {
+	// 	"producers": [{ "queue": "mailless-relay-retries", "binding": "RELAY_QUEUE" }],
+	// 	"consumers": [{ "queue": "mailless-relay-retries", "max_batch_size": 10, "max_retries": 3 }]
+	// },
 	// Every minute: relay retries that have come due. The retention clean-up piggybacks on it, twice a day at most.
 	"triggers": { "crons": ["* * * * *"] }
 }
