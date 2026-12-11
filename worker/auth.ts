@@ -11,6 +11,8 @@ import { scopedEnv } from "./tenant";
 const COOKIE = "cmfr_session";
 const SESSION_TTL_S = 60 * 60 * 24 * 7;
 const PASSWORD_KEY = "admin_password_hash";
+/** Changed to end every session at once ("Sign out everywhere"). */
+const EPOCH_KEY = "session_epoch";
 
 /** accounts: many people with their own accounts (an extension provides them). access: Cloudflare Access in front. password: there is a password to sign in with. setup: nobody has claimed the dashboard yet. */
 export type AuthMode = "accounts" | "access" | "password" | "setup";
@@ -28,6 +30,8 @@ export interface AuthState {
   hash: string | null;
   /** The ADMIN_PASSWORD secret (password mode only), if it is usable. */
   secret?: string | null;
+  /** Password mode: changes when someone signs out everywhere. */
+  epoch?: string | null;
 }
 
 /**
@@ -43,10 +47,10 @@ export function adminPassword(env: Env): { secret: string | null; status: "set" 
 export async function authState(env: Env): Promise<AuthState> {
   if (env.EXTENSION) return { mode: "accounts", hash: null };
   if (accessConfig(env)) return { mode: "access", hash: null };
-  const hash = await getSetting(env, PASSWORD_KEY);
+  const [hash, epoch] = await Promise.all([getSetting(env, PASSWORD_KEY), getSetting(env, EPOCH_KEY)]);
   const { secret } = adminPassword(env);
   // With the secret set there is nothing to claim: a stranger can't choose the password of a new deployment.
-  return hash || secret ? { mode: "password", hash, secret } : { mode: "setup", hash: null };
+  return hash || secret ? { mode: "password", hash, secret, epoch } : { mode: "setup", hash: null };
 }
 
 // ---- first-launch setup --------------------------------------------------------------------
@@ -69,8 +73,10 @@ export async function changePassword(env: Env, hash: string): Promise<void> {
 // ---- password sessions ---------------------------------------------------------------------
 
 async function sessionKey(env: Env, state: AuthState): Promise<Uint8Array> {
-  // Bound to both passwords, so changing, adding or removing either one invalidates every session.
-  const bound = state.secret ? `${state.hash ?? ""}|${await sha256Hex(state.secret)}` : state.hash;
+  // Bound to both passwords, so changing, adding or removing either one invalidates every session, and to the epoch,
+  // which "Sign out everywhere" changes. (No epoch is the same as before there was one, so nobody is signed out by an update.)
+  const passwords = state.secret ? `${state.hash ?? ""}|${await sha256Hex(state.secret)}` : state.hash;
+  const bound = state.epoch ? `${passwords}|epoch:${state.epoch}` : passwords;
   return new Uint8Array(await hmac(await getInstanceSecret(env), "session-key:" + bound));
 }
 
@@ -90,6 +96,12 @@ export async function issueSession(c: Context<{ Bindings: Env }>): Promise<void>
     path: "/",
     maxAge: SESSION_TTL_S,
   });
+}
+
+/** Ends every dashboard session on every device, and keeps this one signed in. Password mode only. */
+export async function endAllSessions(c: Context<{ Bindings: Env }>): Promise<void> {
+  await setSetting(c.env, EPOCH_KEY, crypto.randomUUID());
+  await issueSession(c);
 }
 
 export function clearSession(c: Context<{ Bindings: Env }>): void {

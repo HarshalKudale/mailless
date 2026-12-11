@@ -28,7 +28,7 @@ const daysText = (n: number) => (n === 0 ? "Forever" : `${n} ${n === 1 ? "day" :
 
 // ---- profile and sign-in ---------------------------------------------------------------------
 
-function Profile({ plan }: { plan?: string }) {
+function Profile({ plan, everywhere }: { plan?: string; everywhere: boolean }) {
   const { data: session } = useSession();
   const signOut = useSignOut();
   const Methods = useUiExtension()?.SignInMethods;
@@ -43,9 +43,33 @@ function Profile({ plan }: { plan?: string }) {
           </div>
           <Button variant="outline" className={cn(settingsButton, "max-sm:w-full")} onClick={signOut}>Sign out</Button>
         </Row>
+        {everywhere && <SignOutEverywhere />}
       </Panel>
       {Methods && <Methods />}
     </>
+  );
+}
+
+/** For a lost phone or a shared computer: every other device has to sign in again. */
+function SignOutEverywhere() {
+  const [busy, setBusy] = useState(false);
+  const run = async () => {
+    if (!window.confirm("Sign out on every other device? This one stays signed in.")) return;
+    setBusy(true);
+    try {
+      await api("/sign-out-everywhere", { method: "POST", body: {} });
+      toast.success("Signed out everywhere else.");
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "That didn't work. Try again.");
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Row>
+      <About title="Sign out everywhere" className="flex-[1_1_18rem]">Every other phone and browser that is signed in has to sign in again.</About>
+      <Button variant="outline" className={settingsButton} onClick={run} disabled={busy}>{busy && <Loader2 className="animate-spin" />}Sign out others</Button>
+    </Row>
   );
 }
 
@@ -73,6 +97,7 @@ function Access({ instance }: { instance: InstanceInfo }) {
         <About heading title="Password" className="flex-[1_1_18rem]">To change it, sign out and choose “Forgot password?” on the sign-in page.</About>
         <span className={cn(state, "text-ok")}>In use</span>
       </Row>
+      {instance.sign_out_everywhere && <SignOutEverywhere />}
       <Row>
         <About title={<><code className="font-mono text-[13px]">ADMIN_PASSWORD</code> secret</>} className="flex-[1_1_18rem]">{secret[0]}</About>
         <span className={cn(state, secret[2])}>{secret[1]}</span>
@@ -353,7 +378,7 @@ export default function SettingsPage() {
   const [scope, title, lead] = heads[section];
 
   const body: Record<Section, () => ReactNode> = {
-    account: () => <>{accounts ? <Profile plan={usage?.name} /> : <Access instance={i} />}<Appearance /></>,
+    account: () => <>{accounts ? <Profile plan={usage?.name} everywhere={i.sign_out_everywhere} /> : <Access instance={i} />}<Appearance /></>,
     plan: () => Plan && <Plan usage={usage!} inboxes={i.inboxes} maxBytes={i.storage.max_message_bytes} />,
     usage: () => <Usage usage={usage!} inboxes={i.inboxes} maxBytes={i.storage.max_message_bytes} />,
     defaults: () => <Defaults instance={i} />,

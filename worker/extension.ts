@@ -50,6 +50,8 @@ export interface Extension {
   account(c: Context<{ Bindings: Env }>): Promise<Account | null>;
   /** Removes whatever `account` reads. */
   signOut(c: Context<{ Bindings: Env }>): void;
+  /** Ends every session of this account on every device, then signs this request in again. Without it, the dashboard doesn't offer it. */
+  signOutEverywhere?(c: Context<{ Bindings: Env }>, accountId: string): Promise<void>;
   /** Extra facts for the signed-out pages, sent with `/api/admin/session`. */
   sessionInfo?(env: Env): Record<string, unknown>;
 

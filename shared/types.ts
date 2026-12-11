@@ -276,6 +276,8 @@ export interface InstanceInfo {
   /** Where large messages go, and how large one may be. `r2_available`: self-hosted with a bucket bound. */
   storage: { r2_available: boolean; r2_enabled: boolean; max_message_bytes: number };
   base_url: string;
+  /** Whether "Sign out everywhere" can be offered. */
+  sign_out_everywhere: boolean;
   /** Where inboxes take messages: an inbox's address is this, a slash and its id. */
   post_base: string;
   default_retention_days: number;

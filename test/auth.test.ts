@@ -124,6 +124,19 @@ describe("changing the password", () => {
     expect((await call("/login", { password: "another-long-password" })).status).toBe(200);
   });
 
+  it("signs out every other device on request, and keeps the password", async () => {
+    const phone = await setUp();
+    const laptop = cookieOf(await call("/login", { password: GOOD }));
+    expect((await call("/sign-out-everywhere", {})).status).toBe(401); // needs a session
+    const res = await call("/sign-out-everywhere", {}, laptop);
+    expect(res.status).toBe(200);
+    const fresh = cookieOf(res);
+    expect((await json(await me(phone))).authenticated).toBe(false);
+    expect((await json(await me(laptop))).authenticated).toBe(false);
+    expect((await json(await me(fresh))).authenticated).toBe(true);
+    expect((await call("/login", { password: GOOD })).status).toBe(200);
+  });
+
   it("leaves the saved Cloudflare token readable", async () => {
     const cookie = await setUp();
     await saveToken(env, "dashboard-token-1234567890");

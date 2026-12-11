@@ -1,8 +1,9 @@
-// Signing in and out of the dashboard, and changing its password. These routes are open (see OPEN in ../admin.ts), except /password.
+// Signing in and out of the dashboard, and changing its password. These routes are open (see OPEN in ../admin.ts), except
+// /password and /sign-out-everywhere.
 
 import { Hono } from "hono";
 import type { Env } from "../../env";
-import { authState, changePassword, checkPassword, claimPassword, clearSession, currentSession, issueSession } from "../../auth";
+import { authState, changePassword, checkPassword, claimPassword, clearSession, currentSession, endAllSessions, issueSession } from "../../auth";
 import { hashPassword, validateNewPassword } from "../../password";
 import { safeEqual } from "../../crypto";
 import { maybeRunMaintenance } from "../../maintenance";
@@ -94,5 +95,18 @@ password.post("/password", async (c) => {
   const hash = await hashPassword(password);
   await changePassword(c.env, hash);
   await issueSession(c); // the old password's sessions stop working; keep this one signed in
+  return c.json({ ok: true });
+});
+
+/** Signs out every device, this one included, then signs this one back in: for a lost phone or a shared computer. */
+password.post("/sign-out-everywhere", async (c) => {
+  if (c.env.TENANT !== undefined && c.env.EXTENSION) {
+    if (!c.env.EXTENSION.signOutEverywhere) return err(c, 404, "not_found", "Not found");
+    await c.env.EXTENSION.signOutEverywhere(c, c.env.TENANT);
+    return c.json({ ok: true });
+  }
+  const state = await authState(c.env);
+  if (state.mode !== "password") return err(c, 400, "not_password_mode", "Cloudflare Access decides who is signed in here. End sessions in Zero Trust.");
+  await endAllSessions(c);
   return c.json({ ok: true });
 });
