@@ -75,8 +75,10 @@ export function AppSidebar() {
   // With accounts, the plan is shown under the name. Asked without Cloudflare lookups, which are slow and not needed.
   const instance = useQuery<{ instance: InstanceInfo }>({ queryKey: ["instance", "local"], queryFn: () => api("/instance?local=1"), enabled: session?.mode === "accounts" });
 
-  // On a phone the sidebar covers the page, so going somewhere closes it.
+  // On a phone the sidebar covers the page, so going somewhere closes it. A tapped link closes it at once: the address
+  // only changes once the next page's code has arrived. The effect is for moving by other means, such as Back.
   useEffect(() => setOpenMobile(false), [pathname, setOpenMobile]);
+  const closeOnLink = (e: React.MouseEvent) => { if ((e.target as Element).closest("a")) setOpenMobile(false); };
 
   const inboxes = data?.inboxes ?? [];
   const here = readPath(pathname);
@@ -98,68 +100,70 @@ export function AppSidebar() {
 
   return (
     <Sidebar collapsible="icon">
-      <SidebarHeader className="gap-1.5 p-3">
-        <div className="flex h-11 items-center">
-          <Link to="/mail" tabIndex={rail ? -1 : undefined} className={cn("min-w-0 overflow-hidden text-[15px] font-semibold tracking-tight whitespace-nowrap transition-opacity duration-250", rail ? "w-0 opacity-0" : "flex-1 pl-1.5")}>{BRAND}</Link>
-          <Button variant="ghost" className="size-11 shrink-0 rounded-[10px] text-muted-foreground" onClick={toggleSidebar} aria-expanded={!rail} aria-label={isMobile ? "Close menu" : rail ? "Expand sidebar" : "Collapse sidebar"} title={isMobile ? "Close menu" : rail ? "Expand sidebar" : "Collapse sidebar"}>
-            {isMobile ? <X /> : rail ? <PanelLeftOpen /> : <PanelLeftClose />}
-          </Button>
-        </div>
-        <Switcher inboxes={inboxes} inbox={inbox} rail={rail} onPick={pick} />
-      </SidebarHeader>
+      <div className="contents" onClick={closeOnLink}>
+        <SidebarHeader className="gap-1.5 p-3">
+          <div className="flex h-11 items-center">
+            <Link to="/mail" tabIndex={rail ? -1 : undefined} className={cn("min-w-0 overflow-hidden text-[15px] font-semibold tracking-tight whitespace-nowrap transition-opacity duration-250", rail ? "w-0 opacity-0" : "flex-1 pl-1.5")}>{BRAND}</Link>
+            <Button variant="ghost" className="size-11 shrink-0 rounded-[10px] text-muted-foreground" onClick={toggleSidebar} aria-expanded={!rail} aria-label={isMobile ? "Close menu" : rail ? "Expand sidebar" : "Collapse sidebar"} title={isMobile ? "Close menu" : rail ? "Expand sidebar" : "Collapse sidebar"}>
+              {isMobile ? <X /> : rail ? <PanelLeftOpen /> : <PanelLeftClose />}
+            </Button>
+          </div>
+          <Switcher inboxes={inboxes} inbox={inbox} rail={rail} onPick={pick} />
+        </SidebarHeader>
 
-      <SidebarContent className="px-3">
-        <nav aria-label="Main" className="relative mt-1.5">
-          <span aria-hidden className={cn("absolute inset-x-0 top-0 h-11 rounded-[10px] border bg-sidebar-accent transition-[translate,opacity] duration-350 ease-fluid", at < 0 && "opacity-0")} style={{ translate: `0 ${Math.max(0, at) * 48}px` }} />
-          <SidebarMenu className="gap-1">
-            {NAV.map(([view, text, Icon]) => {
-              const n = counts[view] ?? 0;
-              return (
-                <SidebarMenuItem key={view}>
-                  <SidebarMenuButton asChild tooltip={text} className={cn(ROW, view === here.view && "font-semibold hover:bg-transparent")}>
-                    <Link to={pathFor(view, inbox?.id)} aria-current={view === here.view ? "page" : undefined} aria-label={n ? `${text}, ${n}` : text}>
-                      <Icon />
-                      <span className={label(rail)}>{text}</span>
-                      {n > 0 && <span className={cn("tabular-nums", rail ? "absolute top-0.5 right-1 text-[10px]" : "text-xs", view === "failed" ? "font-semibold text-destructive" : "text-muted-foreground")}>{n > 99 ? "99+" : n}</span>}
-                    </Link>
+        <SidebarContent className="px-3">
+          <nav aria-label="Main" className="relative mt-1.5">
+            <span aria-hidden className={cn("absolute inset-x-0 top-0 h-11 rounded-[10px] border bg-sidebar-accent transition-[translate,opacity] duration-350 ease-fluid", at < 0 && "opacity-0")} style={{ translate: `0 ${Math.max(0, at) * 48}px` }} />
+            <SidebarMenu className="gap-1">
+              {NAV.map(([view, text, Icon]) => {
+                const n = counts[view] ?? 0;
+                return (
+                  <SidebarMenuItem key={view}>
+                    <SidebarMenuButton asChild tooltip={text} className={cn(ROW, view === here.view && "font-semibold hover:bg-transparent")}>
+                      <Link to={pathFor(view, inbox?.id)} aria-current={view === here.view ? "page" : undefined} aria-label={n ? `${text}, ${n}` : text}>
+                        <Icon />
+                        <span className={label(rail)}>{text}</span>
+                        {n > 0 && <span className={cn("tabular-nums", rail ? "absolute top-0.5 right-1 text-[10px]" : "text-xs", view === "failed" ? "font-semibold text-destructive" : "text-muted-foreground")}>{n > 99 ? "99+" : n}</span>}
+                      </Link>
+                    </SidebarMenuButton>
+                  </SidebarMenuItem>
+                );
+              })}
+            </SidebarMenu>
+          </nav>
+
+          <div className={cn("grid transition-[grid-template-rows,opacity,visibility] duration-350 ease-fluid", inbox ? "grid-rows-[1fr]" : "invisible grid-rows-[0fr] opacity-0")}>
+            <div className="min-h-0 overflow-hidden">
+              <div className="mx-1 my-2 h-px bg-sidebar-border" />
+              <SidebarMenu>
+                <SidebarMenuItem>
+                  <SidebarMenuButton asChild tooltip="Inbox settings" className={cn(ROW, pathname.startsWith("/inboxes/") && "bg-sidebar-accent font-semibold")}>
+                    <Link to={inbox ? `/inboxes/${inbox.id}` : "/mail"}><SlidersHorizontal /><span className={label(rail)}>Inbox settings</span></Link>
                   </SidebarMenuButton>
                 </SidebarMenuItem>
-              );
-            })}
-          </SidebarMenu>
-        </nav>
-
-        <div className={cn("grid transition-[grid-template-rows,opacity,visibility] duration-350 ease-fluid", inbox ? "grid-rows-[1fr]" : "invisible grid-rows-[0fr] opacity-0")}>
-          <div className="min-h-0 overflow-hidden">
-            <div className="mx-1 my-2 h-px bg-sidebar-border" />
-            <SidebarMenu>
-              <SidebarMenuItem>
-                <SidebarMenuButton asChild tooltip="Inbox settings" className={cn(ROW, pathname.startsWith("/inboxes/") && "bg-sidebar-accent font-semibold")}>
-                  <Link to={inbox ? `/inboxes/${inbox.id}` : "/mail"}><SlidersHorizontal /><span className={label(rail)}>Inbox settings</span></Link>
-                </SidebarMenuButton>
-              </SidebarMenuItem>
-            </SidebarMenu>
+              </SidebarMenu>
+            </div>
           </div>
-        </div>
-      </SidebarContent>
+        </SidebarContent>
 
-      <SidebarFooter className="gap-1.5 border-t p-3">
-        <div className={cn("flex items-center gap-2.5 overflow-hidden", rail ? "px-0.5" : "px-1")}>
-          <Identicon seed={session?.email ?? window.location.host} className="size-10" />
-          <span className={cn("flex min-w-0 flex-col whitespace-nowrap transition-opacity duration-250", rail && "opacity-0")}>
-            <span className="truncate font-semibold" title={who}>{who}</span>
-            <span className="truncate text-xs text-muted-foreground">{whoSub}</span>
-          </span>
-        </div>
-        <div className={cn("flex gap-1.5", rail && "flex-col")}>
-          <Button asChild variant="outline" className={cn("h-11 rounded-[10px] text-[13px]", rail ? "w-full px-0" : "min-w-0 flex-1", settings && "bg-muted font-semibold")}>
-            <Link to="/settings" aria-label="Account settings" title="Account settings">{rail ? <Settings /> : "Account settings"}</Link>
-          </Button>
-          {(session?.mode === "password" || session?.mode === "accounts") && (
-            <Button variant="outline" className={cn("h-11 shrink-0 rounded-[10px]", rail ? "w-full px-0" : "w-11")} onClick={logout} aria-label="Sign out" title="Sign out"><LogOut /></Button>
-          )}
-        </div>
-      </SidebarFooter>
+        <SidebarFooter className="gap-1.5 border-t p-3">
+          <div className={cn("flex items-center gap-2.5 overflow-hidden", rail ? "px-0.5" : "px-1")}>
+            <Identicon seed={session?.email ?? window.location.host} className="size-10" />
+            <span className={cn("flex min-w-0 flex-col whitespace-nowrap transition-opacity duration-250", rail && "opacity-0")}>
+              <span className="truncate font-semibold" title={who}>{who}</span>
+              <span className="truncate text-xs text-muted-foreground">{whoSub}</span>
+            </span>
+          </div>
+          <div className={cn("flex gap-1.5", rail && "flex-col")}>
+            <Button asChild variant="outline" className={cn("h-11 rounded-[10px] text-[13px]", rail ? "w-full px-0" : "min-w-0 flex-1", settings && "bg-muted font-semibold")}>
+              <Link to="/settings" aria-label="Account settings" title="Account settings">{rail ? <Settings /> : "Account settings"}</Link>
+            </Button>
+            {(session?.mode === "password" || session?.mode === "accounts") && (
+              <Button variant="outline" className={cn("h-11 shrink-0 rounded-[10px]", rail ? "w-full px-0" : "w-11")} onClick={logout} aria-label="Sign out" title="Sign out"><LogOut /></Button>
+            )}
+          </div>
+        </SidebarFooter>
+      </div>
       <SidebarRail />
     </Sidebar>
   );

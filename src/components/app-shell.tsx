@@ -1,6 +1,6 @@
 import { Suspense } from "react";
 import { Outlet, useLocation } from "react-router-dom";
-import { Menu } from "lucide-react";
+import { Loader2, Menu } from "lucide-react";
 import { SidebarInset, SidebarProvider, useSidebar } from "@/components/ui/sidebar";
 import { Button } from "@/components/ui/button";
 import { AppSidebar, BRAND } from "@/components/app-sidebar";
@@ -35,15 +35,22 @@ export function AppShell() {
   const mail = pathname.startsWith("/mail");
   // Account settings has a column of its own beside the page, so it lays itself out edge to edge.
   const bare = pathname.startsWith("/settings");
+  // A boundary for each part of the dashboard (the mail views are one), so that a part still downloading shows as
+  // loading straight away instead of leaving the last page up.
+  const page = (
+    <Suspense key={pathname.split("/")[1]} fallback={<div className="grid min-h-60 place-items-center"><Loader2 className="size-6 animate-spin text-muted-foreground" /></div>}>
+      <Outlet />
+    </Suspense>
+  );
   return (
     <SidebarProvider defaultOpen={sidebarOpen()} style={{ "--sidebar-width": "15.5rem", "--sidebar-width-icon": "4.3125rem" } as React.CSSProperties}>
       <AppSidebar />
       <SidebarInset className={cn("min-w-0", mail && "h-svh overflow-hidden")}>
         <PhoneBar />
         {mail
-          ? <div className="min-h-0 flex-1"><Suspense><Outlet /></Suspense></div>
-          : bare ? <div className="flex min-w-0 flex-1 flex-col"><Suspense><Outlet /></Suspense></div>
-          : <div className="mx-auto w-full max-w-6xl flex-1 space-y-5 p-4 md:p-7"><Suspense><Outlet /></Suspense></div>}
+          ? <div className="min-h-0 flex-1">{page}</div>
+          : bare ? <div className="flex min-w-0 flex-1 flex-col">{page}</div>
+          : <div className="mx-auto w-full max-w-6xl flex-1 space-y-5 p-4 md:p-7">{page}</div>}
       </SidebarInset>
     </SidebarProvider>
   );
