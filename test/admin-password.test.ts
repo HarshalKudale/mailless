@@ -107,3 +107,74 @@ describe("the ADMIN_PASSWORD secret", () => {
     expect((await authState({ ADMIN_PASSWORD: SECRET, EXTENSION: {} } as unknown as Env)).mode).toBe("accounts");
   });
 });
+
+describe("forgot password", () => {
+  const recover = (w: Awaited<ReturnType<typeof dashboard>>, body: unknown) => w.post("/recover", body);
+  const saved = async (extra: Partial<Env> = {}) => {
+    const w = await dashboard();
+    const cookie = await w.setUp();
+    Object.assign(w.env, extra);
+    return { ...w, cookie, hash: () => getSetting(w.env, "admin_password_hash") };
+  };
+
+  it("signs in with the secret alone, leaving the saved password as it was", async () => {
+    const w = await saved({ ADMIN_PASSWORD: SECRET });
+    const before = await w.hash();
+    const r = await recover(w, { admin_password: SECRET });
+    expect(r.status).toBe(200);
+    expect(await w.signedIn(w.cookieOf(r))).toBe(true);
+    expect(await w.hash()).toBe(before);
+    expect((await w.post("/login", { password: SAVED })).status).toBe(200);
+  });
+
+  it("saves a new password, signing out everyone else", async () => {
+    const w = await saved({ ADMIN_PASSWORD: SECRET });
+    const old = await w.signIn(SAVED);
+    const r = await recover(w, { admin_password: SECRET, password: NEXT });
+    expect(r.status).toBe(200);
+    expect(await w.signedIn(w.cookieOf(r))).toBe(true);
+    expect(await w.signedIn(old)).toBe(false);
+    expect((await w.post("/login", { password: SAVED })).status).toBe(401);
+    expect((await w.post("/login", { password: NEXT })).status).toBe(200);
+  });
+
+  it("takes only the secret: not the saved password, a guess, or anything when there is no secret", async () => {
+    const w = await saved({ ADMIN_PASSWORD: SECRET });
+    const before = await w.hash();
+    for (const admin_password of [SAVED, "neither-of-the-two", ""]) {
+      const r = await recover(w, { admin_password, password: NEXT });
+      expect(r.status).toBe(401);
+      expect(r.headers.get("set-cookie")).toBeNull();
+    }
+    for (const unusable of [undefined, "short"]) {
+      w.env.ADMIN_PASSWORD = unusable;
+      expect((await recover(w, { admin_password: unusable ?? "", password: NEXT })).status).toBe(401);
+    }
+    expect(await w.hash()).toBe(before);
+  });
+
+  it("holds a new password to the usual rules, and changes nothing when it fails them", async () => {
+    const w = await saved({ ADMIN_PASSWORD: SECRET });
+    const before = await w.hash();
+    for (const password of ["short", "password-password", SECRET]) {
+      const r = await recover(w, { admin_password: SECRET, password });
+      expect(r.status).toBe(400);
+      expect(((await r.json()) as { error: { field: string } }).error.field).toBe("password");
+      expect(r.headers.get("set-cookie")).toBeNull();
+    }
+    expect(await w.hash()).toBe(before);
+  });
+
+  it("shares the sign-in limit on guesses", async () => {
+    const w = await saved({ ADMIN_PASSWORD: SECRET });
+    for (let n = 0; n < 10; n++) await w.post("/login", { password: "a-wrong-guess-here" });
+    expect((await recover(w, { admin_password: SECRET })).status).toBe(429);
+  });
+
+  it("is only for dashboards that sign in with a password", async () => {
+    const unclaimed = await dashboard();
+    expect((await unclaimed.post("/recover", { admin_password: SECRET })).status).toBe(400);
+    const access = await dashboard({ ADMIN_PASSWORD: SECRET, ACCESS_TEAM_DOMAIN: "a.cloudflareaccess.com", ACCESS_AUD: "aud" });
+    expect((await access.post("/recover", { admin_password: SECRET })).status).toBe(400);
+  });
+});

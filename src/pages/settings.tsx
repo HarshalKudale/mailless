@@ -10,7 +10,6 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Skeleton } from "@/components/ui/skeleton";
 import { PageHeader } from "@/components/page-header";
 import { api, useApiMutation, useInstanceSoon } from "@/lib/api";
-import { ChangePasswordCard } from "@/components/change-password-card";
 import { CloudflareConnect } from "@/components/cloudflare-connect";
 import { useUiExtension, type PlanProps } from "@/lib/extension";
 import { UsageCard } from "@/components/usage-card";
@@ -117,13 +116,10 @@ export default function SettingsPage() {
               <CardHeader><CardTitle className="flex items-center gap-2 text-base">Sign-in <Badge>Cloudflare Access</Badge></CardTitle><CardDescription>This dashboard is protected by Cloudflare Access, so password sign-in is turned off.</CardDescription></CardHeader>
             </Card>
           ) : (
-            <>
-              <Card>
-                <CardHeader><CardTitle className="flex items-center gap-2 text-base">Sign-in <Badge variant="secondary">Password</Badge></CardTitle><CardDescription>{i.admin_password === "set" ? <>You can sign in with your saved password or with the <code>ADMIN_PASSWORD</code> secret on your Worker.</> : <>You sign in with a password. If you forget it, set an <code>ADMIN_PASSWORD</code> secret on your Worker and sign in with that.</>} For single sign-on, put the dashboard behind Cloudflare Access (see “Zero Trust” in the README).</CardDescription></CardHeader>
-                {i.admin_password === "ignored" && <CardContent><p className="text-sm text-destructive">Your <code>ADMIN_PASSWORD</code> secret is shorter than 12 characters or looks like a placeholder, so it isn't used.</p></CardContent>}
-              </Card>
-              <ChangePasswordCard />
-            </>
+            <Card>
+              <CardHeader><CardTitle className="flex items-center gap-2 text-base">Sign-in <Badge variant="secondary">Password</Badge></CardTitle><CardDescription>{i.admin_password === "set" ? <>You can sign in with your saved password or with the <code>ADMIN_PASSWORD</code> secret on your Worker.</> : <>You sign in with a password.</>} To change your password, sign out and choose “Forgot password?”. For single sign-on, put the dashboard behind Cloudflare Access (see “Zero Trust” in the README).</CardDescription></CardHeader>
+              {i.admin_password === "ignored" && <CardContent><p className="text-sm text-destructive">Your <code>ADMIN_PASSWORD</code> secret is shorter than 12 characters or looks like a placeholder, so it isn't used.</p></CardContent>}
+            </Card>
           )}
         </TabsContent>
 
