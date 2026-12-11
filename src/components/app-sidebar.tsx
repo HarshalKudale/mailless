@@ -1,6 +1,6 @@
 import { useEffect } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { AlertTriangle, BarChart3, ChevronsUpDown, Inbox, LogOut, PanelLeftClose, PanelLeftOpen, Plus, Settings, ShieldAlert, SlidersHorizontal, Star, X, type LucideIcon } from "lucide-react";
 import { Sidebar, SidebarContent, SidebarFooter, SidebarHeader, SidebarMenu, SidebarMenuButton, SidebarMenuItem, SidebarRail, useSidebar } from "@/components/ui/sidebar";
 import { Button } from "@/components/ui/button";
@@ -10,6 +10,7 @@ import { InboxDot, inboxHue } from "@/components/inbox-dot";
 import { api, useInboxes, useSession } from "@/lib/api";
 import { kindMeta } from "@/lib/kinds";
 import { pathFor, readPath, type View } from "@/lib/scope";
+import { useSignOut } from "@/lib/session";
 import { cn } from "@/lib/utils";
 import type { InboxWithStats, InstanceInfo } from "@shared/types";
 
@@ -66,7 +67,7 @@ function Switcher({ inboxes, inbox, rail, onPick }: { inboxes: InboxWithStats[];
 export function AppSidebar() {
   const { data: session } = useSession();
   const { data } = useInboxes();
-  const qc = useQueryClient();
+  const logout = useSignOut();
   const navigate = useNavigate();
   const { pathname } = useLocation();
   const { state, isMobile, setOpenMobile, toggleSidebar } = useSidebar();
@@ -90,12 +91,6 @@ export function AppSidebar() {
     else if (pathname.startsWith("/inboxes/")) navigate(id ? `/inboxes/${id}` : "/mail");
     else navigate(pathFor("messages", id));
   };
-  const logout = async () => {
-    await api("/logout", { method: "POST", body: {} }).catch(() => {});
-    qc.clear();
-    window.location.assign("/"); // full reload: guarantees no signed-in state survives
-  };
-
   const plan = instance.data?.instance.usage?.name;
   const who = session?.email ?? (session?.mode === "access" ? "Cloudflare Access" : "Owner");
   const whoSub = session?.mode === "accounts" ? (plan ? `${plan[0].toUpperCase()}${plan.slice(1)} plan` : " ") : `${window.location.host} · v${session?.version}`;

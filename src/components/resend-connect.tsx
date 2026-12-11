@@ -1,55 +1,45 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useNavigate } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
-import { AlertTriangle, ArrowRight, CheckCircle2, ExternalLink, Globe, Loader2, Unplug } from "lucide-react";
+import { AlertTriangle, ArrowRight, ExternalLink, Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { About, ConnectorHead, Panel, Row, settingsButton, settingsField } from "@/components/settings-panel";
 import { api, ApiError, useApiMutation, useInstanceSoon, useResendDomains } from "@/lib/api";
-import type { ResendDomain } from "@shared/types";
+import { cn } from "@/lib/utils";
 
 const KEYS_PAGE = "https://resend.com/api-keys";
 /** Resend keys are "re_" plus about thirty characters, so the check starts by itself once that much is pasted. */
 const looksWhole = (k: string) => k.startsWith("re_") && k.length >= 30;
 
-function Domains({ list, readable }: { list: ResendDomain[]; readable: boolean }) {
-  if (!readable) return <p className="text-sm text-muted-foreground">This key can only send email, so MailLess can't list your domains. You'll type the sender domain when you set up an inbox, which works fine.</p>;
-  if (list.length === 0) return <p className="text-sm text-muted-foreground">No domains yet. Add and verify one in <a className="underline underline-offset-4" href="https://resend.com/domains" target="_blank" rel="noreferrer">Resend</a>; you can only send from verified domains.</p>;
+function SendingDomains() {
+  const { data, isLoading, error } = useResendDomains();
+  const list = data?.domains ?? [];
+  const note = isLoading ? "Loading…"
+    : error ? <span className="text-destructive">{(error as Error).message}</span>
+    : !data?.domains_readable ? "This key can only send email, so MailLess can't list your domains. You'll type the sender domain when you set up an inbox."
+    : list.length === 0 ? <>No domains yet. Add and verify one in <a className="underline underline-offset-4" href="https://resend.com/domains" target="_blank" rel="noreferrer">Resend</a>.</>
+    : "You can only send from verified ones.";
   return (
-    <div className="flex flex-wrap gap-1.5">
-      {list.map((d) => <span key={d.name} className="rounded-md border bg-muted px-2 py-0.5 text-xs font-medium">{d.name}{!d.verified && <span className="ml-1 text-amber-600 dark:text-amber-400">not verified</span>}</span>)}
-    </div>
+    <Row>
+      <About title="Sending domains" className="flex-[1_1_14rem]">{note}</About>
+      {list.length > 0 && (
+        <div className="flex flex-wrap gap-2">
+          {list.map((d) => <code key={d.name} className={cn("rounded-lg border px-2.5 py-1 font-mono text-[12.5px]", !d.verified && "border-dashed text-muted-foreground")}>{d.name}{!d.verified && ", not verified"}</code>)}
+        </div>
+      )}
+    </Row>
   );
 }
 
-function Connected({ returnTo, onChange }: { returnTo: string | null; onChange: () => void }) {
-  const navigate = useNavigate();
-  const { data: instance } = useInstanceSoon();
-  const domains = useResendDomains();
-  const disconnect = useApiMutation(() => api("/resend/key", { method: "DELETE" }), [["instance"], ["resend-domains"]]);
-  const fromEnv = instance?.instance.resend.source === "env";
+function Step({ n, title, text, children }: { n: number; title: ReactNode; text?: string; children?: ReactNode }) {
   return (
-    <div className="space-y-4">
-      <div className="flex items-center gap-2 text-sm"><CheckCircle2 className="size-5 text-emerald-500" /><span className="font-medium">Connected</span></div>
-      <div className="flex gap-4 rounded-xl border p-4">
-        <Globe className="mt-0.5 size-5 shrink-0 text-primary" />
-        <div className="min-w-0 flex-1 space-y-2"><div className="font-medium">Sending domains</div>
-          {domains.isLoading ? <div className="text-sm text-muted-foreground">Loading…</div>
-            : domains.error ? <div className="text-sm text-destructive">{(domains.error as Error).message}</div>
-            : <Domains list={domains.data?.domains ?? []} readable={!!domains.data?.domains_readable} />}
-        </div>
-      </div>
-      <div className="flex flex-wrap gap-2">
-        {returnTo && <Button onClick={() => navigate(returnTo)}>Continue <ArrowRight /></Button>}
-        {!fromEnv && <Button variant="outline" onClick={onChange}>Use a different key</Button>}
-        {!fromEnv && (
-          <Button variant="outline" disabled={disconnect.isPending} onClick={async () => { try { await disconnect.mutateAsync(undefined as never); toast.success("Disconnected"); } catch (e) { toast.error((e as Error).message); } }}>
-            {disconnect.isPending ? <Loader2 className="animate-spin" /> : <Unplug />} Disconnect
-          </Button>
-        )}
-      </div>
-      {fromEnv && <p className="text-xs text-muted-foreground">This key comes from the <code>RESEND_API_KEY</code> Worker secret, so it can only be changed there.</p>}
-    </div>
+    <Row className="justify-start">
+      <span aria-hidden className="grid size-[30px] shrink-0 place-items-center rounded-full bg-foreground font-bold text-card">{n}</span>
+      <div className="flex-[1_1_9rem]"><div className="font-semibold">{title}</div>{text && <div className="text-muted-foreground">{text}</div>}</div>
+      {children}
+    </Row>
   );
 }
 
@@ -62,13 +52,14 @@ export function ResendConnect({ returnTo }: { returnTo: string | null }) {
   const qc = useQueryClient();
   const { data: instance } = useInstanceSoon();
   const connected = !!instance?.instance.resend.configured;
+  const fromEnv = instance?.instance.resend.source === "env";
   const [replacing, setReplacing] = useState(false);
-  const [opened, setOpened] = useState(false);
   const [key, setKey] = useState("");
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const run = useRef(0);
+  const disconnect = useApiMutation(() => api("/resend/key", { method: "DELETE" }), [["instance"], ["resend-domains"]]);
 
   const submit = async (value: string) => {
     const k = value.trim();
@@ -78,8 +69,10 @@ export function ResendConnect({ returnTo }: { returnTo: string | null }) {
     try {
       await api("/resend/key", { method: "PUT", body: { key: k } });
       if (run.current !== id) return;
-      setKey(""); setDone(true);
+      setKey(""); setDone(!!returnTo);
       await Promise.all(["instance", "resend-domains"].map((x) => qc.invalidateQueries({ queryKey: [x] })));
+      setReplacing(false);
+      if (!returnTo) toast.success("Connected");
     } catch (e) {
       if (run.current === id) setError(e instanceof ApiError ? e.message : (e as Error).message);
     } finally { if (run.current === id) setBusy(false); }
@@ -97,47 +90,55 @@ export function ResendConnect({ returnTo }: { returnTo: string | null }) {
     return () => clearTimeout(t);
   }, [done, returnTo, navigate]);
 
-  if (done) {
-    return (
-      <div className="flex flex-wrap items-center gap-3 rounded-xl border border-emerald-500/40 bg-emerald-500/5 p-4">
-        <CheckCircle2 className="size-5 text-emerald-500" />
-        <div className="min-w-0 flex-1 font-medium">{returnTo ? "Connected. Taking you back…" : "Connected."}</div>
-        {returnTo && <Button size="sm" onClick={() => navigate(returnTo)}>Go now <ArrowRight /></Button>}
-      </div>
-    );
-  }
-  if (connected && !replacing) return <Connected returnTo={returnTo} onChange={() => { setReplacing(true); setOpened(true); }} />;
-
+  const showConnected = done || (connected && !replacing);
   return (
-    <div className="space-y-5">
-      {instance?.instance.resend.unreadable && <div className="rounded-lg border border-amber-500/40 bg-amber-500/5 p-3 text-sm">The saved key can't be read any more. Create a new one.</div>}
-      <ol className="space-y-2 text-sm">
-        {["Click Create API key. Resend opens in a new tab.", "Name it, choose Full access (so MailLess can list your domains) or Sending access, and create it.", "Copy the key and paste it here."].map((t, i) => (
-          <li key={t} className="flex items-start gap-3"><span className="flex size-6 shrink-0 items-center justify-center rounded-full bg-muted text-xs font-semibold">{i + 1}</span><span className="pt-0.5">{t}</span></li>
-        ))}
-      </ol>
-      {!opened ? (
-        <div className="flex flex-wrap items-center gap-3">
-          <Button asChild size="lg"><a href={KEYS_PAGE} target="_blank" rel="noreferrer" onClick={() => setOpened(true)}>Create API key on Resend <ExternalLink /></a></Button>
-          <button type="button" className="text-sm text-muted-foreground underline underline-offset-4 hover:text-foreground" onClick={() => setOpened(true)}>I already have a key</button>
-        </div>
-      ) : (
-        <div className="space-y-2 animate-in fade-in-0 slide-in-from-bottom-1 duration-300">
-          <label htmlFor="resend-key" className="text-sm font-medium">Paste your API key</label>
-          <div className="relative">
-            <Input id="resend-key" type="password" autoFocus autoComplete="off" spellCheck={false} placeholder="re_…" className="h-11 font-mono" aria-invalid={!!error}
-              value={key} disabled={busy} onChange={(e) => { setKey(e.target.value); setError(null); }}
-              onPaste={(e) => { const t = e.clipboardData.getData("text").trim(); if (looksWhole(t)) { e.preventDefault(); setKey(t); void submit(t); } }}
-              onKeyDown={(e) => { if (e.key === "Enter") void submit(key); }} />
-            {busy && <Loader2 className="absolute right-3 top-3 size-5 animate-spin text-primary" />}
-          </div>
-          {error && <p className="flex items-center gap-1.5 text-sm text-destructive"><AlertTriangle className="size-4" />{error}</p>}
-          <p className="text-sm text-muted-foreground">
-            Closed the Resend tab? <a className="inline-flex items-center gap-1 font-medium text-foreground underline underline-offset-4" href={KEYS_PAGE} target="_blank" rel="noreferrer">Create API key <ExternalLink className="size-3" /></a>
-          </p>
-          <p className="text-xs text-muted-foreground">Your key is stored encrypted and never shown again.</p>
-        </div>
-      )}
-    </div>
+    <>
+      <Panel>
+        <ConnectorHead mark="Re" name="Resend" connected={showConnected || connected} status={done ? (returnTo ? "Connected. Taking you back…" : "Connected") : connected ? "Connected" : "Not connected"}>
+          {showConnected && (
+            <>
+              {returnTo && <Button className={settingsButton} onClick={() => navigate(returnTo)}>Continue <ArrowRight /></Button>}
+              {!fromEnv && <Button variant="outline" className={settingsButton} onClick={() => { setDone(false); setReplacing(true); }}>Use a different key</Button>}
+              {!fromEnv && (
+                <Button variant="outline" className={settingsButton} disabled={disconnect.isPending} onClick={async () => { try { await disconnect.mutateAsync(undefined as never); setDone(false); toast.success("Disconnected"); } catch (e) { toast.error((e as Error).message); } }}>
+                  {disconnect.isPending && <Loader2 className="animate-spin" />} Disconnect
+                </Button>
+              )}
+            </>
+          )}
+          {!showConnected && connected && <Button variant="outline" className={settingsButton} onClick={() => { run.current++; setReplacing(false); setBusy(false); setError(null); setKey(""); }}>Cancel</Button>}
+        </ConnectorHead>
+
+        {showConnected ? (
+          <>
+            <SendingDomains />
+            {fromEnv && <Row className="bg-muted/60 text-muted-foreground"><p>This key comes from the <code className="font-mono text-[13px]">RESEND_API_KEY</code> Worker secret, so it can only be changed there.</p></Row>}
+          </>
+        ) : (
+          <>
+            {instance?.instance.resend.unreadable && <Row className="bg-amber-500/10"><p>The saved key can't be read any more. Create a new one.</p></Row>}
+            <Step n={1} title="Create an API key" text="Resend opens in a new tab.">
+              <Button asChild variant="outline" className={settingsButton}><a href={KEYS_PAGE} target="_blank" rel="noreferrer">Create API key on Resend <ExternalLink /></a></Button>
+            </Step>
+            <Step n={2} title="Choose its access" text="Full access lets MailLess list your domains. Sending access works too." />
+            <form onSubmit={(e) => { e.preventDefault(); void submit(key); }}>
+              <Step n={3} title={<label htmlFor="resend-key">Paste it here</label>}>
+                <Input id="resend-key" type="password" required autoComplete="off" spellCheck={false} placeholder="re_…" aria-invalid={!!error} className={cn(settingsField, "flex-[3_1_16rem] font-mono")}
+                  value={key} disabled={busy} onChange={(e) => { setKey(e.target.value); setError(null); }}
+                  onPaste={(e) => { const t = e.clipboardData.getData("text").trim(); if (looksWhole(t)) { e.preventDefault(); setKey(t); void submit(t); } }} />
+                <Button type="submit" className={settingsButton} disabled={busy}>{busy && <Loader2 className="animate-spin" />} Connect</Button>
+                {error && <p role="alert" className="flex w-full items-center gap-1.5 text-destructive"><AlertTriangle className="size-4 shrink-0" />{error}</p>}
+              </Step>
+            </form>
+            <Row className="bg-muted/60 text-muted-foreground"><p>Your key is stored encrypted and never shown again.</p></Row>
+          </>
+        )}
+      </Panel>
+      <Panel>
+        <Row>
+          <About title="When to use Resend">It sends to any address from a domain you've verified with them, so there are no addresses to confirm one by one. Each inbox chooses which connector sends its copies.</About>
+        </Row>
+      </Panel>
+    </>
   );
 }

@@ -255,6 +255,8 @@ export interface InstanceInfo {
   admin_password?: "set" | "ignored" | null;
   /** With accounts only. */
   usage?: PlanUsage;
+  /** With accounts: why messages can't be exported, when the account may not. */
+  export_refused?: string;
   /** Where large messages go, and how large one may be. `r2_available`: self-hosted with a bucket bound. */
   storage: { r2_available: boolean; r2_enabled: boolean; max_message_bytes: number };
   base_url: string;

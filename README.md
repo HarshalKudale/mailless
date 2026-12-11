@@ -97,7 +97,7 @@ Each message is stored **once**: the request body as it arrived, and its headers
 - **Each message is laid out for what it is.** A website form shows who wrote, their message and the other fields. A GitHub event gets a title ("Issue opened: #12 …"), the repository, labels, the text and a link. Nested JSON from anything else opens as a tree, with the raw JSON one click away. Links are never clickable in Spam.
 - **Tabs:** Inbox, Unread, All, Archived and Spam. **Archive** takes a message out of the inbox without deleting it; retention still applies.
 - **Select messages** in the list (hover the avatar for a checkbox) to mark them read or unread, archive or delete them in bulk.
-- **Export** to CSV or JSON from an inbox's **Settings** tab, or everything from **Account settings → General**. The CSV has one column per field ever posted, opens in a spreadsheet, and cells that start with `=`, `+`, `-` or `@` get a leading `'` so a stranger's text can't run as a formula. The file contains no keys, tokens, secrets or posting addresses. It is built in your browser, so a large export costs the Worker almost nothing.
+- **Export** to CSV or JSON from an inbox's **Settings** tab, or everything from **Account settings → Data export**. The CSV has one column per field ever posted, opens in a spreadsheet, and cells that start with `=`, `+`, `-` or `@` get a leading `'` so a stranger's text can't run as a formula. The file contains no keys, tokens, secrets or posting addresses. It is built in your browser, so a large export costs the Worker almost nothing.
 - **Read over REST.** Create a **read key** on an inbox (its **Connect** tab) and a script can use the inbox as a queue:
 
   ```bash
@@ -157,7 +157,7 @@ Turn it on per inbox, under *Inbox settings → Relay → Email*. Choose who sen
 
 #### Cloudflare plan
 
-**Which plan are you on?** Under *Account settings → Cloudflare → Your Cloudflare plan* you can pick *Automatic*, *Workers Free* or *Workers Paid*. Automatic asks Cloudflare what the connected account is on; Cloudflare doesn't document a stable way to read that, so it is a best-effort hint, and when it can't tell, MailLess assumes Free (the cautious side: it only costs a verification step). Your choice always wins. If a send is refused because an address isn't verified, the message shows what to fix and you can retry from the message.
+**Which plan are you on?** Under *Account settings → Cloudflare → Your Cloudflare Workers plan* you can pick *Automatic*, *Workers Free* or *Workers Paid*. Automatic asks Cloudflare what the connected account is on; Cloudflare doesn't document a stable way to read that, so it is a best-effort hint, and when it can't tell, MailLess assumes Free (the cautious side: it only costs a verification step). Your choice always wins. If a send is refused because an address isn't verified, the message shows what to fix and you can retry from the message.
 
 > Free plan: sends to verified destination addresses are free and don't count against Email Sending quotas. Sending to *any other* recipient needs Workers Paid.
 
@@ -171,7 +171,7 @@ Optional. By default messages live in D1. If your Cloudflare account has R2, ser
 
 1. `npx wrangler r2 bucket create mailless-messages`
 2. In `wrangler.jsonc`, take the comment marks off the `r2_buckets` line, then commit and push (or `npm run deploy`).
-3. Switch it on under *Account settings → General → Large messages*.
+3. Switch it on under *Account settings → Inbox defaults → Large messages*.
 4. Raise **Max length per field** on inboxes that should take long text (new webhook inboxes start high enough).
 
 Website forms stay at 64 KB. Deleting messages also deletes their objects, within a minute. Removing the binding later leaves those messages unreadable until it is back. Reading a 1 MB message takes more CPU than the Workers Free plan's 10 ms may allow.

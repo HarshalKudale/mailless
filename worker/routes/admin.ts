@@ -213,12 +213,14 @@ admin.get("/instance", async (c) => {
       /* surfaced by /cloudflare/status */
     }
   }
+  const exportRefused = env.TENANT === undefined ? null : await env.EXTENSION?.refusal?.(env, env.TENANT, "export");
   // One owner chooses whether to use R2. An account gets it, or not, with its limits.
   const storage = { r2_available: !!env.BUCKET && env.TENANT === undefined, r2_enabled: env.TENANT === undefined && (await getUseR2(env)), max_message_bytes: (await limitsFor(env)).maxBytes };
   const info: InstanceInfo = {
     storage,
     auth_mode: mode === "setup" ? "password" : mode,
     ...(usage ? { usage } : {}),
+    ...(exportRefused ? { export_refused: exportRefused } : {}),
     ...(mode === "password" || mode === "setup" ? { admin_password: adminPassword(env).status } : {}),
     base_url: new URL(c.req.url).origin,
     default_retention_days: usage?.retention_limit_days ? Math.min(usage.retention_limit_days, (await getDefaultRetention(env)) || usage.retention_limit_days) : await getDefaultRetention(env),
