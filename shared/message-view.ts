@@ -1,6 +1,8 @@
 // What kind of message this is, and what is worth saying about it. Used by the dashboard to pick a layout, and by the
 // Worker to give an event a subject.
 
+import { toneOf, type Tone } from "./severity";
+
 export type Fields = [string, string][];
 
 export interface MessageShape {
@@ -57,6 +59,30 @@ function objectFrom(v: unknown): Obj {
 }
 
 const text = (v: unknown): string => (typeof v === "string" || typeof v === "number" ? String(v) : "");
+/** A count GitHub sent, or null when it didn't (or the value was cut short when stored). */
+const count = (v: unknown): number | null => {
+  const n = typeof v === "number" ? v : typeof v === "string" && /^\d+$/.test(v) ? Number(v) : NaN;
+  return Number.isFinite(n) ? n : null;
+};
+const shortSha = (v: unknown) => text(v).slice(0, 7);
+
+/** A commit in a push, as the message page lists it. */
+export interface CommitLine {
+  sha: string;
+  message: string;
+  author: string;
+  /** ISO time, or "". */
+  time: string;
+  /** Files added, changed or removed, or null when GitHub didn't say. */
+  files: number | null;
+}
+
+/** What is worth showing about the event in its own words, beyond the facts. One shape per kind of event. */
+export type GithubSummary =
+  | { kind: "pull_request"; head: string; base: string; author: string; mergedBy: string; additions: number | null; deletions: number | null; files: number | null; commits: number | null; comments: number | null; reviewComments: number | null }
+  | { kind: "push"; branch: string; pusher: string; commits: CommitLine[]; total: number; before: string; after: string }
+  | { kind: "workflow_run"; name: string; conclusion: string; number: number | null; attempt: number | null; seconds: number | null; sha: string; commit: string; trigger: string; actor: string; path: string }
+  | { kind: "comment"; author: string; on: string; title: string; state: string; comments: number | null; reactions: number | null };
 
 export interface GithubView {
   event: string;
@@ -68,6 +94,9 @@ export interface GithubView {
   /** What a person wrote (or the commit messages), as plain text. */
   body: string;
   facts: [string, string][];
+  /** A word for the header badge: "merged", "failure", "success"... */
+  status: { label: string; tone: Tone } | null;
+  summary: GithubSummary | null;
 }
 
 /** Which event this is when no header was recorded, judged by what it contains. */
@@ -164,14 +193,96 @@ export function githubView(m: MessageShape): GithubView {
     ["Labels", labels],
   ];
 
+  const actor = text(objectFrom(d.sender).login);
+  let summary: GithubSummary | null = null;
+  let status: GithubView["status"] = null;
+  if (event === "pull_request" && (head || base || pr.additions !== undefined)) {
+    summary = {
+      kind: "pull_request", head, base, author: text(objectFrom(pr.user).login), mergedBy: text(objectFrom(pr.merged_by).login),
+      additions: count(pr.additions), deletions: count(pr.deletions), files: count(pr.changed_files), commits: count(pr.commits),
+      comments: count(pr.comments), reviewComments: count(pr.review_comments),
+    };
+    if (action === "closed" && String(pr.merged) === "true") status = { label: "merged", tone: "success" };
+  } else if (event === "push" && commits.length) {
+    summary = {
+      kind: "push", branch, pusher: text(objectFrom(d.pusher).name) || actor, total: commits.length, before: shortSha(d.before), after: shortSha(d.after),
+      commits: commits.slice(-20).map((c) => {
+        const author = objectFrom(c.author);
+        const files = ["added", "removed", "modified"].map((k) => c[k]).filter(Array.isArray) as unknown[][];
+        return { sha: shortSha(c.id), message: text(c.message).split("\n")[0], author: text(author.name) || text(author.username), time: text(c.timestamp), files: files.length ? files.reduce((n, f) => n + f.length, 0) : null };
+      }),
+    };
+  } else if (event === "workflow_run" && (run.name || run.conclusion)) {
+    const started = Date.parse(text(run.run_started_at) || text(run.created_at));
+    const ended = Date.parse(text(run.updated_at));
+    const commit = objectFrom(run.head_commit);
+    summary = {
+      kind: "workflow_run", name: text(run.name) || "Workflow", conclusion: text(run.conclusion) || text(run.status), number: count(run.run_number), attempt: count(run.run_attempt),
+      seconds: text(run.status) === "completed" && started && ended >= started ? Math.round((ended - started) / 1000) : null,
+      sha: shortSha(run.head_sha), commit: text(commit.message).split("\n")[0] || text(run.display_title), trigger: text(run.event), actor: text(objectFrom(run.actor).login) || actor, path: text(run.path),
+    };
+    const tone = toneOf(text(run.conclusion));
+    if (tone) status = { label: text(run.conclusion).replace(/_/g, " "), tone };
+  } else if ((event === "issue_comment" || event === "pull_request_review_comment") && comment.body !== undefined) {
+    const reactions = objectFrom(comment.reactions);
+    summary = {
+      kind: "comment", author: text(objectFrom(comment.user).login) || actor, on: `${d.pull_request || "pull_request" in issue ? "pull request" : "issue"}${thing.number ? ` #${text(thing.number)}` : ""}`,
+      title: text(thing.title), state: text(thing.state), comments: count(thing.comments), reactions: count(reactions.total_count),
+    };
+  }
+
   url = url || text(repository.html_url);
   return {
     event,
     title,
-    actor: text(objectFrom(d.sender).login),
+    actor,
     repo,
     url: url.startsWith("https://github.com/") ? url : "",
     body,
     facts: facts.filter(([, v]) => v),
+    status,
+    summary,
   };
+}
+
+/** Top-level values of a JSON message that read on their own: short text, numbers, true or false. */
+export function scalarFacts(data: [string, unknown][], max = 6): [string, string][] {
+  return data
+    .filter(([, v]) => v === null || (typeof v !== "object" && String(v).length <= 80 && !String(v).includes("\n")))
+    .slice(0, max)
+    .map(([k, v]) => [k, v === null ? "null" : String(v)]);
+}
+
+export interface PayloadHit {
+  /** Where the value is, as `commits[0].author.name`. */
+  path: string;
+  value: unknown;
+}
+
+/** Every value whose key or text contains `query` (any case), at any depth, up to `limit`. */
+export function searchPayload(data: unknown, query: string, limit = 60): PayloadHit[] {
+  const q = query.trim().toLowerCase();
+  const hits: PayloadHit[] = [];
+  if (!q) return hits;
+  const walk = (v: unknown, path: string, key: string) => {
+    if (hits.length >= limit) return;
+    if (v && typeof v === "object") {
+      for (const [k, child] of Object.entries(v)) walk(child, Array.isArray(v) ? `${path}[${k}]` : path ? `${path}.${k}` : k, k);
+      return;
+    }
+    if (key.toLowerCase().includes(q) || String(v).toLowerCase().includes(q)) hits.push({ path, value: v });
+  };
+  walk(data, "", "");
+  return hits;
+}
+
+/** How big a payload is: its JSON size in bytes, its top-level keys and every value under them. */
+export function payloadStats(data: unknown): { bytes: number; keys: number; values: number } {
+  let values = 0;
+  const walk = (v: unknown) => {
+    if (v && typeof v === "object") Object.values(v).forEach(walk);
+    else values++;
+  };
+  walk(data);
+  return { bytes: new TextEncoder().encode(JSON.stringify(data)).length, keys: data && typeof data === "object" ? Object.keys(data).length : 0, values };
 }
