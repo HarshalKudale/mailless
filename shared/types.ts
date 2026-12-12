@@ -257,6 +257,8 @@ export interface SessionInfo {
   extension?: Record<string, unknown>;
   /** Without an extension: the phone app can be sent notifications (the `FCM_SERVICE_ACCOUNT` secret is set). */
   push?: true;
+  /** With `push`: the Firebase project to start the phone app with, if the deployment names one (`FCM_CLIENT_CONFIG`). */
+  push_config?: { apiKey: string; appId: string; messagingSenderId: string; projectId: string };
   name?: string;
   authenticated: boolean;
   email?: string;

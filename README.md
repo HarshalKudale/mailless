@@ -157,19 +157,32 @@ and use the same inboxes. Download the APK from its [latest release](https://git
 ### Notifications on your phone (optional)
 
 Your Worker can send the app a notification when a message arrives, and when a relay fails for good, through Firebase Cloud
-Messaging (free). It sends nothing, and the app offers nothing, until both ends share a Firebase project:
+Messaging (free). It sends nothing, and the app offers nothing, until you give it a Firebase project of your own. You don't
+need to build the app: it starts Firebase with the project your Worker names, so the published app works as it is.
 
-1. In the [Firebase console](https://console.firebase.google.com) add an *Android* app with the package name of the app you
-   run, and build the app with that project's `google-services.json` (see the
-   [app's README](https://github.com/HarshalKudale/mailless-app#notifications)). The APKs on its releases page are built with
-   the project of whoever publishes them, so they can only be sent notifications by that project's own Worker.
+1. In the [Firebase console](https://console.firebase.google.com) create a project, and add an *Android* app to it with the
+   package name `com.hkware.mailless`. Skip the SHA-1 and the `google-services.json` download for now.
 2. Under **Project settings → Service accounts**, **Generate new private key**, and keep the whole file as a Worker secret:
 
    ```bash
    npx wrangler secret put FCM_SERVICE_ACCOUNT < the-key.json
    ```
 
-   Then delete the file. Anyone holding it can send notifications to every phone that runs your build.
+   Then delete the file. Anyone holding it can send notifications to every phone that uses your project.
+3. Under **Project settings → General → Your apps**, copy the four values of that Android app (the `google-services.json`
+   has them too: `current_key` is the API key, `mobilesdk_app_id` the app ID, `project_number` the sender ID) as a Worker
+   variable, **`FCM_CLIENT_CONFIG`**:
+
+   ```json
+   {"apiKey": "AIza...", "appId": "1:1234567890:android:abc123", "messagingSenderId": "1234567890", "projectId": "your-project"}
+   ```
+
+   These identify your project to the app and are not secret. The Worker hands them to the app when you connect it;
+   the app saves them, restarts, and from then on uses your project instead of the one it was built with. Signing in to another
+   server, or to MailLess Cloud, switches it back. The `projectId` must be the one of the service account, or they are ignored.
+
+If you build the app yourself instead, you can bake the project in with its own `google-services.json` (see the
+[app's README](https://github.com/HarshalKudale/mailless-app#notifications)), and leave `FCM_CLIENT_CONFIG` out.
 
 The app asks once after you sign in, and in its settings you choose what to hear about, which inboxes, and whether a
 notification shows the sender and subject (that text passes through Google). A phone stops being sent anything when it signs

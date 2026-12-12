@@ -21,7 +21,7 @@ const OTHER = "second-phone-token_0000:APA91b";
 
 interface Pushed { token: string; notification: { title: string; body: string }; data: Record<string, string>; android: { notification: { channel_id: string; tag: string } } }
 
-async function deployment(configured = true, extension?: Extension) {
+async function deployment(configured = true, extension?: Extension, vars: Partial<Env> = {}) {
   const pair = (await crypto.subtle.generateKey({ name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" }, true, ["sign", "verify"])) as CryptoKeyPair;
   const pem = `-----BEGIN PRIVATE KEY-----\n${Buffer.from(await crypto.subtle.exportKey("pkcs8", pair.privateKey)).toString("base64")}\n-----END PRIVATE KEY-----\n`;
   const pushed: Pushed[] = [];
@@ -35,7 +35,7 @@ async function deployment(configured = true, extension?: Extension) {
     return Response.json({ name: "sent" });
   });
   const { d1, raw } = sqliteD1();
-  const env = { DB: d1, EMAIL: { send: vi.fn() }, ...(configured ? { FCM_SERVICE_ACCOUNT: JSON.stringify({ project_id: "ml-test", client_email: "push@ml-test.iam.gserviceaccount.com", private_key: pem }) } : {}), ...(extension ? { EXTENSION: extension } : {}) } as unknown as Env;
+  const env = { DB: d1, EMAIL: { send: vi.fn() }, ...(configured ? { FCM_SERVICE_ACCOUNT: JSON.stringify({ project_id: "ml-test", client_email: "push@ml-test.iam.gserviceaccount.com", private_key: pem }) } : {}), ...(extension ? { EXTENSION: extension } : {}), ...vars } as unknown as Env;
   await ensureSchema(env);
   const { request, as, send } = client(createApp(extension), env);
   const signedUp = await request("/api/admin/setup", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ password: "a-long-random-password" }) });
@@ -60,6 +60,25 @@ describe("push notifications on your own deployment", () => {
       const session = (await (await w.request("/api/admin/session")).json()) as { push?: true };
       expect(session.push).toBe(configured ? true : undefined);
     }
+  });
+
+  it("hand the app the Firebase project to start with, if one is named", async () => {
+    const config = { apiKey: "AIzaSyExample", appId: "1:123456789:android:abc123", messagingSenderId: "123456789", projectId: "ml-test" };
+    const offered = async (vars: Partial<Env>, configured = true) => {
+      const w = await deployment(configured, undefined, vars);
+      return ((await (await w.request("/api/admin/session")).json()) as { push?: true; push_config?: unknown }).push_config;
+    };
+    expect(await offered({ FCM_CLIENT_CONFIG: JSON.stringify(config) })).toEqual(config);
+    // Whitespace from pasting is dropped, other keys are not passed on.
+    expect(await offered({ FCM_CLIENT_CONFIG: JSON.stringify({ ...config, apiKey: ` ${config.apiKey}\n`, extra: "x" }) })).toEqual(config);
+    // Not named, not valid, incomplete, or of another project than the key that sends: nothing is offered.
+    expect(await offered({})).toBeUndefined();
+    expect(await offered({ FCM_CLIENT_CONFIG: "{nope" })).toBeUndefined();
+    expect(await offered({ FCM_CLIENT_CONFIG: JSON.stringify({ ...config, appId: "" }) })).toBeUndefined();
+    expect(await offered({ FCM_CLIENT_CONFIG: JSON.stringify({ ...config, messagingSenderId: 123 }) })).toBeUndefined();
+    expect(await offered({ FCM_CLIENT_CONFIG: JSON.stringify({ ...config, projectId: "someone-else" }) })).toBeUndefined();
+    // Without the service account there is nothing to send with, so nothing to start the app for.
+    expect(await offered({ FCM_CLIENT_CONFIG: JSON.stringify(config) }, false)).toBeUndefined();
   });
 
   it("reach a registered phone when a message arrives", async () => {

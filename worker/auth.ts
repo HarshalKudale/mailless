@@ -7,7 +7,7 @@ import { validateNewPassword, verifyPassword } from "./password";
 import type { SessionInfo } from "../shared/types";
 import { VERSION } from "./env";
 import { scopedEnv } from "./tenant";
-import { canPush } from "./fcm";
+import { canPush, clientConfig } from "./fcm";
 
 const COOKIE = "cmfr_session";
 const SESSION_TTL_S = 60 * 60 * 24 * 7;
@@ -190,7 +190,10 @@ export async function verifyAccessJwt(env: Env, token: string): Promise<{ email?
 // ---- unified entry points ------------------------------------------------------------------
 
 /** Tells the phone app whether this deployment can send it notifications. */
-const pushInfo = (env: Env): { push?: true } => (canPush(env) ? { push: true } : {});
+const pushInfo = (env: Env): Pick<SessionInfo, "push" | "push_config"> => {
+  const config = clientConfig(env);
+  return canPush(env) ? { push: true, ...(config ? { push_config: config } : {}) } : {};
+};
 
 export async function currentSession(c: Context<{ Bindings: Env }>): Promise<SessionInfo> {
   const state = await authState(c.env);

@@ -18,6 +18,26 @@ export function serviceAccount(env: Pick<Env, "FCM_SERVICE_ACCOUNT">): ServiceAc
 
 export const canPush = (env: Pick<Env, "FCM_SERVICE_ACCOUNT">): boolean => serviceAccount(env) !== null;
 
+/** What an app needs to start Firebase: the four values of an Android app in the Firebase console. None of it is secret. */
+export interface ClientConfig { apiKey: string; appId: string; messagingSenderId: string; projectId: string }
+
+/**
+ * The `FCM_CLIENT_CONFIG` variable, which lets an app that was built with another Firebase project (or none) use this one.
+ * Only offered together with a service account of the same project: a token from one project is no use to another.
+ */
+export function clientConfig(env: Pick<Env, "FCM_SERVICE_ACCOUNT" | "FCM_CLIENT_CONFIG">): ClientConfig | null {
+  const account = serviceAccount(env);
+  if (!account || !env.FCM_CLIENT_CONFIG) return null;
+  try {
+    const c = JSON.parse(env.FCM_CLIENT_CONFIG) as Record<string, unknown>;
+    const [apiKey, appId, messagingSenderId, projectId] = ["apiKey", "appId", "messagingSenderId", "projectId"].map((k) => (typeof c[k] === "string" ? (c[k] as string).trim() : ""));
+    if (!apiKey || !appId || !messagingSenderId || projectId !== account.project_id) return null;
+    return { apiKey, appId, messagingSenderId, projectId };
+  } catch {
+    return null;
+  }
+}
+
 const base64url = (data: ArrayBuffer | string) =>
   btoa(typeof data === "string" ? data : String.fromCharCode(...new Uint8Array(data))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 
