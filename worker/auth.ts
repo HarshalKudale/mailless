@@ -7,6 +7,7 @@ import { validateNewPassword, verifyPassword } from "./password";
 import type { SessionInfo } from "../shared/types";
 import { VERSION } from "./env";
 import { scopedEnv } from "./tenant";
+import { canPush, clientConfig } from "./fcm";
 
 const COOKIE = "cmfr_session";
 const SESSION_TTL_S = 60 * 60 * 24 * 7;
@@ -101,6 +102,8 @@ export async function issueSession(c: Context<{ Bindings: Env }>): Promise<void>
 /** Ends every dashboard session on every device, and keeps this one signed in. Password mode only. */
 export async function endAllSessions(c: Context<{ Bindings: Env }>): Promise<void> {
   await setSetting(c.env, EPOCH_KEY, crypto.randomUUID());
+  // Phones that were signed in were signed out with it: they register again when they sign in.
+  await c.env.DB.prepare("DELETE FROM phone_devices").run();
   await issueSession(c);
 }
 
@@ -186,6 +189,12 @@ export async function verifyAccessJwt(env: Env, token: string): Promise<{ email?
 
 // ---- unified entry points ------------------------------------------------------------------
 
+/** Tells the phone app whether this deployment can send it notifications. */
+const pushInfo = (env: Env): Pick<SessionInfo, "push" | "push_config"> => {
+  const config = clientConfig(env);
+  return canPush(env) ? { push: true, ...(config ? { push_config: config } : {}) } : {};
+};
+
 export async function currentSession(c: Context<{ Bindings: Env }>): Promise<SessionInfo> {
   const state = await authState(c.env);
   if (state.mode === "accounts") {
@@ -196,9 +205,9 @@ export async function currentSession(c: Context<{ Bindings: Env }>): Promise<Ses
   if (state.mode === "access") {
     const token = c.req.header("Cf-Access-Jwt-Assertion") ?? getCookie(c, "CF_Authorization") ?? "";
     const id = token ? await verifyAccessJwt(c.env, token) : null;
-    return { mode: "access", authenticated: !!id, email: id?.email, version: VERSION };
+    return { mode: "access", authenticated: !!id, email: id?.email, ...pushInfo(c.env), version: VERSION };
   }
-  return { mode: "password", authenticated: await hasValidSession(c, state), version: VERSION };
+  return { mode: "password", authenticated: await hasValidSession(c, state), ...pushInfo(c.env), version: VERSION };
 }
 
 /** Guards every /api/admin/* route except session, setup, login and logout. */
