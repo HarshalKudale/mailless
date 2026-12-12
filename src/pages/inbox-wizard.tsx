@@ -57,7 +57,7 @@ export default function InboxWizard() {
 
   const create = useApiMutation((body: unknown) => api<{ inbox: Inbox; api_key: string | null }>("/inboxes", { method: "POST", body }), [...MAIL_KEYS, ["instance"]]);
   const err = validate(d, site);
-  const baseUrl = instance?.instance.base_url ?? location.origin;
+  const postBase = instance?.instance.post_base ?? `${location.origin}/v1/in`;
   const current = done ? steps.length : 0;
 
   const save = async () => {
@@ -110,7 +110,7 @@ export default function InboxWizard() {
               <Alert className="border-amber-500/40 bg-amber-500/5"><Copy /><AlertTitle>Copy your secret key now — shown once</AlertTitle>
                 <AlertDescription><div className="mt-1 flex items-center gap-2 rounded-md border bg-background px-3 py-2 font-mono text-sm"><span className="min-w-0 flex-1 break-all">{done.apiKey}</span><CopyButton value={done.apiKey} label="Secret key" /></div></AlertDescription></Alert>
             )}
-            <IntegrationGuide inbox={done.inbox} baseUrl={baseUrl} apiKey={done.apiKey} />
+            <IntegrationGuide inbox={done.inbox} postBase={postBase} apiKey={done.apiKey} />
             <div className="flex flex-col gap-3 rounded-lg border p-4 sm:flex-row sm:items-center sm:justify-between">
               <div className="flex items-start gap-3">
                 <span className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary"><MailPlus className="size-5" /></span>

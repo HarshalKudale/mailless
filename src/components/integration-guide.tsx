@@ -7,8 +7,8 @@ export function Endpoint({ url }: { url: string }) {
   return <div className="flex items-center gap-2 rounded-md border bg-muted/40 px-3 py-2 font-mono text-sm"><span className="font-semibold text-primary">POST</span><span className="min-w-0 flex-1 truncate">{url}</span><CopyButton value={url} label="URL" /></div>;
 }
 
-export function IntegrationGuide({ inbox, baseUrl, apiKey, hideUrl }: { inbox: Inbox; baseUrl: string; apiKey?: string | null; hideUrl?: boolean }) {
-  const url = `${baseUrl}/v1/in/${inbox.slug}`;
+export function IntegrationGuide({ inbox, postBase, apiKey, hideUrl }: { inbox: Inbox; postBase: string; apiKey?: string | null; hideUrl?: boolean }) {
+  const url = `${postBase}/${inbox.slug}`;
   const key = apiKey ?? "cmfr_YOUR_API_KEY";
   const hp = inbox.honeypot_field;
 

@@ -59,6 +59,7 @@ export default function InboxSettings() {
   const set = (p: Partial<Draft>) => setEdits((x) => ({ ...x, ...p }));
   const dirty = JSON.stringify(editable(d)) !== JSON.stringify(editable(saved));
   const baseUrl = instance?.instance.base_url ?? location.origin;
+  const postBase = instance?.instance.post_base ?? `${baseUrl}/v1/in`;
   const rules = ruleData?.rules ?? [];
   const targets = targetsOf(m, data!.destinations ?? []);
   const counts: Record<string, number> = { rules: rules.length + (m.mode === "browser" ? 1 : 0), relays: targets.length };
@@ -107,7 +108,7 @@ export default function InboxSettings() {
         </TabsList>
 
         <TabsContent value="connect" className="space-y-5">
-          <ConnectPanel key={m.id} inbox={m} keys={data!.keys} baseUrl={baseUrl} fresh={fresh} setFresh={(p) => setFresh((f) => ({ ...f, ...p }))} />
+          <ConnectPanel key={m.id} inbox={m} keys={data!.keys} baseUrl={baseUrl} postBase={postBase} fresh={fresh} setFresh={(p) => setFresh((f) => ({ ...f, ...p }))} />
         </TabsContent>
         <TabsContent value="rules" className="space-y-5"><RulesTab key={m.id} inbox={m} rules={rules} targets={targets} onRelays={() => setParams({ tab: "relays" }, { replace: true })} /></TabsContent>
         <TabsContent value="relays" className="space-y-5"><RelaysTab key={m.id} inbox={m} targets={targets} rules={rules} /></TabsContent>

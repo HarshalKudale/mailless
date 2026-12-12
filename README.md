@@ -145,7 +145,7 @@ Each message is stored **once**: the request body as it arrived, and its headers
 - **Rules** that drop, mark as spam, archive or route, on any header or body field.
 - **Relays** under each inbox's **Relays** tab: email (Cloudflare Email or Resend), webhooks, chat and push, with automatic retries.
 - **Ingest API**: JSON, `application/x-www-form-urlencoded`, `multipart/form-data` (a plain HTML `<form>` works) or `text/plain`.
-- **Spam protection**: honeypot, Turnstile, origin allow-list, rate limits, a daily cap, and check and spam rules. Blocked messages go to **Spam**, not to you.
+- **Spam protection**: honeypot, Turnstile, origin allow-list, rate limits, a daily cap (and on website forms, at most 20 messages a day from one visitor), and check and spam rules. Blocked messages go to **Spam**, not to you.
 - **Insights**: volume over time, what was blocked, how email copies went, top websites and countries.
 - Light and dark mode.
 
@@ -274,7 +274,7 @@ curl -X POST https://YOUR-WORKER.workers.dev/v1/in/INBOX_ID \
 ### Responses
 
 `201 {"ok":true,"id":"…"}` (the message is in the inbox; `200` on `/v1/send`) · `401` bad key · `403` origin/paused/Turnstile · `404` unknown inbox · `413/415` bad payload ·
-`422 {"error":{"code","message"}}` turned away by a check (the message is the check's own, safe to show users) · `429` rate/daily limit (+`Retry-After`).
+`422 {"error":{"code","message"}}` turned away by a check (the message is the check's own, safe to show users) · `429` rate/daily limit, or `visitor_daily_limit` on a website form (+`Retry-After`).
 A failed email copy is **not** an error here: the message is stored and you see it in the dashboard.
 
 In the dashboard, the visitor's `name` field becomes the sender, their email (the *Visitor email field*, `email` by default) becomes the reply address, and a field called `message` (or `body`, `comments`…) is shown as the text, with every other field listed under it.
@@ -295,7 +295,7 @@ Public form endpoints can't be made "secret" — anything in a browser can be co
 | **Relayed email: From = your domain, submitter in Reply-To** | DMARC failures / spoofing | both |
 | **Verified recipients (Workers Free)** | Relaying email to an address you don't control: Cloudflare only sends to addresses whose owner clicked its verification link | both |
 
-Dashboard: salted PBKDF2 password hash in D1, HMAC-signed `HttpOnly; Secure; SameSite=Strict` session bound to that hash and to the optional `ADMIN_PASSWORD` secret (changing either logs everyone else out), a first-password-wins setup (an unclaimed instance has no token and can't act on anything), login throttling, same-origin check on writes, strict CSP. IP addresses are stored only as a salted HMAC. Rate-limited and unauthenticated requests are not stored (they'd amplify an attack into D1 writes). Message text is only ever shown as plain text in the dashboard.
+Dashboard: salted PBKDF2 password hash in D1, HMAC-signed `HttpOnly; Secure; SameSite=Strict` session bound to that hash and to the optional `ADMIN_PASSWORD` secret (changing either logs everyone else out), a first-password-wins setup (an unclaimed instance has no token and can't act on anything), login throttling, same-origin check on writes, strict CSP. IP addresses are stored only as a salted HMAC. Rate-limited and unauthenticated requests are not stored (they'd amplify an attack into D1 writes). Message text is only ever shown as plain text in the dashboard. Plain http is accepted only from your own machine or network (localhost, one-word and `.lan`/`.local` names, private addresses); anywhere else a page is sent to https and anything else is refused, and https answers carry HSTS.
 
 ### Gate the dashboard with Zero Trust
 
@@ -304,6 +304,10 @@ Dashboard: salted PBKDF2 password hash in D1, HMAC-signed `HttpOnly; Secure; Sam
 3. In the Worker's *Settings → Variables and Secrets*, add the variables `ACCESS_TEAM_DOMAIN` (e.g. `acme.cloudflareaccess.com`) and `ACCESS_AUD`. They survive redeploys (`keep_vars`).
 
 When both are set the Worker verifies the Access JWT's signature, issuer, audience and expiry on every admin request, and password login is disabled.
+
+### A separate address for your forms
+
+You can give inboxes their own host, like `in.example.com`, that takes posted messages and nothing else. Add it to the Worker as a custom domain, then add the variable `INGEST_HOST` with that host name. An inbox's address becomes `https://in.example.com/<inbox id>` (the old `/v1/in/<inbox id>` still works on both hosts), and the dashboard shows the new one. That host serves no dashboard, no pages and no reading API, so you can put it behind different rules from the dashboard's.
 
 ## Forgot or want to change your password?
 

@@ -117,7 +117,7 @@ export async function expectNoReach(two: Awaited<ReturnType<typeof twoAccounts<W
   const query = `?inbox=${inbox.id}&search=AliceMarker&folder=all`;
   const hers = ["AliceMarker", alice.id, ALICE_TOKEN, ALICE_RESEND, inbox.slug, "hooks.alice", ...secrets];
   // Routes that disconnect or sign out would end Bob's own session or state; they go last.
-  const last = (r: string) => /logout|DELETE \/(resend|cloudflare)/.test(r);
+  const last = (r: string) => /logout|sign-out-everywhere|DELETE \/(resend|cloudflare)/.test(r);
   for (const route of [...routes.filter((r) => !last(r)), ...routes.filter(last)]) {
     const [method, pattern] = route.split(" ");
     const path = pattern.replace(/:(\w+)/g, (_, param: string) => {

@@ -1,0 +1,86 @@
+// Helpers more than one part of the dashboard API uses.
+
+import { type Context } from "hono";
+import type { Env } from "../../env";
+import type { KeyScope } from "../../../shared/types";
+import { hashVisitor, randomToken, sha256Hex, uuid } from "../../crypto";
+import { hit } from "../../ratelimit";
+import { ownedMessages, type InboxInput, type InternalInbox } from "../../inboxes";
+import { forwardingProblem } from "../../forwarding";
+import * as resend from "../../resend-api";
+import { CfApiError } from "../../cf-api";
+import type { Feature } from "../../extension";
+
+export const DAY = 86400_000;
+
+export function err(c: { json: (b: unknown, s: number) => Response }, status: number, code: string, message: string, field?: string) {
+  return c.json({ ok: false, error: { code, message, field } }, status);
+}
+
+/** With accounts: refuses what the account's plan leaves out. */
+export async function notIncluded(c: Context<{ Bindings: Env }>, feature: Feature): Promise<Response | null> {
+  const why = c.env.TENANT === undefined ? null : await c.env.EXTENSION?.refusal?.(c.env, c.env.TENANT, feature);
+  return why ? err(c, 403, "plan_limit", why) : null;
+}
+
+/** Throttle password guesses (login, recovery and the current password on change): per visitor and instance-wide. */
+export async function tooManyAttempts(c: Context<{ Bindings: Env }>, bucket: string): Promise<Response | null> {
+  const who = await hashVisitor(c.env, c.req.header("CF-Connecting-IP") ?? "unknown");
+  const [perIp, global] = await Promise.all([hit(c.env, `${bucket}:${who}`, 900), hit(c.env, `${bucket}:all`, 900)]);
+  if (perIp.count > 10 || global.count > 100) {
+    return c.json({ ok: false, error: { code: "too_many_attempts", message: "Too many attempts. Try again in a few minutes." } }, 429, { "Retry-After": String(perIp.resetIn) });
+  }
+  return null;
+}
+
+/** D1 allows 100 bound values per query, so a long list of ids is handled in slices. */
+export const slices = (ids: string[]) => Array.from({ length: Math.ceil(ids.length / 90) }, (_, i) => ids.slice(i * 90, (i + 1) * 90));
+
+/** Which of these messages are the user's (all of them without accounts). */
+export async function ownMessageIds(env: Env, ids: string[]): Promise<string[]> {
+  const mine = ownedMessages(env); // throws with accounts and no account signed in
+  if (mine.args.length === 0) return ids;
+  const out: string[] = [];
+  for (const part of slices(ids)) {
+    const rows = (await env.DB.prepare(`SELECT id FROM messages WHERE id IN (${part.map(() => "?").join(",")}) AND ${mine.sql}`).bind(...part, ...mine.args).all<{ id: string }>()).results;
+    out.push(...rows.map((r) => r.id));
+  }
+  return out;
+}
+
+
+export function cfError(c: Parameters<typeof err>[0], e: unknown) {
+  if (e instanceof CfApiError) {
+    if (e.status === 401 || e.status === 403) {
+      return err(c, 502, "cloudflare_api", "Cloudflare refused the request. The token may have been deleted or is missing a permission. Reconnect to fix it.");
+    }
+    return err(c, 502, "cloudflare_api", e.message);
+  }
+  return err(c, 500, "internal", e instanceof Error ? e.message : "Unexpected error");
+}
+
+export function resendFailure(c: Parameters<typeof err>[0], e: unknown) {
+  if (e instanceof resend.ResendError) {
+    if (e.status === 401 || e.status === 403 || e.resendName === "validation_error" && /api key/i.test(e.message)) return err(c, 400, "key_rejected", "Resend didn't accept this key. Copy it again in full, or create a new one.", "key");
+    return err(c, 502, "resend_api", e.message);
+  }
+  return err(c, 500, "internal", e instanceof Error ? e.message : "Unexpected error");
+}
+
+export async function checkForwarding(c: Context<{ Bindings: Env }>, input: InboxInput, existing?: InternalInbox): Promise<Response | null> {
+  try {
+    const p = await forwardingProblem(c.env, input, existing);
+    if (!p) return null;
+    return c.json({ ok: false, error: { code: p.code, message: p.message, field: p.field }, missing: p.missing }, 400);
+  } catch (e) {
+    return cfError(c, e);
+  }
+}
+
+export async function createKey(env: Env, inboxId: string, name: string, scope: KeyScope = "send"): Promise<string> {
+  const key = `cmfr_${randomToken(32)}`;
+  await env.DB.prepare("INSERT INTO api_keys (id, mapping_id, name, scope, prefix, key_hash, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
+    .bind(uuid(), inboxId, name.slice(0, 60), scope, key.slice(0, 11), await sha256Hex(key), Date.now())
+    .run();
+  return key;
+}

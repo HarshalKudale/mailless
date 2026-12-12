@@ -19,6 +19,8 @@ export interface UiExtension {
   Plan?: ComponentType<PlanProps>;
   /** How the signed-in person gets in: shown under their profile in Account settings. */
   SignInMethods?: ComponentType;
+  /** Deleting the account and everything in it: shown under the sign-in methods in Account settings. */
+  DeleteAccount?: ComponentType;
   /** A signed-in page at `/pricing`. */
   Pricing?: ComponentType;
   /** Marks what in Account settings needs a bigger plan, such as "Pro". */

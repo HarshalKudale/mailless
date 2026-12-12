@@ -101,17 +101,31 @@ export function publicInbox(m: InternalInbox): Inbox {
   return rest;
 }
 
+/** With accounts, work on inboxes or messages always runs for one account. A query outside one is a bug, so it fails. */
+export class UnscopedQueryError extends Error {
+  constructor() { super("A query on inboxes or messages ran outside any account."); this.name = "UnscopedQueryError"; }
+}
+
+/** The account a query is for (none without accounts); throws when accounts exist and none is set. */
+export function tenantFor(env: Env): string | undefined {
+  if (env.TENANT === undefined && env.EXTENSION) throw new UnscopedQueryError();
+  return env.TENANT;
+}
+
 /**
  * The condition that keeps a query to the signed-in user's inboxes (always true without accounts). `column` is the
- * `user_id` column as the query names it. Every dashboard query that reaches `mappings` or `messages` includes it.
+ * `user_id` column as the query names it. Every dashboard query that reaches `mappings` or `messages` includes it, or
+ * runs under a path whose inbox or message the dashboard has already checked (see the guard test in scoping.test.ts).
  */
 export function ownedBy(env: Env, column = "user_id"): { sql: string; args: string[] } {
-  return env.TENANT === undefined ? { sql: "1 = 1", args: [] } : { sql: `${column} = ?`, args: [env.TENANT] };
+  const tenant = tenantFor(env);
+  return tenant === undefined ? { sql: "1 = 1", args: [] } : { sql: `${column} = ?`, args: [tenant] };
 }
 
 /** The same, for a query on `messages` that doesn't join `mappings`. */
 export function ownedMessages(env: Env, column = "mapping_id"): { sql: string; args: string[] } {
-  return env.TENANT === undefined ? { sql: "1 = 1", args: [] } : { sql: `${column} IN (SELECT id FROM mappings WHERE user_id = ?)`, args: [env.TENANT] };
+  const tenant = tenantFor(env);
+  return tenant === undefined ? { sql: "1 = 1", args: [] } : { sql: `${column} IN (SELECT id FROM mappings WHERE user_id = ?)`, args: [tenant] };
 }
 
 export async function getInboxById(env: Env, id: string): Promise<InternalInbox | null> {
