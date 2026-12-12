@@ -26,9 +26,10 @@ export function forwardedTo(m: MessageRecord): string[] {
   return [...(m.forward_status === "sent" ? m.forward_to : []), ...m.deliveries.filter((d) => d.status === "sent").map((d) => d.name)];
 }
 
-/** A status word an automation put in the message, for a coloured badge. Not for forms. */
+/** A status word an automation put in the message, for a coloured badge: a top-level field, or a GitHub event's result. Not for forms. */
 export function severityOf(m: MessageRecord): { label: string; tone: Tone } | null {
-  return m.inbox_kind === "form" ? null : severityFromFields(m.payload);
+  if (m.inbox_kind === "form") return null;
+  return severityFromFields(m.payload) ?? (sourceOf(m) === "github" ? githubView(m).status : null);
 }
 
 export const TONE_CLASS: Record<Tone, string> = {
@@ -38,9 +39,12 @@ export const TONE_CLASS: Record<Tone, string> = {
   info: "text-muted-foreground",
 };
 
+/** The field that holds the actual message, by its usual names. */
+export const BODY_FIELD = /^(message|body|text|report|summary|comments?|details|question|feedback|description|content|markdown)$/i;
+
 /** The actual message: the usual field names first, otherwise (when there must be one) the longest value. */
 export function bodyOf(m: MessageRecord, orLongest = true): string {
-  const named = field(m, /^(message|body|text|report|summary|comments?|details|question|feedback|description|content|markdown)$/i);
+  const named = field(m, BODY_FIELD);
   if (named || !orLongest) return named;
   return m.payload.map(([, v]) => v).sort((a, b) => b.length - a.length)[0] ?? "";
 }

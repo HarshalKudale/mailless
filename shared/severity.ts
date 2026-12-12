@@ -9,6 +9,11 @@ const TONES: [RegExp, Tone][] = [
 ];
 const SEVERITY_FIELD = /^(level|severity|status|state|result|priority)$/i;
 
+/** The tone of one status word, if it has one. */
+export function toneOf(word: string): Tone | null {
+  return TONES.find(([re]) => re.test(word.trim()))?.[1] ?? null;
+}
+
 export function severityFromFields(fields: [string, string][]): { label: string; tone: Tone } | null {
   const v = fields.find(([k, val]) => SEVERITY_FIELD.test(k) && val.trim())?.[1].trim();
   if (!v || v.length > 24) return null;

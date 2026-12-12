@@ -1,7 +1,7 @@
 import { createHmac } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { githubView, sourceOf, toData, type Fields } from "../shared/message-view";
-import { displaySubject, snippetOf } from "../src/lib/message";
+import { githubView, payloadStats, scalarFacts, searchPayload, sourceOf, toData, type Fields } from "../shared/message-view";
+import { displaySubject, severityOf, snippetOf } from "../src/lib/message";
 import type { MessageRecord } from "../shared/types";
 import { previewOf } from "../worker/storage";
 import { viewRow, type SourceRow } from "../worker/view";
@@ -81,6 +81,70 @@ describe("GitHub events", () => {
     expect([row.body, row.subject, row.content_type]).toEqual([body, "", null]);
     const inbox = (await getInboxById(env, "I"))!;
     expect(await viewRow({} as never, row, inbox)).toMatchObject({ subject: "[Issues] Issue opened: #12 Crash on start", content_type: "json", event: "github:issues" });
+  });
+});
+
+describe("what the message page shows about an event", () => {
+  it("sums up a merged pull request", () => {
+    const pull_request = { number: 142, title: "Add retry queue", state: "closed", merged: true, html_url: "https://github.com/octo/app/pull/142", body: "Retries relays.", user: { login: "mira" }, merged_by: { login: "alex" }, head: { ref: "relay-retries" }, base: { ref: "main" }, additions: 312, deletions: 48, changed_files: 9, commits: 4, comments: 3, review_comments: 7 };
+    const v = githubView({ payload: nested({ action: "closed", number: 142, pull_request, repository, sender }), event: "github:pull_request" });
+    expect(v.title).toBe("Pull request merged: #142 Add retry queue");
+    expect(v.status).toEqual({ label: "merged", tone: "success" });
+    expect(v.summary).toEqual({ kind: "pull_request", head: "relay-retries", base: "main", author: "mira", mergedBy: "alex", additions: 312, deletions: 48, files: 9, commits: 4, comments: 3, reviewComments: 7 });
+    expect(severityOf(msg(nested({ action: "closed", pull_request, repository }), { event: "github:pull_request" }))).toEqual({ label: "merged", tone: "success" });
+  });
+
+  it("lists a push's commits with their short ids, authors and files", () => {
+    const commits = [
+      { id: "5d2b8e1f0c3a", message: "Add queue\n\nmore", timestamp: "2026-12-12T14:21:09+05:30", author: { name: "Mira Shah", username: "mira" }, added: ["a.ts"], removed: [], modified: ["b.ts", "c.ts"] },
+      { id: "8e4c1a7b3d5f", message: "Docs", author: { username: "mira" } },
+    ];
+    const v = githubView({ payload: nested({ ref: "refs/heads/main", before: "3f2a1c9e8b10", after: "8e4c1a7b3d5f", commits, pusher: { name: "mira" }, compare: "https://github.com/octo/app/compare/a...b", repository, sender }), event: "github:push" });
+    expect(v.summary).toEqual({
+      kind: "push", branch: "main", pusher: "mira", total: 2, before: "3f2a1c9", after: "8e4c1a7",
+      commits: [{ sha: "5d2b8e1", message: "Add queue", author: "Mira Shah", time: "2026-12-12T14:21:09+05:30", files: 3 }, { sha: "8e4c1a7", message: "Docs", author: "mira", time: "", files: null }],
+    });
+  });
+
+  it("says how a workflow run went, and colours a failure", () => {
+    const workflow_run = { name: "CI", head_branch: "main", head_sha: "a81d0e4c2b77", run_number: 418, run_attempt: 1, status: "completed", conclusion: "failure", event: "push", run_started_at: "2026-12-12T09:02:04Z", updated_at: "2026-12-12T09:05:16Z", actor: { login: "mira" }, path: ".github/workflows/ci.yml", head_commit: { message: "Mark a relay failed\n\nbody" }, html_url: "https://github.com/octo/app/actions/runs/1" };
+    const v = githubView({ payload: nested({ action: "completed", workflow_run, repository, sender }), event: "github:workflow_run" });
+    expect(v.title).toBe("CI failure: main");
+    expect(v.status).toEqual({ label: "failure", tone: "danger" });
+    expect(v.summary).toEqual({ kind: "workflow_run", name: "CI", conclusion: "failure", number: 418, attempt: 1, seconds: 192, sha: "a81d0e4", commit: "Mark a relay failed", trigger: "push", actor: "mira", path: ".github/workflows/ci.yml" });
+    expect(githubView({ payload: nested({ action: "completed", workflow_run: { ...workflow_run, conclusion: "cancelled" }, repository }), event: "github:workflow_run" }).status).toBeNull();
+  });
+
+  it("says what a comment was on", () => {
+    const comment = { body: "Seen it again.", user: { login: "jo" }, html_url: "https://github.com/octo/app/issues/12#c1", reactions: { total_count: 2 } };
+    expect(githubView({ payload: nested({ action: "created", issue: { ...issue, comments: 4 }, comment, repository, sender }), event: "github:issue_comment" }).summary)
+      .toEqual({ kind: "comment", author: "jo", on: "issue #12", title: "Crash on start", state: "open", comments: 4, reactions: 2 });
+    expect(githubView({ payload: nested({ action: "created", issue: { ...issue, pull_request: { url: "x" } }, comment, repository }), event: "github:issue_comment" }).summary).toMatchObject({ on: "pull request #12" });
+  });
+
+  it("keeps the old layout when a payload was cut short when stored", () => {
+    const v = githubView({ payload: [["ref", "refs/heads/main"], ["commits", '[\n  {\n    "id": "abc… [cut: 9000 more characters not stored]']] });
+    expect(v.summary).toBeNull();
+  });
+});
+
+describe("the payload viewer", () => {
+  const data = { title: "checkout-api is down", level: "error", check: { name: "health", url: "https://api.example/health" }, regions: [{ name: "fra", status: 503 }, { name: "sin", status: 200 }], note: "a\nb" };
+
+  it("finds keys and values at any depth, with where they are", () => {
+    expect(searchPayload(data, "503")).toEqual([{ path: "regions[0].status", value: 503 }]);
+    expect(searchPayload(data, "NAME").map((h) => h.path)).toEqual(["check.name", "regions[0].name", "regions[1].name"]);
+    expect(searchPayload(data, "  ")).toEqual([]);
+    expect(searchPayload({ list: Array.from({ length: 100 }, (_, i) => i) }, "list", 60)).toHaveLength(0); // array items have no key of their own
+    expect(searchPayload({ list: Array.from({ length: 100 }, () => "x") }, "x")).toHaveLength(60);
+  });
+
+  it("says how big a payload is", () => {
+    expect(payloadStats(data)).toEqual({ bytes: JSON.stringify(data).length, keys: 5, values: 9 });
+  });
+
+  it("picks the top-level values that read on their own as facts", () => {
+    expect(scalarFacts(Object.entries(data))).toEqual([["title", "checkout-api is down"], ["level", "error"]]);
   });
 });
 

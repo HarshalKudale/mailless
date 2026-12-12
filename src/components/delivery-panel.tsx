@@ -55,7 +55,7 @@ export function DeliveryPanel({ m, log }: { m: MessageRecord; log: DeliveryLog[]
   const retryFailed = async () => { for (const id of failing) await run(id); };
 
   return (
-    <section className="rounded-[14px] border bg-card px-[18px] pt-1.5 pb-3 text-sm shadow-card" aria-label="Relays">
+    <section className="@container rounded-[14px] border bg-card px-[18px] pt-1.5 pb-3 text-sm shadow-card" aria-label="Relays">
       <div className="flex min-h-11 items-center justify-between gap-3">
         <h3 className="font-semibold">Relays</h3>
         {!spam && (failing.length > 0 || hooks) && (
@@ -64,21 +64,21 @@ export function DeliveryPanel({ m, log }: { m: MessageRecord; log: DeliveryLog[]
           </Button>
         )}
       </div>
-      <Table className="table-fixed text-[13px] max-sm:block">
-        <TableHeader className="max-sm:hidden">
+      <Table className="table-fixed text-[13px] @max-md:block">
+        <TableHeader className="@max-md:hidden">
           <TableRow className="hover:bg-transparent">
             <TableHead className="w-[32%] pl-0 font-medium text-muted-foreground">Destination</TableHead>
             <TableHead className="font-medium text-muted-foreground">Response</TableHead>
             <TableHead className="w-[104px] pr-0 text-right font-medium text-muted-foreground">Time</TableHead>
           </TableRow>
         </TableHeader>
-        <TableBody className="max-sm:block">
+        <TableBody className="@max-md:block">
           {targets.flatMap((t) => (t.tries.length ? [...t.tries].reverse() : [null]).map((l, i, rows) => {
             const latest = i === rows.length - 1;
             return (
-              <TableRow key={l?.id ?? t.key} className="align-top max-sm:grid max-sm:grid-cols-[minmax(0,1fr)_auto] max-sm:items-baseline max-sm:gap-x-3 max-sm:py-2.5">
-                <TableCell className="py-2.5 pl-0 font-medium whitespace-normal [overflow-wrap:anywhere] max-sm:p-0">{t.name}</TableCell>
-                <TableCell className="py-2.5 whitespace-normal max-sm:col-span-2 max-sm:row-start-2 max-sm:p-0 max-sm:pt-1">
+              <TableRow key={l?.id ?? t.key} className="align-top @max-md:grid @max-md:grid-cols-[minmax(0,1fr)_auto] @max-md:items-baseline @max-md:gap-x-3 @max-md:py-2.5">
+                <TableCell className="py-2.5 pl-0 font-medium whitespace-normal [overflow-wrap:anywhere] @max-md:p-0">{t.name}</TableCell>
+                <TableCell className="py-2.5 whitespace-normal @max-md:col-span-2 @max-md:row-start-2 @max-md:p-0 @max-md:pt-1">
                   <div className="flex items-start gap-1">
                     <div className="min-w-0 flex-1 space-y-0.5">
                       {l ? <p className={cn("font-mono text-xs", l.success ? "text-ok" : "text-destructive")}>{l.success ? "✓" : "✕"} {result(l)}{l.attempt_type === "replay" && " · by hand"}</p> : <p className="text-muted-foreground">Not sent</p>}
@@ -92,7 +92,7 @@ export function DeliveryPanel({ m, log }: { m: MessageRecord; log: DeliveryLog[]
                     )}
                   </div>
                 </TableCell>
-                <TableCell className="py-2.5 pr-0 text-right text-xs whitespace-normal text-muted-foreground max-sm:p-0">{l ? fmtTime(l.created_at) : ""}</TableCell>
+                <TableCell className="py-2.5 pr-0 text-right text-xs whitespace-normal text-muted-foreground @max-md:p-0">{l ? fmtTime(l.created_at) : ""}</TableCell>
               </TableRow>
             );
           }))}
