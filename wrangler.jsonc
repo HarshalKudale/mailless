@@ -37,6 +37,15 @@
 			"simple": { "limit": 300, "period": 60 }
 		}
 	],
+	// Cloudflare builds every branch other than main as a Worker Preview, and a Preview only gets the bindings listed here.
+	// The rate limiter counts separately from production. There is no database here yet: create one for Previews
+	// (npx wrangler d1 create mailless-inbox-preview-db) and add it as
+	// "d1_databases": [{ "binding": "DB", "database_name": "mailless-inbox-preview-db", "database_id": "<its id>" }].
+	// Cron triggers don't run on Previews.
+	"previews": {
+		"send_email": [{ "name": "EMAIL" }],
+		"ratelimits": [{ "name": "INGEST_LIMITER", "namespace_id": "728204", "simple": { "limit": 300, "period": 60 } }]
+	},
 	// Every minute: relay retries that have come due. The retention clean-up piggybacks on it, twice a day at most.
 	"triggers": { "crons": ["* * * * *"] }
 }
