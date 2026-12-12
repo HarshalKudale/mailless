@@ -255,6 +255,8 @@ export interface SessionInfo {
   mode: "password" | "access" | "setup" | "accounts";
   /** Whatever the extension sends to its signed-out pages. */
   extension?: Record<string, unknown>;
+  /** Without an extension: the phone app can be sent notifications (the `FCM_SERVICE_ACCOUNT` secret is set). */
+  push?: true;
   name?: string;
   authenticated: boolean;
   email?: string;

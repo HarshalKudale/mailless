@@ -33,6 +33,7 @@ export const MIGRATIONS: { version: number; run: (db: D1Database) => Promise<voi
   { version: 13, run: addBucketStorage },
   { version: 14, run: addInboxRules },
   { version: 15, run: addCheckStage },
+  { version: 16, run: addPhoneDevices },
 ];
 
 const VERSION_KEY = "schema_version";
@@ -340,6 +341,24 @@ export async function addCheckStage(db: D1Database): Promise<void> {
     db.prepare("CREATE INDEX IF NOT EXISTS idx_rules_inbox_stage ON inbox_rules(inbox_id, stage, priority)"),
   ]);
   await filtersToRules(db);
+}
+
+/**
+ * The phones that hear about new messages (push.ts), and what each wants to hear. `muted` is a JSON list of inbox ids.
+ * Only a deployment of one's own uses it; an extension keeps its own list.
+ */
+export async function addPhoneDevices(db: D1Database): Promise<void> {
+  await db.batch([
+    db.prepare(`CREATE TABLE IF NOT EXISTS phone_devices (
+      token          TEXT PRIMARY KEY,
+      new_messages   INTEGER NOT NULL,
+      relay_failures INTEGER NOT NULL,
+      previews       INTEGER NOT NULL,
+      muted          TEXT NOT NULL,
+      seen_at        INTEGER NOT NULL
+    )`),
+    db.prepare("CREATE INDEX IF NOT EXISTS idx_phone_seen ON phone_devices(seen_at)"),
+  ]);
 }
 
 /** Runs every migration newer than the recorded version. Exported so tests can run it against a real SQLite. */

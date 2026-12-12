@@ -35,6 +35,8 @@ export interface Env {
   ADMIN_PASSWORD?: string;
   /** Optional: use this Resend API key instead of connecting one from the dashboard. */
   RESEND_API_KEY?: string;
+  /** Optional: the JSON key of a Firebase service account, which sends the phone app its notifications (push.ts). */
+  FCM_SERVICE_ACCOUNT?: string;
 
   /** Set by `createWorker`, never configured: another project's accounts, plans and sign-in (extension.ts). */
   EXTENSION?: Extension;

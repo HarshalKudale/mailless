@@ -18,6 +18,7 @@ import type { Rule } from "../shared/rules";
 import { emailRecipients, emailTargets } from "../shared/targets";
 import type { Happened } from "./extension";
 import { queueRetry } from "./relay-queue";
+import { notifyPhones } from "./push";
 
 export const EMAIL_RELAY = "email";
 /** The wait before the next automatic try, by how many have been made. Nothing after the fourth. */
@@ -61,10 +62,14 @@ export interface RelayResult {
   retry_at: number | null;
 }
 
-/** Passes it to the extension, if there is one that listens. Whatever happens there never gets in the way of relaying. */
+/**
+ * Passes it to the extension, if there is one, and otherwise to the phone app of one's own deployment (push.ts). Whatever
+ * happens there never gets in the way of relaying.
+ */
 export async function tell(env: Env, happened: Happened): Promise<void> {
   try {
-    await env.EXTENSION?.notify?.(env, happened);
+    if (env.EXTENSION) await env.EXTENSION.notify?.(env, happened);
+    else await notifyPhones(env, happened);
   } catch (e) {
     console.error("notify failed", e);
   }
