@@ -154,6 +154,28 @@ Each message is stored **once**: the request body as it arrived, and its headers
 [MailLess app](https://github.com/HarshalKudale/mailless-app) is an Android app for your instance: enter its address, sign in,
 and use the same inboxes. Download the APK from its [latest release](https://github.com/HarshalKudale/mailless-app/releases/latest).
 
+### Notifications on your phone (optional)
+
+Your Worker can send the app a notification when a message arrives, and when a relay fails for good, through Firebase Cloud
+Messaging (free). It sends nothing, and the app offers nothing, until both ends share a Firebase project:
+
+1. In the [Firebase console](https://console.firebase.google.com) add an *Android* app with the package name of the app you
+   run, and build the app with that project's `google-services.json` (see the
+   [app's README](https://github.com/HarshalKudale/mailless-app#notifications)). The APKs on its releases page are built with
+   the project of whoever publishes them, so they can only be sent notifications by that project's own Worker.
+2. Under **Project settings → Service accounts**, **Generate new private key**, and keep the whole file as a Worker secret:
+
+   ```bash
+   npx wrangler secret put FCM_SERVICE_ACCOUNT < the-key.json
+   ```
+
+   Then delete the file. Anyone holding it can send notifications to every phone that runs your build.
+
+The app asks once after you sign in, and in its settings you choose what to hear about, which inboxes, and whether a
+notification shows the sender and subject (that text passes through Google). A phone stops being sent anything when it signs
+out, when the password is changed, or after 30 days without opening the app. Your five newest phones are kept. For alerts
+without Firebase, add an **ntfy** relay to an inbox.
+
 ## Deploy
 
 1. Click **Deploy to Cloudflare** above. The form lets you name the Worker and D1 database. There are no secrets to enter.
