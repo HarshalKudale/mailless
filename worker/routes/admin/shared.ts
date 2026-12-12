@@ -4,7 +4,7 @@ import { type Context } from "hono";
 import type { Env } from "../../env";
 import type { KeyScope } from "../../../shared/types";
 import { hashVisitor, randomToken, sha256Hex, uuid } from "../../crypto";
-import { hit } from "../../ratelimit";
+import { edgeAllows, hit } from "../../ratelimit";
 import { ownedMessages, type InboxInput, type InternalInbox } from "../../inboxes";
 import { forwardingProblem } from "../../forwarding";
 import * as resend from "../../resend-api";
@@ -23,9 +23,15 @@ export async function notIncluded(c: Context<{ Bindings: Env }>, feature: Featur
   return why ? err(c, 403, "plan_limit", why) : null;
 }
 
-/** Throttle password guesses (login, recovery and the current password on change): per visitor and instance-wide. */
+/**
+ * Throttle password guesses (login, recovery and the current password on change): per visitor and instance-wide. With the
+ * optional AUTH_LIMITER binding, a burst from one visitor is turned away at the edge before it costs any D1 writes.
+ */
 export async function tooManyAttempts(c: Context<{ Bindings: Env }>, bucket: string): Promise<Response | null> {
   const who = await hashVisitor(c.env, c.req.header("CF-Connecting-IP") ?? "unknown");
+  if (!(await edgeAllows(c.env.AUTH_LIMITER, `${bucket}:${who}`))) {
+    return c.json({ ok: false, error: { code: "too_many_attempts", message: "Too many attempts. Try again in a minute." } }, 429, { "Retry-After": "60" });
+  }
   const [perIp, global] = await Promise.all([hit(c.env, `${bucket}:${who}`, 900), hit(c.env, `${bucket}:all`, 900)]);
   if (perIp.count > 10 || global.count > 100) {
     return c.json({ ok: false, error: { code: "too_many_attempts", message: "Too many attempts. Try again in a few minutes." } }, 429, { "Retry-After": String(perIp.resetIn) });

@@ -1,7 +1,8 @@
-// The cron run that makes the retries that have come due.
+// The cron run that makes the retries that have come due. With a relay queue (relay-queue.ts) most retries arrive on the
+// queue at their time instead, and this is what catches the rest: a queue send that failed, a Worker that died mid-send.
 
 import type { Env } from "./env";
-import { claimDue, giveUp, retryDue } from "./relays";
+import { claimDue, giveUp, retryDue, type DueJob } from "./relays";
 import { loadForRelay } from "./messages";
 import { envFor } from "./tenant";
 import { MissingBodyError } from "./bodies";
@@ -12,19 +13,22 @@ import { MissingBodyError } from "./bodies";
  */
 const perRun = (env: Env) => env.EXTENSION?.retriesPerRun ?? 5;
 
+/** The tries one claimed job is due for, on behalf of whoever owns its inbox. Never throws. */
+export async function retryJob(env: Env, job: DueJob): Promise<void> {
+  try {
+    const owner = await env.DB.prepare("SELECT mp.user_id FROM messages m JOIN mappings mp ON mp.id = m.mapping_id WHERE m.id = ?").bind(job.message_id).first<{ user_id: string }>();
+    const theirs = envFor(env, owner?.user_id ?? "");
+    const message = owner && (await loadForRelay(theirs, job.message_id));
+    if (!message) return await giveUp(env, job, "The message or its inbox is gone.");
+    await retryDue(theirs, message, job);
+  } catch (e) {
+    if (e instanceof MissingBodyError) return await giveUp(env, job, e.message);
+    console.error("retry failed", job.message_id, job.relay_id, e); // the lease runs out and it is picked up again
+  }
+}
+
 export async function sweepRelays(env: Env, now = Date.now()): Promise<number> {
   const jobs = await claimDue(env, perRun(env), now);
-  await Promise.all(jobs.map(async (job) => {
-    try {
-      const owner = await env.DB.prepare("SELECT mp.user_id FROM messages m JOIN mappings mp ON mp.id = m.mapping_id WHERE m.id = ?").bind(job.message_id).first<{ user_id: string }>();
-      const theirs = envFor(env, owner?.user_id ?? "");
-      const message = owner && (await loadForRelay(theirs, job.message_id));
-      if (!message) return await giveUp(env, job, "The message or its inbox is gone.");
-      await retryDue(theirs, message, job);
-    } catch (e) {
-      if (e instanceof MissingBodyError) return await giveUp(env, job, e.message);
-      console.error("retry failed", job.message_id, job.relay_id, e); // the lease runs out and it is picked up again
-    }
-  }));
+  await Promise.all(jobs.map((job) => retryJob(env, job)));
   return jobs.length;
 }

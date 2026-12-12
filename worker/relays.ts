@@ -17,6 +17,7 @@ import type { View } from "./view";
 import type { Rule } from "../shared/rules";
 import { emailRecipients, emailTargets } from "../shared/targets";
 import type { Happened } from "./extension";
+import { queueRetry } from "./relay-queue";
 
 export const EMAIL_RELAY = "email";
 /** The wait before the next automatic try, by how many have been made. Nothing after the fourth. */
@@ -201,6 +202,7 @@ async function runJob(env: Env, m: RelayMessage, p: Planned, mode: "auto" | "onc
     } catch (e) {
       console.error("couldn't record how a relay went", e);
     }
+    if (next) await queueRetry(env, m.id, p.relay_id, next - Date.now());
     if (!sent.success && !next && mode === "auto" && !m.isTest) {
       await tell(env, { kind: "relay_failed", inbox: { id: m.inbox.id, name: m.inbox.name }, messageId: m.id, subject: m.view.subject, relay: p.type === "email" ? "Email" : p.name });
     }
@@ -263,6 +265,18 @@ export async function claimDue(env: Env, limit: number, now = Date.now()): Promi
        WHERE j.next_attempt_at <= ? AND j.manual = 0 AND m.status = 'received' ORDER BY j.next_attempt_at LIMIT ?
      ) RETURNING message_id, relay_id, type, name, attempts, base_url`,
   ).bind(now + LEASE_MS, now, limit).all<DueJob>()).results;
+}
+
+/**
+ * Takes one job, if it is due by `now` (give or take `early`), for the relay queue (relay-queue.ts). Null when there is
+ * nothing to do: sent, retried by hand, not due, already taken by the cron, or its message is no longer in the inbox.
+ */
+export async function claimOne(env: Env, messageId: string, relayId: string, now = Date.now(), early = 0): Promise<DueJob | null> {
+  return env.DB.prepare(
+    `UPDATE relay_jobs SET next_attempt_at = ? WHERE message_id = ? AND relay_id = ? AND next_attempt_at <= ? AND manual = 0
+       AND EXISTS (SELECT 1 FROM messages m WHERE m.id = relay_jobs.message_id AND m.status = 'received')
+     RETURNING message_id, relay_id, type, name, attempts, base_url`,
+  ).bind(now + LEASE_MS, messageId, relayId, now + early).first<DueJob>();
 }
 
 /** Stops the automatic tries for one job, saying why. */

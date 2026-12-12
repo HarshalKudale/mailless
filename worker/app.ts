@@ -6,6 +6,7 @@ import { ingest } from "./routes/ingest";
 import { readApi } from "./routes/read";
 import { maybeRunMaintenance } from "./maintenance";
 import { sweepRelays } from "./sweep";
+import { takeRetries } from "./relay-queue";
 import { emptyTrash } from "./bodies";
 import { ensureSchema } from "./schema";
 import { plainHttp, withHsts } from "./transport";
@@ -89,6 +90,12 @@ export function createWorker(extension?: Extension) {
       ctx.waitUntil(sweepRelays(mine));
       ctx.waitUntil(maybeRunMaintenance(mine));
       ctx.waitUntil(emptyTrash(mine));
+    },
+    // The relay queue, if there is one (relay-queue.ts): retries that have come due.
+    async queue(batch: MessageBatch<unknown>, env: Env) {
+      const mine = extended(env);
+      await ensureSchema(mine);
+      await takeRetries(batch, mine);
     },
   } satisfies ExportedHandler<Env>;
 }
