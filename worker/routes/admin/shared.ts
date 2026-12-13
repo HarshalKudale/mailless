@@ -38,9 +38,9 @@ export async function tooManyAttempts(c: Context<{ Bindings: Env }>, bucket: str
   const who = await hashVisitor(c.env, limitKey(c.req.header("CF-Connecting-IP") ?? "unknown"));
   const refuse = (retry: number, message: string) => c.json({ ok: false, error: { code: "too_many_attempts", message } }, 429, { "Retry-After": String(retry) });
   if (!(await edgeAllows(c.env.AUTH_LIMITER, `${bucket}:${who}`))) return refuse(60, "Too many attempts. Try again in a minute.");
-  const perIp = await hit(c.env, `${bucket}:${who}`, 900);
+  const perIp = await hit(c.env, `${bucket}:${who}`, 900, PER_VISITOR_ATTEMPTS);
   if (perIp.count > PER_VISITOR_ATTEMPTS) return refuse(perIp.resetIn, "Too many attempts. Try again in a few minutes.");
-  const global = await hit(c.env, `${bucket}:all`, 900);
+  const global = await hit(c.env, `${bucket}:all`, 900, INSTANCE_ATTEMPTS);
   if (global.count > INSTANCE_ATTEMPTS) return refuse(global.resetIn, "Too many attempts. Try again in a few minutes.");
   return null;
 }

@@ -6,7 +6,7 @@ import { Hono } from "hono";
 import type { Env } from "../../env";
 import type { DestinationType } from "../../../shared/types";
 import { uuid } from "../../crypto";
-import { ValidationError, getInboxById, listInboxesWithStats, ownedBy, ownedMessages, parseInboxInput, publicInbox, rowToKey } from "../../inboxes";
+import { ValidationError, forgetMissing, getInboxById, listInboxesWithStats, ownedBy, ownedMessages, parseInboxInput, publicInbox, rowToKey } from "../../inboxes";
 import { saveFilterRules } from "../../filters";
 import { forgetTarget, setSpamTrap } from "../../rules";
 import { emailTargetId } from "../../../shared/targets";
@@ -19,7 +19,7 @@ import { err, notIncluded, checkForwarding, createKey } from "./shared";
 export const inboxes = new Hono<{ Bindings: Env }>();
 
 inboxes.get("/inboxes", async (c) => {
-  return c.json({ ok: true, inboxes: await listInboxesWithStats(c.env) });
+  return c.json({ ok: true, inboxes: await listInboxesWithStats(c.env, { totals: c.req.query("totals") === "1" }) });
 });
 
 inboxes.post("/inboxes", async (c) => {
@@ -56,6 +56,7 @@ inboxes.post("/inboxes", async (c) => {
       c.env.TENANT ?? "", input.drop_response,
     )
     .run();
+  forgetMissing(c.env, input.slug);
   if (input.honeypot_field) await setSpamTrap(c.env, id, input.honeypot_field);
   await saveFilterRules(c.env.DB, [{ id, mode: input.mode, replyToField: input.reply_to_field, filters: input.filters }]);
   let api_key: string | null = null;

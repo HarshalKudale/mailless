@@ -34,7 +34,7 @@ function standIn() {
     },
     signOut: (c) => void deleteCookie(c, "who"),
     sessionInfo: () => ({ hello: "there" }),
-    limits: async () => ({ inboxes: limits.inboxes, messageBytes: limits.messageBytes, usage: { name: "test", inboxes_limit: limits.inboxes, messages_limit: limits.messages, messages_used: 0, retention_limit_days: limits.retentionDays } }),
+    limits: async (_env, id) => ({ inboxes: limits.inboxes, messageBytes: limits.messageBytes, usage: { name: "test", inboxes_limit: limits.inboxes, messages_limit: limits.messages, messages_used: Math.min(used.get(id) ?? 0, limits.messages), retention_limit_days: limits.retentionDays } }),
     allowance: async (_env, id) => {
       used.set(id, (used.get(id) ?? 0) + 1);
       return used.get(id)! <= limits.messages;
@@ -48,7 +48,7 @@ function standIn() {
     },
     retriesPerRun: 30,
   };
-  return { extension, limits, linked, purge };
+  return { extension, limits, linked, purge, used };
 }
 
 async function accounts(extra: Partial<Env> = {}) {
@@ -209,6 +209,59 @@ describe("the extension's limits are kept", () => {
     expect((await alice.api("/instance")).body.instance).toMatchObject({ auth_mode: "accounts", inboxes: 1, usage: { name: "test" }, default_retention_days: 7 });
   });
 
+  it("turns a used-up account's senders away before counting anything, and stops asking D1 for a while", async () => {
+    const w = await accounts();
+    Object.assign(w.limits, { messages: 2 });
+    const alice = w.user("alice-id");
+    const inbox = await inboxFor(alice);
+    const form = (await alice.api("/inboxes", "POST", { name: "Site", mode: "browser", allowed_origins: [ORIGIN] })).body.inbox;
+    expect((await w.send(inbox.slug, inbox.key, { n: 1 })).status).toBe(201);
+    expect((await w.send(inbox.slug, inbox.key, { n: 2 })).status).toBe(201);
+    const counters = () => (w.raw.prepare("SELECT COUNT(*) AS n, COALESCE(SUM(count), 0) AS hits FROM rate_counters").get() as { n: number; hits: number });
+    const before = counters();
+    // The plan shows the month used up, so this is turned away before any counter moves.
+    const over = await w.send(inbox.slug, inbox.key, { n: 3 });
+    expect(over.status).toBe(429);
+    expect(((await over.json()) as { error: { code: string } }).error.code).toBe("quota_exceeded");
+    expect(counters()).toEqual(before);
+    // After that, this isolate doesn't ask the plan, or D1, again for a while, whichever inbox is posted to.
+    const limits = vi.spyOn(w.extension, "limits");
+    const prepare = vi.spyOn(w.env.DB, "prepare");
+    const post = (n: number) => w.request(`/v1/in/${form.slug}`, { method: "POST", headers: { origin: ORIGIN, "content-type": "application/json", "CF-Connecting-IP": "198.51.100.9" }, body: JSON.stringify({ n }) });
+    for (let i = 0; i < 5; i++) expect((await w.send(inbox.slug, inbox.key, { n: 4 + i })).status).toBe(429);
+    for (let i = 0; i < 5; i++) expect((await post(i)).status).toBe(429);
+    expect(limits).not.toHaveBeenCalled();
+    expect(prepare).toHaveBeenCalled();
+    expect(prepare.mock.calls.map(([sql]) => sql).filter((sql) => !/FROM mappings WHERE slug|FROM api_keys WHERE key_hash|last_maintenance|schema_version/.test(sql))).toEqual([]);
+    expect(counters()).toEqual(before);
+    expect(w.raw.prepare("SELECT COUNT(*) AS n FROM messages").get()).toEqual({ n: 2 });
+  });
+
+  it("stops writing a counter once it is over its limit", async () => {
+    const w = await accounts();
+    const alice = w.user("alice-id");
+    const inbox = await inboxFor(alice, { rate_limit_max: 3, rate_limit_window: 60 });
+    const codes: number[] = [];
+    for (let i = 0; i < 10; i++) codes.push((await w.send(inbox.slug, inbox.key, { n: i })).status);
+    expect(codes).toEqual([201, 201, 201, ...Array(7).fill(429)]);
+    // One past the limit is the most it ever reads: the rest were turned away without a write.
+    expect(w.raw.prepare("SELECT count FROM rate_counters WHERE key LIKE 'rl:%'").all()).toEqual([{ count: 4 }]);
+  });
+
+  it("asks D1 about a made-up address once, and records a key's use at most every quarter of an hour", async () => {
+    const w = await accounts();
+    const alice = w.user("alice-id");
+    const inbox = await inboxFor(alice);
+    const prepare = vi.spyOn(w.env.DB, "prepare");
+    const lookups = () => prepare.mock.calls.filter(([sql]) => sql.includes("FROM mappings WHERE slug")).length;
+    expect((await w.send("no-such-inbox", "x", {})).status).toBe(404);
+    expect((await w.send("no-such-inbox", "x", {})).status).toBe(404);
+    expect(lookups()).toBe(1);
+    const seen = () => prepare.mock.calls.filter(([sql]) => sql.startsWith("UPDATE api_keys SET last_used_at")).length;
+    for (let i = 0; i < 3; i++) expect((await w.send(inbox.slug, inbox.key, { n: i })).status).toBe(201);
+    expect(seen()).toBe(1);
+  });
+
   it("keeps strangers posting to a website form from using up the month", async () => {
     const w = await accounts();
     Object.assign(w.limits, { messages: 300 }); // a tenth of it, 30, is the most the account's forms take in a day
@@ -362,7 +415,7 @@ describe("an extension's own pieces", () => {
     await ensureSchema({ DB: d1, EXTENSION: extension } as unknown as Env);
     expect(raw.prepare("SELECT key, value FROM settings WHERE key LIKE '%schema_version' ORDER BY key").all()).toEqual([
       { key: "extension_schema_version", value: "1" },
-      { key: "schema_version", value: "16" },
+      { key: "schema_version", value: "17" },
     ]);
   });
 });

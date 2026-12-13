@@ -2,6 +2,7 @@ import type { Env } from "./env";
 import { splitStatements } from "./sql";
 import init from "../migrations/0001_init.sql";
 import { convertToRules, filtersToRules } from "./legacy-rules";
+import { relayFailedSql } from "./relay-state";
 
 /**
  * The Worker creates/updates its own tables on first use, so the deploy needs no separate
@@ -34,6 +35,7 @@ export const MIGRATIONS: { version: number; run: (db: D1Database) => Promise<voi
   { version: 14, run: addInboxRules },
   { version: 15, run: addCheckStage },
   { version: 16, run: addPhoneDevices },
+  { version: 17, run: addListIndexes },
 ];
 
 const VERSION_KEY = "schema_version";
@@ -358,6 +360,38 @@ export async function addPhoneDevices(db: D1Database): Promise<void> {
       seen_at        INTEGER NOT NULL
     )`),
     db.prepare("CREATE INDEX IF NOT EXISTS idx_phone_seen ON phone_devices(seen_at)"),
+  ]);
+}
+
+/**
+ * Version 17: indexes that let each folder of the message list, and the counts beside it, read one account's messages and
+ * no one else's. Before, listing or counting walked an index shared by every account (`idx_messages_status`), so one
+ * dashboard's refresh could read the whole table.
+ *
+ * `relay_failed` says whether any relay of a message is failing now (relayFailedSql, which reads its jobs). Triggers on
+ * `relay_jobs` keep it up to date, writing only when it changes. Per-folder partial indexes hold only the rows that
+ * folder lists. The rate-limit counters lose their index: they are cleared twice a day by a scan, and the index cost a
+ * write on every new counter.
+ */
+export async function addListIndexes(db: D1Database): Promise<void> {
+  if (!(await columnsOf(db, "messages")).has("relay_failed")) {
+    await db.prepare("ALTER TABLE messages ADD COLUMN relay_failed INTEGER NOT NULL DEFAULT 0").run();
+  }
+  const failing = relayFailedSql("messages");
+  const keep = (id: string) => `UPDATE messages SET relay_failed = 1 - relay_failed WHERE id = ${id} AND relay_failed IS NOT (${failing})`;
+  await db.batch([
+    db.prepare(`UPDATE messages SET relay_failed = 1 WHERE relay_failed = 0 AND (forward_status = 'failed' OR instr(deliveries, '"status":"failed"') > 0
+      OR id IN (SELECT message_id FROM relay_jobs WHERE state = 'failed')) AND ${failing}`),
+    db.prepare(`CREATE TRIGGER IF NOT EXISTS trg_relay_jobs_failed_insert AFTER INSERT ON relay_jobs BEGIN ${keep("NEW.message_id")}; END`),
+    db.prepare(`CREATE TRIGGER IF NOT EXISTS trg_relay_jobs_failed_update AFTER UPDATE OF state ON relay_jobs BEGIN ${keep("NEW.message_id")}; END`),
+    db.prepare(`CREATE TRIGGER IF NOT EXISTS trg_relay_jobs_failed_delete AFTER DELETE ON relay_jobs BEGIN ${keep("OLD.message_id")}; END`),
+    db.prepare("DROP INDEX IF EXISTS idx_messages_status"),
+    db.prepare("DROP INDEX IF EXISTS idx_messages_unread"),
+    db.prepare("CREATE INDEX IF NOT EXISTS idx_messages_unread_inbox ON messages(mapping_id, created_at DESC) WHERE read_at IS NULL AND status = 'received' AND archived_at IS NULL"),
+    db.prepare("CREATE INDEX IF NOT EXISTS idx_messages_spam ON messages(mapping_id, created_at DESC) WHERE status <> 'received'"),
+    db.prepare("CREATE INDEX IF NOT EXISTS idx_messages_starred ON messages(mapping_id, created_at DESC) WHERE starred = 1"),
+    db.prepare("CREATE INDEX IF NOT EXISTS idx_messages_failed ON messages(mapping_id, created_at DESC) WHERE relay_failed = 1"),
+    db.prepare("DROP INDEX IF EXISTS idx_rate_counters_expires"),
   ]);
 }
 

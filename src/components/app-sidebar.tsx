@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Identicon } from "@/components/identicon";
 import { InboxDot, inboxHue } from "@/components/inbox-dot";
-import { api, useInboxes, useSession } from "@/lib/api";
+import { api, countLabel, useInboxes, useSession } from "@/lib/api";
 import { kindMeta } from "@/lib/kinds";
 import { appSettings } from "@/lib/phone-app";
 import { pathFor, readPath, type View } from "@/lib/scope";
@@ -53,7 +53,7 @@ function Switcher({ inboxes, inbox, rail, onPick }: { inboxes: InboxWithStats[];
         {inboxes.map((i) => (
           <DropdownMenuItem key={i.id} className={choice(i.id === inbox?.id)} onSelect={() => onPick(i.id)}>
             <InboxDot id={i.id} paused={i.status === "paused"} /><span className="flex-1 truncate">{i.name}</span>
-            {i.stats.unread > 0 && <span className="text-xs text-muted-foreground tabular-nums">{i.stats.unread}</span>}
+            {i.stats.unread > 0 && <span className="text-xs text-muted-foreground tabular-nums">{countLabel(i.stats.unread)}</span>}
           </DropdownMenuItem>
         ))}
         <DropdownMenuSeparator />

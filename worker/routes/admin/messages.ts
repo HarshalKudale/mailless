@@ -9,7 +9,7 @@ import { markSpam, releaseSpam } from "../../spam";
 import { EMAIL_RELAY, availableRelays, canForward, originalFor, retryByHand } from "../../relays";
 import { loadForRelay } from "../../messages";
 import { MissingBodyError } from "../../bodies";
-import { emailStateSql, jobsFor, relayFailedSql, withJobs } from "../../relay-state";
+import { emailStateSql, jobsFor, withJobs } from "../../relay-state";
 import { parseHeaders } from "../../stored";
 import { pageThatFits, storedPreview, viewRow, SOURCE_COLUMNS, type SourceRow } from "../../view";
 import { previewOf } from "../../storage";
@@ -62,41 +62,68 @@ async function toRecords(env: Env, rows: MessageRow[], opts: { preview?: boolean
  * Search looks through the stored requests (compressed ones, over 16 KB, aren't searchable). A body holds the text as it
  * was sent, so the term is also looked for the way JSON and form encoding would have written it.
  */
-function searchClause(term: string): { sql: string; args: string[] } {
+function searchClause(term: string, m = "m"): { sql: string; args: string[] } {
   const forms = [...new Set([term, JSON.stringify(term).slice(1, -1), new URLSearchParams({ q: term }).toString().slice(2)])];
   const has = (column: string) => `instr(lower(${column}), lower(?)) > 0`;
   return {
-    sql: `(${has("m.payload")} OR ${has("m.subject")} OR (m.body_gz = 0 AND typeof(m.body) = 'text' AND (${forms.map(() => has("m.body")).join(" OR ")})))`,
+    sql: `(${has(`${m}.payload`)} OR ${has(`${m}.subject`)} OR (${m}.body_gz = 0 AND typeof(${m}.body) = 'text' AND (${forms.map(() => has(`${m}.body`)).join(" OR ")})))`,
     args: [term, term, ...forms],
   };
 }
 
-/** Folders: `inbox` (accepted and not archived, default), `archived`, `all` (both), `starred`, `spam` (filtered + honeypot), `failed` (a relay is failing). Optionally limited to one inbox. */
+/**
+ * The index each folder is read through, and what the folder holds. Each index starts with the inbox, so a list reads one
+ * account's messages and stops once it has a page: without `INDEXED BY`, SQLite may prefer an index shared by every
+ * account. A partial index's own condition is repeated word for word, which is how SQLite knows it may use it.
+ */
+function folderOf(folder: string, unread: boolean): { index: string; where: (m: string) => string[] } {
+  const received = (m: string) => [`${m}.status = 'received'`];
+  const read = (m: string) => (unread ? [`${m}.read_at IS NULL`] : []);
+  switch (folder) {
+    case "spam": return { index: "idx_messages_spam", where: (m) => [`${m}.status <> 'received'`, ...read(m)] };
+    case "starred": return { index: "idx_messages_starred", where: (m) => [...received(m), `${m}.starred = 1`, ...read(m)] };
+    case "failed": return { index: "idx_messages_failed", where: (m) => [...received(m), `${m}.relay_failed = 1`, ...read(m)] };
+    case "archived": return { index: "idx_messages_mapping_created", where: (m) => [...received(m), `${m}.archived_at IS NOT NULL`, ...read(m)] };
+    case "all": return { index: "idx_messages_mapping_created", where: (m) => [...received(m), ...read(m)] };
+    default: return unread
+      ? { index: "idx_messages_unread_inbox", where: (m) => [`${m}.read_at IS NULL`, `${m}.status = 'received'`, `${m}.archived_at IS NULL`] }
+      : { index: "idx_messages_mapping_created", where: (m) => [...received(m), `${m}.archived_at IS NULL`] };
+  }
+}
+
+/**
+ * Folders: `inbox` (accepted and not archived, default), `archived`, `all` (both), `starred`, `spam` (filtered + honeypot),
+ * `failed` (a relay is failing). Optionally limited to one inbox.
+ *
+ * A page is the newest `limit` messages across the account's inboxes. None of them can be older than the newest
+ * `limit + 1` of any one inbox, so that inbox's (limit + 1)th newest is a floor: each inbox is read down to the floor and no
+ * further, however many messages it holds.
+ */
 messages.get("/messages", async (c) => {
   const q = c.req.query();
-  const mine = ownedBy(c.env, "mp.user_id");
-  const where: string[] = [mine.sql];
-  const args: unknown[] = [...mine.args];
-  const folder = q.folder ?? "inbox";
-  if (folder === "spam") where.push("m.status <> 'received'");
-  else {
-    where.push("m.status = 'received'");
-    if (folder === "starred") where.push("m.starred = 1");
-    else if (folder === "archived") where.push("m.archived_at IS NOT NULL");
-    else if (folder === "failed") where.push(relayFailedSql("m"));
-    else if (folder !== "all") where.push("m.archived_at IS NULL");
-  }
-  if (q.inbox) { where.push("m.mapping_id = ?"); args.push(q.inbox); }
-  if (q.unread === "1") where.push("m.read_at IS NULL");
-  if (q.search) {
-    const search = searchClause(q.search);
-    where.push(search.sql);
-    args.push(...search.args);
-  }
-  if (q.before) { where.push("m.created_at < ?"); args.push(Number(q.before)); }
+  const { index, where } = folderOf(q.folder ?? "inbox", q.unread === "1");
   const limit = Math.min(100, Math.max(1, Number(q.limit ?? 25) || 25));
-  const sql = `SELECT ${MESSAGE_COLUMNS} ${MESSAGE_FROM} WHERE ${where.join(" AND ")} ORDER BY m.created_at DESC LIMIT ?`;
-  const rows = (await c.env.DB.prepare(sql).bind(...args, limit + 1).all<MessageRow>()).results;
+  const term = q.search || null;
+  const before = q.before ? Number(q.before) : null;
+  /** What a message must be, for alias `m` of `messages`: the folder, the search, the page. */
+  const matching = (m: string) => {
+    const sql = where(m);
+    const args: unknown[] = [];
+    if (term) { const search = searchClause(term, m); sql.push(search.sql); args.push(...search.args); }
+    if (before !== null) { sql.push(`${m}.created_at < ?`); args.push(before); }
+    return { sql: sql.join(" AND "), args };
+  };
+  /** Which inboxes, for alias `mp` of `mappings`. */
+  const inboxes = (mp: string) => {
+    const mine = ownedBy(c.env, `${mp}.user_id`);
+    return q.inbox ? { sql: `${mine.sql} AND ${mp}.id = ?`, args: [...mine.args, q.inbox] } : mine;
+  };
+  const [outer, inner, floorOf, floorIn] = [matching("m"), inboxes("mp"), matching("x"), inboxes("p")];
+  const floor = `(SELECT MAX(c) FROM (SELECT (SELECT x.created_at FROM messages x INDEXED BY ${index} WHERE x.mapping_id = p.id AND ${floorOf.sql} ORDER BY x.created_at DESC LIMIT 1 OFFSET ?) AS c FROM mappings p WHERE ${floorIn.sql}))`;
+  const sql = `SELECT ${MESSAGE_COLUMNS} FROM mappings mp CROSS JOIN messages m INDEXED BY ${index}
+    WHERE m.mapping_id = mp.id AND ${inner.sql} AND ${outer.sql} AND m.created_at >= COALESCE(${floor}, 0)
+    ORDER BY m.created_at DESC LIMIT ?`;
+  const rows = (await c.env.DB.prepare(sql).bind(...inner.args, ...outer.args, ...floorOf.args, limit, ...floorIn.args, limit + 1).all<MessageRow>()).results;
   // A row with a preview is listed from it, so its body in the bucket costs this page nothing.
   const kept = rows.slice(0, Math.min(limit, pageThatFits(rows.map((r) => (storedPreview(r) ? { body: r.payload, body_gz: 0 } : r)))));
   const page = await toRecords(c.env, kept, { preview: true });

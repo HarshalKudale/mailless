@@ -3,7 +3,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { admin } from "../worker/routes/admin";
 import { ingest } from "../worker/routes/ingest";
-import { migrate } from "../worker/schema";
+import { addListIndexes, migrate } from "../worker/schema";
 import type { Env } from "../worker/env";
 import type { Analytics, InboxWithStats, MessageRecord } from "../shared/types";
 import { sqliteD1 } from "./helpers/d1";
@@ -32,8 +32,8 @@ async function setup() {
   };
   const hook = async () => (await dash(`/inboxes/${made.inbox.id}/destinations`, "POST", { type: "webhook", config: { url: "https://hooks.example.com/in" } })).destination as { id: string };
   const failed = async () => (await dash<{ messages: MessageRecord[] }>("/messages?folder=failed")).messages.map((m) => m.id);
-  const stats = async () => (await dash<{ inboxes: InboxWithStats[] }>("/inboxes")).inboxes[0].stats;
-  return { raw, dash, post, hook, failed, stats };
+  const stats = async () => (await dash<{ inboxes: InboxWithStats[] }>("/inboxes?totals=1")).inboxes[0].stats;
+  return { d1, raw, dash, post, hook, failed, stats };
 }
 
 const answers = (status: number) => vi.stubGlobal("fetch", vi.fn(async () => new Response("x", { status })));
@@ -61,6 +61,8 @@ describe("relay failed", () => {
     const chat = await w.post("old chat failure");
     w.raw.prepare("UPDATE messages SET forward_status = 'failed' WHERE id = ?").run(email);
     w.raw.prepare(`UPDATE messages SET deliveries = '[{"type":"slack","name":"Slack","status":"failed"}]' WHERE id = ?`).run(chat);
+    // Messages like these were stored before version 17, which marked them as failing when it ran.
+    await addListIndexes(w.d1);
     expect((await w.failed()).sort()).toEqual([email, chat].sort());
     expect(await w.stats()).toMatchObject({ relay_failed: 2 });
   });

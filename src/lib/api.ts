@@ -43,10 +43,14 @@ export function useInstanceSoon() {
   return { data: full.data ?? local.data, checking: !full.data && full.isPending };
 }
 /**
- * Counts per inbox. Not polled: this is a GROUP BY over every message, and D1's free tier bills rows read. It refreshes on
- * window focus, after any change made here, and when the (cheap, indexed) message list notices a new message.
+ * Counts per inbox (each read from an index and capped at 1000, so cheap at any size). Not polled: it refreshes on window
+ * focus, after any change made here, and when the message list notices a new message.
  */
 export const useInboxes = () => q<{ inboxes: InboxWithStats[] }>(["inboxes"], "/inboxes");
+/** The same with `stats.total` counted, which reads every message: only for the settings page. */
+export const useInboxTotals = () => q<{ inboxes: InboxWithStats[] }>(["inboxes", "totals"], "/inboxes?totals=1");
+/** A count from `stats`, which stops at 1000. */
+export const countLabel = (n: number) => (n >= 1000 ? "999+" : n.toLocaleString("en-US"));
 export const useInbox = (id: string) => q<{ inbox: Inbox; keys: ApiKey[]; destinations: Destination[] }>(["inbox", id], `/inboxes/${id}`);
 
 export const useRules = (id: string) => q<{ rules: Rule[] }>(["rules", id], `/inboxes/${id}/rules`);
@@ -72,7 +76,8 @@ export function useMessages(f: MessageFilters) {
       return api<MessagePage>(`/messages?${p}`);
     },
     getNextPageParam: (last) => last.next_before ?? undefined,
-    refetchInterval: 20_000,
+    // A search reads every message it looks through, so its results aren't re-checked on a timer.
+    refetchInterval: f.search ? false : 20_000,
     placeholderData: (prev) => prev,
   });
 }
