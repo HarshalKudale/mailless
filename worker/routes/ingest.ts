@@ -7,7 +7,7 @@ import { originAllowed, requestOrigin } from "../origins";
 import { HARD_VALUE_CAP, MAX_BODY_BYTES, MAX_FIELDS, PayloadError, parseEntries, readCapped, toFields, type Fields } from "../payload";
 import { keptHeaders, type Received } from "../stored";
 import { unwrapGithub } from "../view";
-import { unseal } from "../secret-box";
+import { openTurnstile, unseal } from "../secret-box";
 import { SIGNING_SCHEMES, signatureHeaderPresent, verifySignature } from "../signing";
 import { edgeAllows, hit, limitKey } from "../ratelimit";
 import { verifyTurnstile } from "../turnstile";
@@ -283,7 +283,10 @@ const receive = async (c: Ctx) => {
 
   // 5) Turnstile (browser inboxes with a secret configured).
   if (inbox.mode === "browser" && inbox._turnstile_secret) {
-    if (!(await verifyTurnstile(inbox._turnstile_secret, turnstileToken, ip))) {
+    // Stored sealed. One that can't be opened turns everyone away rather than letting the form go unchecked.
+    const secret = await openTurnstile(env, inbox.id, inbox._turnstile_secret);
+    if (!secret) return withCors({ status: 403, code: "captcha_failed", message: "Human verification isn't working on this form. Its owner needs to set the Turnstile secret again." });
+    if (!(await verifyTurnstile(secret, turnstileToken, ip))) {
       return withCors({ status: 403, code: "captcha_failed", message: "Human verification failed" });
     }
   }

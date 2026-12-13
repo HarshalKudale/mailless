@@ -2,6 +2,7 @@
 // write also carries an owner clause of its own, so a route added without that check, or a mistake in it, still can't change
 // another account's data. Here the route check is switched off and Bob tries every write with Alice's ids.
 
+import type { Context } from "hono";
 import { getCookie, deleteCookie } from "hono/cookie";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Env } from "../worker/env";
@@ -41,8 +42,8 @@ async function world() {
   const { d1, raw } = sqliteD1();
   await migrate(d1);
   const extension = {
-    account: async (c) => { const id = getCookie(c, "who"); return id ? { id, email: `${id}@example.com`, name: id } : null; },
-    signOut: (c) => void deleteCookie(c, "who"),
+    account: async (c: Context) => { const id = getCookie(c, "who"); return id ? { id, email: `${id}@example.com`, name: id } : null; },
+    signOut: (c: Context) => void deleteCookie(c, "who"),
     sessionInfo: () => ({}),
     limits: async () => ({ inboxes: 5, messageBytes: 65536, usage: { name: "t", inboxes_limit: 5, messages_limit: 1000, messages_used: 0, retention_limit_days: 7 } }),
     allowance: async () => true,

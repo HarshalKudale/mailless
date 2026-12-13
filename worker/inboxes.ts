@@ -1,3 +1,4 @@
+import { isSealed } from "./secret-box";
 import type { Env } from "./env";
 import type { ApiKey, Filters, ForwardProvider, Inbox, InboxKind, InboxMode, InboxWithStats, MatchMode, MatchRule } from "../shared/types";
 import { DEFAULT_FILTERS, NO_FILTERS } from "../shared/types";
@@ -75,7 +76,8 @@ export function rowToInbox(r: InboxRow): InternalInbox {
     reply_to_field: r.reply_to_field,
     allowed_origins: parseJson<string[]>(r.allowed_origins, []),
     honeypot_field: r.honeypot_field,
-    turnstile_secret: r.turnstile_secret ? "••••" + r.turnstile_secret.slice(-4) : "",
+    // Stored sealed (secret-box.ts), so there is nothing readable to show the end of; one from before that shows its last four.
+    turnstile_secret: !r.turnstile_secret ? "" : isSealed(r.turnstile_secret) ? "••••••••" : "••••" + r.turnstile_secret.slice(-4),
     turnstile_enabled: !!r.turnstile_secret,
     filters: NO_FILTERS,
     rate_limit_max: r.rate_limit_max,

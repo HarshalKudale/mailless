@@ -13,6 +13,7 @@ import { emailTargetId } from "../../../shared/targets";
 import { acceptMessage } from "../../pipeline";
 import { destinationRows } from "../../relays";
 import { jsonRequest } from "../../stored";
+import { sealTurnstile } from "../../secret-box";
 import { err, notIncluded, checkForwarding, createKey } from "./shared";
 
 export const inboxes = new Hono<{ Bindings: Env }>();
@@ -50,7 +51,7 @@ inboxes.post("/inboxes", async (c) => {
     .bind(
       id, input.slug, input.name, input.description, input.status, input.mode, input.kind, input.sender_email, input.sender_name,
       input.sender_email.split("@")[1] ?? "", input.subject_template, input.reply_to_field, JSON.stringify(input.forward_rules), input.forward_match, input.forward_enabled ? 1 : 0,
-      input.forward_provider, JSON.stringify(input.forward_to), JSON.stringify(input.allowed_origins), input.honeypot_field, input.turnstile_secret ?? "",
+      input.forward_provider, JSON.stringify(input.forward_to), JSON.stringify(input.allowed_origins), input.honeypot_field, await sealTurnstile(c.env, id, input.turnstile_secret ?? ""),
       JSON.stringify(input.filters), input.rate_limit_max, input.rate_limit_window, input.daily_limit, input.retention_days, now, now,
       c.env.TENANT ?? "", input.drop_response,
     )
@@ -92,7 +93,8 @@ inboxes.patch("/inboxes/:id", async (c) => {
     .bind(
       input.name, input.description, input.status, input.mode, input.kind, input.sender_email, input.sender_name, input.sender_email.split("@")[1] ?? "",
       input.subject_template, input.reply_to_field, JSON.stringify(input.forward_rules), input.forward_match, input.forward_enabled ? 1 : 0, input.forward_provider, JSON.stringify(input.forward_to),
-      JSON.stringify(input.allowed_origins), input.honeypot_field, input.turnstile_secret ?? existing._turnstile_secret,
+      JSON.stringify(input.allowed_origins), input.honeypot_field,
+      input.turnstile_secret === undefined ? existing._turnstile_secret : await sealTurnstile(c.env, existing.id, input.turnstile_secret),
       input.rate_limit_max, input.rate_limit_window, input.daily_limit, input.retention_days, input.drop_response,
       Date.now(), existing.id, ...ownedBy(c.env).args,
     )
