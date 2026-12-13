@@ -13,9 +13,6 @@ Anything that can POST to a URL lands in a mail-style inbox in your own Cloudfla
 
 </div>
 
-> PostSink was called MailLess until December 2026. Existing installs keep working as they are: the Worker, database and
-> bucket names stay `mailless-*`, and webhooks still get the old `X-MailLess-*` headers next to the new ones.
-
 ## Why this exists
 
 A contact form needs somewhere for its messages to go. Usually that's your email, which means a mail provider, a verified sender
@@ -112,7 +109,6 @@ Under an inbox's **Relays** tab. Email addresses (up to 10), plus up to 5 others
 
 - A **webhook** gets the request as it arrived: the same bytes, with its headers (including the sender's signature headers, so your endpoint can check them itself), plus `X-PostSink-Message-Id` and, if you set a secret, `X-PostSink-Signature: sha256=<hex HMAC-SHA256 of the body>`. A website form is relayed as it was posted (form-encoded stays form-encoded). Keys, cookies and other credentials are never stored, so they are never passed on.
 - The body is **rebuilt as JSON** (marked `X-PostSink-Rebuilt: true`) only for a message received before requests were stored whole.
-- Each of these headers is also sent under its old name (`X-MailLess-Message-Id`, `X-MailLess-Signature`, …), so an endpoint written for MailLess keeps working.
 - A message that has already been relayed 3 times between PostSink inboxes is not sent on again.
 
 ## What is stored
@@ -167,7 +163,7 @@ Messaging (free). It sends nothing, and the app offers nothing, until you give i
 need to build the app: it starts Firebase with the project your Worker names, so the published app works as it is.
 
 1. In the [Firebase console](https://console.firebase.google.com) create a project, and add an *Android* app to it with the
-   package name `com.hkware.mailless`. Skip the SHA-1 and the `google-services.json` download for now.
+   package name `com.hkware.postsink`. Skip the SHA-1 and the `google-services.json` download for now.
 2. Under **Project settings → Service accounts**, **Generate new private key**, and keep the whole file as a Worker secret:
 
    ```bash
@@ -237,7 +233,7 @@ A relay never blocks a message. The visitor is told "sent" once the message is i
 
 Optional. By default messages live in D1. If your Cloudflare account has R2, server inboxes can take messages up to 1 MB, and those still over 16 KB once compressed are kept in a bucket instead of the database.
 
-1. `npx wrangler r2 bucket create mailless-messages`
+1. `npx wrangler r2 bucket create postsink-messages`
 2. In `wrangler.jsonc`, take the comment marks off the `r2_buckets` line, then commit and push (or `npm run deploy`).
 3. Switch it on under *Account settings → Inbox defaults → Large messages*.
 4. Raise **Max length per field** on inboxes that should take long text (new webhook inboxes start high enough).
@@ -248,7 +244,7 @@ Website forms stay at 64 KB. Deleting messages also deletes their objects, withi
 
 Optional. Without it, the every-minute cron makes the retries, 5 a run, so a long outage at one webhook can hold up the rest. With a queue, each retry comes back on its own when it is due. The cron keeps running as a backstop, and a retry is never sent twice.
 
-1. `npx wrangler queues create mailless-relay-retries`
+1. `npx wrangler queues create postsink-relay-retries`
 2. In `wrangler.jsonc`, take the comment marks off the `queues` block, then commit and push (or `npm run deploy`).
 
 Each retry uses about three queue operations. Workers Free includes 10,000 a day and Workers Paid a million a month.
@@ -259,10 +255,10 @@ Each retry uses about three queue operations. Workers Free includes 10,000 a day
 
 D1 keeps a point-in-time history of your database: 30 days on Workers Paid, 7 on Free. If a bad deploy or a mistaken bulk delete damages it, you can put it back.
 
-1. Find the moment just before it went wrong (Unix seconds or RFC 3339): `npx wrangler d1 time-travel info mailless-inbox-db --timestamp=2026-12-01T09:00:00Z`
-2. Restore to it: `npx wrangler d1 time-travel restore mailless-inbox-db --timestamp=2026-12-01T09:00:00Z`
+1. Find the moment just before it went wrong (Unix seconds or RFC 3339): `npx wrangler d1 time-travel info postsink-inbox-db --timestamp=2026-12-01T09:00:00Z`
+2. Restore to it: `npx wrangler d1 time-travel restore postsink-inbox-db --timestamp=2026-12-01T09:00:00Z`
 
-The restore overwrites the database in place, and anything written after that moment is lost. It prints the bookmark of the state it replaced, so `npx wrangler d1 time-travel restore mailless-inbox-db --bookmark=<that bookmark>` undoes it. Messages kept in R2 are not part of it.
+The restore overwrites the database in place, and anything written after that moment is lost. It prints the bookmark of the state it replaced, so `npx wrangler d1 time-travel restore postsink-inbox-db --bookmark=<that bookmark>` undoes it. Messages kept in R2 are not part of it.
 
 ## Upgrading from ContactMeForReal
 
