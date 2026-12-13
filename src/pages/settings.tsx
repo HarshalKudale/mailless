@@ -107,7 +107,7 @@ function Access({ instance }: { instance: InstanceInfo }) {
       </Row>
       <Row>
         <About title="Single sign-on" className="flex-[1_1_18rem]">Put the dashboard behind Cloudflare Access and password sign-in turns off.</About>
-        <Button asChild variant="outline" className={settingsButton}><a href="https://github.com/HarshalKudale/mailless#gate-the-dashboard-with-zero-trust" target="_blank" rel="noreferrer">Read how</a></Button>
+        <Button asChild variant="outline" className={settingsButton}><a href="https://github.com/PostSink/mailless#gate-the-dashboard-with-zero-trust" target="_blank" rel="noreferrer">Read how</a></Button>
       </Row>
     </Panel>
   );

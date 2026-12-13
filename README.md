@@ -7,7 +7,7 @@
 **An inbox for your contact forms and webhooks. No email account in the middle.**
 Anything that can POST to a URL lands in a mail-style inbox in your own Cloudflare account, and can be relayed on from there.
 
-[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/HarshalKudale/mailless)
+[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/PostSink/mailless)
 
 <img src="docs/mail-light.png" alt="The PostSink inbox" width="49%"> <img src="docs/mail-dark.png" alt="The PostSink inbox, dark mode" width="49%">
 
@@ -157,8 +157,8 @@ Each message is stored **once**: the request body as it arrived, and its headers
 
 ## On your phone
 
-[PostSink app](https://github.com/HarshalKudale/mailless-app) is an Android app for your instance: enter its address, sign in,
-and use the same inboxes. Download the APK from its [latest release](https://github.com/HarshalKudale/mailless-app/releases/latest).
+[PostSink app](https://github.com/PostSink/mailless-app) is an Android app for your instance: enter its address, sign in,
+and use the same inboxes. Download the APK from its [latest release](https://github.com/PostSink/mailless-app/releases/latest).
 
 ### Notifications on your phone (optional)
 
@@ -188,7 +188,7 @@ need to build the app: it starts Firebase with the project your Worker names, so
    server, or to PostSink Cloud, switches it back. The `projectId` must be the one of the service account, or they are ignored.
 
 If you build the app yourself instead, you can bake the project in with its own `google-services.json` (see the
-[app's README](https://github.com/HarshalKudale/mailless-app#notifications)), and leave `FCM_CLIENT_CONFIG` out.
+[app's README](https://github.com/PostSink/mailless-app#notifications)), and leave `FCM_CLIENT_CONFIG` out.
 
 The app asks once after you sign in, and in its settings you choose what to hear about, which inboxes, and whether a
 notification shows the sender and subject (that text passes through Google). A phone stops being sent anything when it signs
@@ -294,7 +294,7 @@ git add -A && git commit -m "Update PostSink" && git push
 
 Pushing rebuilds your Worker, usually within a minute.
 
-- **First time on an older copy:** if `npm run update` says the command doesn't exist, run this once instead, from your project folder: `curl -fsSL https://raw.githubusercontent.com/HarshalKudale/mailless/main/scripts/update.mjs | node -`
+- **First time on an older copy:** if `npm run update` says the command doesn't exist, run this once instead, from your project folder: `curl -fsSL https://raw.githubusercontent.com/PostSink/mailless/main/scripts/update.mjs | node -`
 - **See what would change first:** `npm run update -- --dry-run`
 - **Your own edits:** files from the template are replaced by the latest version, and files that no longer exist upstream are removed. `git diff` shows exactly what changed, and `git checkout -- <file>` puts a file back. Keep customisations small, or in files the template doesn't have.
 - **What it never touches:** `.github/`, `.dev.vars`, `node_modules`, and your Worker name and database in `wrangler.jsonc`.
