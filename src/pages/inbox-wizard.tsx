@@ -86,7 +86,7 @@ export default function InboxWizard() {
 
   return (
     <OnboardingShell
-      title={first ? "Welcome to MailLess" : "New inbox"}
+      title={first ? "Welcome to PostSink" : "New inbox"}
       tagline={first ? "Create your first inbox. It takes a minute, and no email is needed." : "Each inbox collects the messages from one form or app."}
       steps={steps}
       current={current}

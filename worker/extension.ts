@@ -1,5 +1,5 @@
 // How another project builds on this one: many accounts instead of one owner. Nothing here is switched on by a setting.
-// MailLess on its own has no extension, and is a dashboard for one person.
+// PostSink on its own has no extension, and is a dashboard for one person.
 //
 // An extension supplies who is signed in and what each account may do. Core keeps the isolation: inboxes carry their
 // owner, and everything done for an account runs with `scopedEnv` (tenant.ts).

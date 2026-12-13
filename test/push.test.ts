@@ -106,7 +106,7 @@ describe("push notifications on your own deployment", () => {
     await w.register(PHONE, { previews: false });
     await w.register(OTHER, { new_messages: false });
     await w.post({ name: "Priya Nair", message: "hello" });
-    expect(w.pushed.map((p) => [p.token, p.notification])).toEqual([[PHONE, { title: "MailLess", body: "New message" }]]);
+    expect(w.pushed.map((p) => [p.token, p.notification])).toEqual([[PHONE, { title: "PostSink", body: "New message" }]]);
 
     w.pushed.length = 0;
     await w.register(PHONE, { muted: [w.inbox.id] });

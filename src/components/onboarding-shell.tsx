@@ -1,5 +1,6 @@
 import { useEffect, useRef, type ReactNode } from "react";
-import { Check, Lock, Mail, X } from "lucide-react";
+import { Check, Lock, X } from "lucide-react";
+import { BrandMark } from "@/components/brand-mark";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { cn } from "@/lib/utils";
 
@@ -106,8 +107,8 @@ export function OnboardingShell({ title, tagline, steps, current, exit, note, fo
 function Brand({ compact }: { compact?: boolean }) {
   return (
     <div className="flex items-center gap-3">
-      <div className="flex size-9 items-center justify-center rounded-lg bg-primary text-primary-foreground shadow-sm"><Mail className="size-[18px]" /></div>
-      {!compact && <span className="font-semibold">MailLess</span>}
+      <div className="flex size-9 items-center justify-center rounded-[25%] bg-primary text-primary-foreground shadow-sm"><BrandMark className="size-5" /></div>
+      {!compact && <span className="font-semibold">PostSink</span>}
     </div>
   );
 }

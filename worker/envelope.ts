@@ -12,7 +12,7 @@ export function bodyFrom(entries: [string, unknown][]): Record<string, unknown> 
   return Object.fromEntries(seen);
 }
 
-/** Fields that are for MailLess, not part of the message. */
+/** Fields that are for PostSink, not part of the message. */
 const CONTROL = ["cf-turnstile-response", "_redirect"];
 const LINK = /\b(?:https?:\/\/|www\.)\S+/gi;
 

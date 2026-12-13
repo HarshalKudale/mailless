@@ -1,7 +1,8 @@
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
-import { Loader2, Lock, Mail } from "lucide-react";
+import { Loader2, Lock } from "lucide-react";
+import { BrandMark } from "@/components/brand-mark";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
 import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field";
@@ -15,8 +16,8 @@ function Shell({ description, children }: { description: string; children: React
       <div className="absolute right-4 top-4"><ThemeToggle /></div>
       <Card className="w-full max-w-sm">
         <CardHeader>
-          <div className="mb-2 flex size-10 items-center justify-center rounded-lg bg-primary text-primary-foreground"><Mail className="size-5" /></div>
-          <CardTitle>MailLess</CardTitle>
+          <div className="mb-2 flex size-10 items-center justify-center rounded-[25%] bg-primary text-primary-foreground"><BrandMark className="size-[22px]" /></div>
+          <CardTitle>PostSink</CardTitle>
           <CardDescription>{description}</CardDescription>
         </CardHeader>
         {children}

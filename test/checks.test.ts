@@ -39,7 +39,7 @@ describe("what a check can ask", () => {
     expect(is({ a: "x@bad.co" }, "body.a", "not_ends_with", "@good.co\n.good.co")).toBe(true);
   });
 
-  it("reads body.* as any field, leaving out the ones meant for MailLess", () => {
+  it("reads body.* as any field, leaving out the ones meant for PostSink", () => {
     const body = { name: "Ada", message: "see www.a.co and https://b.co", website: "http://trap.example", _redirect: "https://site.example/thanks", "cf-turnstile-response": "t".repeat(50) };
     expect(is(body, "body.*", "contains", "ada")).toBe(true);
     expect(is(body, "body.*", "contains", "trap.example")).toBe(false);

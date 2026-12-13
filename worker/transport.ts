@@ -5,7 +5,7 @@
 const LOCAL_SUFFIXES = [".localhost", ".local", ".lan", ".home", ".internal", ".home.arpa", ".localdomain", ".intranet", ".corp"];
 
 /**
- * localhost, a one-word name, a local network name (`nas.lan`), or a loopback or private address: a MailLess on your
+ * localhost, a one-word name, a local network name (`nas.lan`), or a loopback or private address: a PostSink on your
  * own machine or network.
  */
 export function isLocalHost(hostname: string): boolean {

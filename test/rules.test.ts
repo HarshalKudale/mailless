@@ -22,7 +22,7 @@ const envelope = (body: Record<string, unknown> = {}, more: Partial<Envelope> = 
   raw: "please UNSUBSCRIBE me",
   ...more,
 });
-const is = (field: string, op: Condition["op"], value = "") => holds({ field, op, value }, envelope({ email: " A@B.com ", empty: "", n: 5, repository: { name: "mailless" }, "user.name": "ada", tags: ["x", "y"], items: [{ id: 7 }], none: null }));
+const is = (field: string, op: Condition["op"], value = "") => holds({ field, op, value }, envelope({ email: " A@B.com ", empty: "", n: 5, repository: { name: "postsink" }, "user.name": "ada", tags: ["x", "y"], items: [{ id: 7 }], none: null }));
 
 describe("reading a message's fields", () => {
   it("compares text ignoring capitals and the space around it", () => {
@@ -38,11 +38,11 @@ describe("reading a message's fields", () => {
   });
 
   it("follows nested paths, lists and keys with dots in them", () => {
-    expect(is("body.repository.name", "equals", "mailless")).toBe(true);
+    expect(is("body.repository.name", "equals", "postsink")).toBe(true);
     expect(is("body.user.name", "equals", "ada")).toBe(true);
     expect(is("body.tags", "contains", "y")).toBe(true);
     expect(is("body.items.0.id", "equals", "7")).toBe(true);
-    expect(is("body.repository", "contains", "mailless")).toBe(true);
+    expect(is("body.repository", "contains", "postsink")).toBe(true);
   });
 
   it("matches nothing but 'does not exist' on a field the message doesn't have", () => {

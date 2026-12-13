@@ -1,4 +1,4 @@
-// Notifications on the phone app of one's own deployment, for someone running MailLess themselves. The app registers its
+// Notifications on the phone app of one's own deployment, for someone running PostSink themselves. The app registers its
 // Firebase token here with what it wants to hear about; a new message or a relay that failed is then sent to it.
 // Nothing is sent, and the app offers nothing, until the `FCM_SERVICE_ACCOUNT` secret is set (fcm.ts).
 //
@@ -25,7 +25,7 @@ function wording(h: Happened, previews: boolean): { title: string; body: string 
   if (h.kind === "relay_failed") {
     return { title: "Relay failed", body: previews ? clip(`${h.relay} didn't take “${h.subject}”`, 200) : "A message couldn't be sent on" };
   }
-  if (!previews) return { title: "MailLess", body: "New message" };
+  if (!previews) return { title: "PostSink", body: "New message" };
   return { title: clip(senderOf(h.fields) ?? h.inbox.name, 80), body: clip(h.subject || h.inbox.name, 200) };
 }
 

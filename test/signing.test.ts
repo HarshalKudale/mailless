@@ -110,7 +110,7 @@ const code = async (r: Response) => ((await r.json()) as { error?: { code: strin
 describe("signed webhooks into an inbox", () => {
   it("GitHub-style: valid signature stores the message and records how it arrived", async () => {
     const { post, count, raw } = await setup("github", GH_SECRET);
-    const body = JSON.stringify({ title: "Push to main", repository: "mailless" });
+    const body = JSON.stringify({ title: "Push to main", repository: "postsink" });
     const res = await post(body, { "x-hub-signature-256": gh(GH_SECRET, body) });
     expect(res.status).toBe(200);
     expect(count()).toBe(1);

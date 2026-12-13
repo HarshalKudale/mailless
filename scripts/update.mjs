@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Update this project to the latest version of MailLess.
+ * Update this project to the latest version of PostSink.
  *
  * The "Deploy to Cloudflare" button copies the template into your own GitHub account as a brand-new
  * repository with a single commit, so `git pull` can't merge updates into it. This script instead lays the
@@ -149,7 +149,7 @@ try {
   say("\nDone. Kept your Worker name and database.");
   say("\nNext:");
   say("  1. Review:   git diff");
-  say("  2. Publish:  git add -A && git commit -m \"Update MailLess\" && git push");
+  say("  2. Publish:  git add -A && git commit -m \"Update PostSink\" && git push");
   say("Pushing rebuilds your Worker. Your forms, messages and settings are untouched.");
   say("Anything you edited yourself in these files was replaced; `git diff` shows it, and `git checkout -- <file>` brings it back.");
 } finally {

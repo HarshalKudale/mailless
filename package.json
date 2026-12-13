@@ -1,7 +1,7 @@
 {
-  "name": "mailless",
+  "name": "postsink",
   "version": "0.1.0",
-  "description": "MailLess: a self-hosted inbox for your contact forms on Cloudflare Workers. D1 storage, a mail-style dashboard, optional email copies.",
+  "description": "PostSink: a self-hosted inbox for your contact forms on Cloudflare Workers. D1 storage, a mail-style dashboard, optional email copies.",
   "private": true,
   "type": "module",
   "license": "MIT",

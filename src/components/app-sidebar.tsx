@@ -15,7 +15,7 @@ import { useSignOut } from "@/lib/session";
 import { cn } from "@/lib/utils";
 import type { InboxWithStats, InstanceInfo } from "@shared/types";
 
-export const BRAND = "MailLess";
+export const BRAND = "PostSink";
 
 const NAV: [View, string, LucideIcon][] = [
   ["insights", "Insights", BarChart3], ["messages", "Messages", Inbox], ["starred", "Starred", Star], ["spam", "Spam", ShieldAlert], ["failed", "Relay failed", AlertTriangle],
