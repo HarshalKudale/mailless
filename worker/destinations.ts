@@ -311,7 +311,18 @@ export async function attempt(env: Env, type: DestinationType, cfg: DestinationC
   if (type === "webhook" && hopsOf(notice.original) >= MAX_HOPS) return none(`Not sent: this message has already been relayed ${MAX_HOPS} times (a loop?).`, false);
   const req = buildRequest(type, cfg, notice);
   const secret = type === "webhook" ? (cfg as { secret?: string }).secret : undefined;
-  if (secret) setOurs(req.init.headers, "signature", `sha256=${toHex(await hmac(secret, req.init.body))}`);
+  if (secret) {
+    // The original signature (body only) stays for endpoints that already check it. The timestamped one lets an endpoint
+    // refuse a replayed request: it signs `<t>.<body>`, as Stripe does, and the endpoint checks t is recent.
+    const t = String(Math.floor(Date.now() / 1000));
+    const body = typeof req.init.body === "string" ? new TextEncoder().encode(req.init.body) : req.init.body;
+    const stamped = new Uint8Array(t.length + 1 + body.length);
+    stamped.set(new TextEncoder().encode(`${t}.`));
+    stamped.set(body, t.length + 1);
+    setOurs(req.init.headers, "signature", `sha256=${toHex(await hmac(secret, req.init.body))}`);
+    setOurs(req.init.headers, "timestamp", t);
+    setOurs(req.init.headers, "signature-v2", `t=${t},v1=${toHex(await hmac(secret, stamped))}`);
+  }
   // Only for local development and tests: swap the origin *after* the address passed validation, so the validators stay under test.
   const to = new URL(req.url);
   const target = env.NOTIFY_API_BASE ? new URL(to.pathname + to.search, env.NOTIFY_API_BASE).toString() : req.url;

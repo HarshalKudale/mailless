@@ -107,7 +107,7 @@ Under an inbox's **Relays** tab. Email addresses (up to 10), plus up to 5 others
 
 ### Webhook relays
 
-- A **webhook** gets the request as it arrived: the same bytes, with its headers (including the sender's signature headers, so your endpoint can check them itself), plus `X-PostSink-Message-Id` and, if you set a secret, `X-PostSink-Signature: sha256=<hex HMAC-SHA256 of the body>`. A website form is relayed as it was posted (form-encoded stays form-encoded). Keys, cookies and other credentials are never stored, so they are never passed on.
+- A **webhook** gets the request as it arrived: the same bytes, with its headers (including the sender's signature headers, so your endpoint can check them itself), plus `X-PostSink-Message-Id` and, if you set a secret, `X-PostSink-Signature-V2: t=<unix seconds>,v1=<hex HMAC-SHA256 of "<t>.<body>">` (with `X-PostSink-Timestamp`). Check the HMAC and refuse requests whose `t` is more than 5 minutes old, so a captured request can't be replayed. `X-PostSink-Signature: sha256=<hex HMAC-SHA256 of the body>` is still sent for endpoints that check it, but has no timestamp. A website form is relayed as it was posted (form-encoded stays form-encoded). Keys, cookies and other credentials are never stored, so they are never passed on.
 - The body is **rebuilt as JSON** (marked `X-PostSink-Rebuilt: true`) only for a message received before requests were stored whole.
 - A message that has already been relayed 3 times between PostSink inboxes is not sent on again.
 

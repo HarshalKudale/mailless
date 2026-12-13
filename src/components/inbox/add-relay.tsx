@@ -92,7 +92,7 @@ export function AddRelay({ inbox, emails, destinations, onClose }: { inbox: Inbo
           { type: "password", placeholder: type === "discord" ? "https://discord.com/api/webhooks/…" : "https://hooks.slack.com/services/…" }, "Stored encrypted and never shown again.")}
         {type === "webhook" && <>
           {text("url", "Endpoint URL", { placeholder: "https://api.example.com/hooks" }, "Each message is posted as it arrived, never with your keys or cookies. Stored encrypted.")}
-          {text("secret", "Signing secret (optional)", { type: "password" }, <>Adds <code>X-PostSink-Signature</code>, an HMAC-SHA256 of the body.</>)}
+          {text("secret", "Signing secret (optional)", { type: "password" }, <>Adds <code>X-PostSink-Signature-V2</code>, a timestamped HMAC-SHA256 of the body.</>)}
         </>}
         {type === "telegram" && <>
           {text("token", "Bot token", { type: "password", placeholder: "123456789:AA…" }, "Create a bot with @BotFather and paste its token. Stored encrypted.")}
