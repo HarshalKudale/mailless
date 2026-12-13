@@ -134,12 +134,14 @@ messages.patch("/messages/:id", async (c) => {
   }
   if (body?.spam !== undefined && typeof body.spam !== "boolean") return err(c, 400, "validation", "spam must be true or false", "spam");
   if (sets.length === 0 && body?.spam === undefined) return err(c, 400, "nothing_to_save", "Nothing to change.");
-  const row = await c.env.DB.prepare("SELECT status, error_code FROM messages WHERE id = ?").bind(id).first<{ status: string; error_code: string | null }>();
+  // Each write here carries its own owner clause as well as the route's check in ../admin.ts: a second lock on the same door.
+  const mine = ownedMessages(c.env);
+  const row = await c.env.DB.prepare(`SELECT status, error_code FROM messages WHERE id = ? AND ${mine.sql}`).bind(id, ...mine.args).first<{ status: string; error_code: string | null }>();
   if (!row) return err(c, 404, "not_found", "Message not found");
   if (body?.spam === false && row.error_code === "invalid_signature") {
     return err(c, 400, "not_rescuable", "This request failed its signature check, so its content can't be trusted. It stays in Spam.", "spam");
   }
-  if (sets.length) await c.env.DB.prepare(`UPDATE messages SET ${sets.join(", ")} WHERE id = ?`).bind(...args, id).run();
+  if (sets.length) await c.env.DB.prepare(`UPDATE messages SET ${sets.join(", ")} WHERE id = ? AND ${mine.sql}`).bind(...args, id, ...mine.args).run();
   if (body?.spam === true) await markSpam(c.env, [id]);
   if (body?.spam === false) await releaseSpam(c.env, [id]);
   return c.json({ ok: true });
@@ -152,9 +154,10 @@ messages.post("/messages/bulk", async (c) => {
   if (asked.length === 0 || asked.length > 200) return err(c, 400, "validation", "Select between 1 and 200 messages.", "ids");
   const ids = await ownMessageIds(c.env, asked);
   const now = Date.now();
-  /** `UPDATE … WHERE … id IN (these)`, a slice at a time. */
+  const mine = ownedMessages(c.env);
+  /** `UPDATE … WHERE … id IN (these)`, a slice at a time, still limited to the account's own messages. */
   const each = async (sql: (marks: string) => string, ...first: unknown[]) => {
-    for (const part of slices(ids)) await c.env.DB.prepare(sql(part.map(() => "?").join(","))).bind(...first, ...part).run();
+    for (const part of slices(ids)) await c.env.DB.prepare(`${sql(part.map(() => "?").join(","))} AND ${mine.sql}`).bind(...first, ...part, ...mine.args).run();
   };
   switch (body?.action) {
     case "read": await each((m) => `UPDATE messages SET read_at = COALESCE(read_at, ?) WHERE status = 'received' AND id IN (${m})`, now); break;
@@ -233,7 +236,8 @@ messages.post("/messages/read-all", async (c) => {
 });
 
 messages.delete("/messages/:id", async (c) => {
-  await c.env.DB.prepare("DELETE FROM messages WHERE id = ?").bind(c.req.param("id")).run();
+  const mine = ownedMessages(c.env);
+  await c.env.DB.prepare(`DELETE FROM messages WHERE id = ? AND ${mine.sql}`).bind(c.req.param("id"), ...mine.args).run();
   return c.json({ ok: true });
 });
 

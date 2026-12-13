@@ -2,7 +2,7 @@
 
 import { Hono, type Context } from "hono";
 import type { Env } from "../../env";
-import { ValidationError, getInboxById, parseInboxInput, publicInbox, type InboxInput, type InternalInbox } from "../../inboxes";
+import { ValidationError, getInboxById, ownedBy, parseInboxInput, publicInbox, type InboxInput, type InternalInbox } from "../../inboxes";
 import { isEmail } from "../../filters";
 import { forgetTarget } from "../../rules";
 import { emailTargetId } from "../../../shared/targets";
@@ -21,8 +21,9 @@ type AddressBody = { address?: unknown; mode?: unknown; enabled?: unknown; sende
  * it on again keeps the others that way.
  */
 async function saveAddresses(env: Env, inbox: InternalInbox, input: InboxInput, modes: InternalInbox["forward_modes"]) {
-  await env.DB.prepare("UPDATE mappings SET forward_to = ?, forward_enabled = ?, forward_modes = ?, forward_provider = ?, sender_email = ?, sender_name = ?, sender_domain = ?, updated_at = ? WHERE id = ?")
-    .bind(JSON.stringify(input.forward_to), input.forward_enabled ? 1 : 0, JSON.stringify(modes), input.forward_provider, input.sender_email, input.sender_name, input.sender_email.split("@")[1] ?? "", Date.now(), inbox.id)
+  const mine = ownedBy(env);
+  await env.DB.prepare(`UPDATE mappings SET forward_to = ?, forward_enabled = ?, forward_modes = ?, forward_provider = ?, sender_email = ?, sender_name = ?, sender_domain = ?, updated_at = ? WHERE id = ? AND ${mine.sql}`)
+    .bind(JSON.stringify(input.forward_to), input.forward_enabled ? 1 : 0, JSON.stringify(modes), input.forward_provider, input.sender_email, input.sender_name, input.sender_email.split("@")[1] ?? "", Date.now(), inbox.id, ...mine.args)
     .run();
 }
 

@@ -2,7 +2,7 @@
 
 import { Hono } from "hono";
 import type { Env } from "../../env";
-import { ValidationError, getInboxById, type InternalInbox } from "../../inboxes";
+import { ValidationError, getInboxById, ownedBy, ownedMessages, type InternalInbox } from "../../inboxes";
 import { createRule, listRules, ofStage, parseRuleInput, testRule, trapFieldOf, trapRuleId } from "../../rules";
 import { MAX_CONDITIONS, MAX_RULES_PER_STAGE, RULE_STAGES, conditionProblem, type Condition } from "../../../shared/rules";
 import { destinationRows } from "../../relays";
@@ -63,7 +63,8 @@ rulesRoutes.put("/inboxes/:id/rules/order", async (c) => {
   if (!stage || ids.length !== mine.length || !mine.every((id) => ids.includes(id))) {
     return err(c, 400, "validation", "The rules have changed. Reload and try again.", "ids");
   }
-  if (ids.length) await c.env.DB.batch(ids.map((id, i) => c.env.DB.prepare("UPDATE inbox_rules SET priority = ? WHERE id = ? AND inbox_id = ?").bind(i + 1, id, inbox.id)));
+  const theirs = ownedMessages(c.env, "inbox_id");
+  if (ids.length) await c.env.DB.batch(ids.map((id, i) => c.env.DB.prepare(`UPDATE inbox_rules SET priority = ? WHERE id = ? AND inbox_id = ? AND ${theirs.sql}`).bind(i + 1, id, inbox.id, ...theirs.args)));
   return c.json({ ok: true });
 });
 
@@ -74,12 +75,14 @@ rulesRoutes.patch("/inboxes/:id/rules/:ruleId", async (c) => {
   const body = await c.req.json().catch(() => null);
   try {
     const next = parseRuleInput(body, await targetIds(c.env, inbox), rule);
-    await c.env.DB.prepare("UPDATE inbox_rules SET name = ?, enabled = ?, match_type = ?, conditions_json = ?, action_json = ? WHERE id = ? AND inbox_id = ?")
-      .bind(next.name, next.enabled ? 1 : 0, next.match_type, JSON.stringify(next.conditions), JSON.stringify(next.action), rule.id, inbox.id)
+    const theirs = ownedMessages(c.env, "inbox_id");
+    await c.env.DB.prepare(`UPDATE inbox_rules SET name = ?, enabled = ?, match_type = ?, conditions_json = ?, action_json = ? WHERE id = ? AND inbox_id = ? AND ${theirs.sql}`)
+      .bind(next.name, next.enabled ? 1 : 0, next.match_type, JSON.stringify(next.conditions), JSON.stringify(next.action), rule.id, inbox.id, ...theirs.args)
       .run();
     // The setting follows the spam trap rule, so the form's sample code and the message view name the same field.
     if (rule.id === trapRuleId(inbox.id) && trapFieldOf(next.conditions) !== inbox.honeypot_field) {
-      await c.env.DB.prepare("UPDATE mappings SET honeypot_field = ?, updated_at = ? WHERE id = ?").bind(trapFieldOf(next.conditions), Date.now(), inbox.id).run();
+      const mine = ownedBy(c.env);
+      await c.env.DB.prepare(`UPDATE mappings SET honeypot_field = ?, updated_at = ? WHERE id = ? AND ${mine.sql}`).bind(trapFieldOf(next.conditions), Date.now(), inbox.id, ...mine.args).run();
     }
     return c.json({ ok: true });
   } catch (e) {
@@ -90,8 +93,12 @@ rulesRoutes.patch("/inboxes/:id/rules/:ruleId", async (c) => {
 rulesRoutes.delete("/inboxes/:id/rules/:ruleId", async (c) => {
   const id = c.req.param("id");
   const ruleId = c.req.param("ruleId");
-  const gone = await c.env.DB.prepare("DELETE FROM inbox_rules WHERE id = ? AND inbox_id = ?").bind(ruleId, id).run();
+  const theirs = ownedMessages(c.env, "inbox_id");
+  const gone = await c.env.DB.prepare(`DELETE FROM inbox_rules WHERE id = ? AND inbox_id = ? AND ${theirs.sql}`).bind(ruleId, id, ...theirs.args).run();
   // The spam trap rule and the setting that made it go together, so a form's sample code stops asking for the field.
-  if (gone.meta.changes && ruleId === trapRuleId(id)) await c.env.DB.prepare("UPDATE mappings SET honeypot_field = '', updated_at = ? WHERE id = ?").bind(Date.now(), id).run();
+  if (gone.meta.changes && ruleId === trapRuleId(id)) {
+    const mine = ownedBy(c.env);
+    await c.env.DB.prepare(`UPDATE mappings SET honeypot_field = '', updated_at = ? WHERE id = ? AND ${mine.sql}`).bind(Date.now(), id, ...mine.args).run();
+  }
   return c.json({ ok: true });
 });

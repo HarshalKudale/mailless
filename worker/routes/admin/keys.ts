@@ -6,7 +6,7 @@ import { SIGNING_SCHEMES } from "../../signing";
 import { Hono } from "hono";
 import type { Env } from "../../env";
 import type { KeyScope } from "../../../shared/types";
-import { getInboxById } from "../../inboxes";
+import { getInboxById, ownedBy, ownedMessages } from "../../inboxes";
 import { err, notIncluded, createKey } from "./shared";
 
 export const keys = new Hono<{ Bindings: Env }>();
@@ -42,20 +42,23 @@ keys.put("/inboxes/:id/signing", async (c) => {
   if (!pasted && known === "stripe") return err(c, 400, "validation", "Paste the signing secret Stripe shows for the endpoint (whsec_…).", "secret");
   if (pasted && !validSecret(known, pasted)) return err(c, 400, "validation", known === "standard" ? "That isn't a valid signing secret. It should look like whsec_ followed by base64." : known === "stripe" ? "That isn't a Stripe signing secret. It starts with whsec_." : "That secret isn't usable.", "secret");
   const secret = pasted || generateSigningSecret(known);
-  await c.env.DB.prepare("UPDATE mappings SET signing_scheme = ?, signing_secret = ?, updated_at = ? WHERE id = ?")
-    .bind(known, await seal(c.env, secret, `signing:${m.id}`), Date.now(), m.id)
+  const mine = ownedBy(c.env);
+  await c.env.DB.prepare(`UPDATE mappings SET signing_scheme = ?, signing_secret = ?, updated_at = ? WHERE id = ? AND ${mine.sql}`)
+    .bind(known, await seal(c.env, secret, `signing:${m.id}`), Date.now(), m.id, ...mine.args)
     .run();
   return c.json({ ok: true, ...(pasted ? {} : { secret }) });
 });
 
 keys.delete("/inboxes/:id/signing", async (c) => {
-  await c.env.DB.prepare("UPDATE mappings SET signing_scheme = '', signing_secret = '', updated_at = ? WHERE id = ?").bind(Date.now(), c.req.param("id")).run();
+  const mine = ownedBy(c.env);
+  await c.env.DB.prepare(`UPDATE mappings SET signing_scheme = '', signing_secret = '', updated_at = ? WHERE id = ? AND ${mine.sql}`).bind(Date.now(), c.req.param("id"), ...mine.args).run();
   return c.json({ ok: true });
 });
 
 keys.delete("/inboxes/:id/keys/:keyId", async (c) => {
-  await c.env.DB.prepare("UPDATE api_keys SET revoked_at = ? WHERE id = ? AND mapping_id = ? AND revoked_at IS NULL")
-    .bind(Date.now(), c.req.param("keyId"), c.req.param("id"))
+  const theirs = ownedMessages(c.env);
+  await c.env.DB.prepare(`UPDATE api_keys SET revoked_at = ? WHERE id = ? AND mapping_id = ? AND revoked_at IS NULL AND ${theirs.sql}`)
+    .bind(Date.now(), c.req.param("keyId"), c.req.param("id"), ...theirs.args)
     .run();
   return c.json({ ok: true });
 });
