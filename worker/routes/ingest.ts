@@ -245,7 +245,7 @@ const receive = async (c: Ctx) => {
   try {
     received = { bytes: signedBody ?? (await readCapped(c.req.raw, keyLimit)), headers: keptHeaders(c.req.raw.headers) };
     // The relay-loop counter only means something from a backend. A website visitor must not be able to set it.
-    if (inbox.mode === "browser") { delete received.headers["x-postsink-hops"]; delete received.headers["x-mailless-hops"]; }
+    if (inbox.mode === "browser") { delete received.headers["x-postsink-hops"]; }
     const { bytes, contentType } = unwrapGithub(received, authVia);
     // A verified payload is bounded by its total size only: one of GitHub's objects can be far longer than a form field.
     ({ entries } = await parseEntries(bytes, contentType));

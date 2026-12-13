@@ -1,6 +1,6 @@
 {
 	"$schema": "node_modules/wrangler/config-schema.json",
-	"name": "mailless-inbox",
+	"name": "postsink-inbox",
 	"main": "worker/index.ts",
 	"compatibility_date": "2026-12-01",
 	"upload_source_maps": true,
@@ -18,12 +18,12 @@
 	"d1_databases": [
 		{
 			"binding": "DB",
-			"database_name": "mailless-inbox-db"
+			"database_name": "postsink-inbox-db"
 		}
 	],
-	// Optional, for large messages: create a bucket (`npx wrangler r2 bucket create mailless-messages`), take the comment marks
+	// Optional, for large messages: create a bucket (`npx wrangler r2 bucket create postsink-messages`), take the comment marks
 	// off the lines below, redeploy, then switch it on under Account settings → Inbox defaults. `npm run update` keeps it.
-	// "r2_buckets": [{ "binding": "BUCKET", "bucket_name": "mailless-messages" }],
+	// "r2_buckets": [{ "binding": "BUCKET", "bucket_name": "postsink-messages" }],
 	"send_email": [
 		{
 			"name": "EMAIL"
@@ -44,15 +44,15 @@
 		}
 	],
 	// Optional: relay retries on a queue, so they go out on time however many are due (README, "Faster retries").
-	// Create the queue first: npx wrangler queues create mailless-relay-retries
+	// Create the queue first: npx wrangler queues create postsink-relay-retries
 	// "queues": {
-	// 	"producers": [{ "queue": "mailless-relay-retries", "binding": "RELAY_QUEUE" }],
-	// 	"consumers": [{ "queue": "mailless-relay-retries", "max_batch_size": 10, "max_retries": 3 }]
+	// 	"producers": [{ "queue": "postsink-relay-retries", "binding": "RELAY_QUEUE" }],
+	// 	"consumers": [{ "queue": "postsink-relay-retries", "max_batch_size": 10, "max_retries": 3 }]
 	// },
 	// Cloudflare builds every branch other than main as a Worker Preview, and a Preview only gets the bindings listed here.
 	// The rate limiters count separately from production. There is no database here yet: create one for Previews
-	// (npx wrangler d1 create mailless-inbox-preview-db) and add it as
-	// "d1_databases": [{ "binding": "DB", "database_name": "mailless-inbox-preview-db", "database_id": "<its id>" }].
+	// (npx wrangler d1 create postsink-inbox-preview-db) and add it as
+	// "d1_databases": [{ "binding": "DB", "database_name": "postsink-inbox-preview-db", "database_id": "<its id>" }].
 	// Cron triggers don't run on Previews.
 	"previews": {
 		"send_email": [{ "name": "EMAIL" }],

@@ -20,7 +20,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpath
 import { tmpdir } from "node:os";
 import { dirname, join, relative, sep } from "node:path";
 
-const DEFAULT_REPO = "https://github.com/HarshalKudale/mailless";
+const DEFAULT_REPO = "https://github.com/PostSink/postsink";
 /** Never copied from the template, never deleted from your copy. */
 const KEEP = [".git", ".github", "node_modules", "dist", ".wrangler", ".dev.vars"];
 const MARKER = ".upstream-commit";

@@ -188,11 +188,10 @@ export interface OutboundRequest { url: string; init: { method: "POST"; headers:
 const json = (extra: Record<string, string> = {}) => ({ "content-type": "application/json", ...extra });
 
 /** The sender's headers travel on, except those that belong to its own request to us (and our own, which are set afresh). */
-const NOT_PASSED_ON = /^(origin|referer|x-postsink-.*|x-mailless-.*|sec-.*)$/;
+const NOT_PASSED_ON = /^(origin|referer|x-postsink-.*|sec-.*)$/;
 
-/** Our own headers, also sent under the old MailLess names so endpoints and older instances that read those keep working. */
-const OURS = ["x-postsink-", "x-mailless-"];
-const setOurs = (headers: Record<string, string>, name: string, value: string) => { for (const prefix of OURS) headers[prefix + name] = value; };
+/** Our own headers. */
+const setOurs = (headers: Record<string, string>, name: string, value: string) => { headers[`x-postsink-${name}`] = value; };
 
 export function buildRequest(type: DestinationType, cfg: DestinationConfig, n: Notice): OutboundRequest {
   switch (type) {
@@ -283,7 +282,7 @@ function interpret(type: Exclude<DestinationType, "webhook">, status: number, te
 }
 
 function hopsOf(o: Original | undefined): number {
-  return Math.max(0, ...OURS.map((prefix) => Math.floor(Number(o?.headers[`${prefix}hops`]) || 0)));
+  return Math.max(0, Math.floor(Number(o?.headers["x-postsink-hops"]) || 0));
 }
 
 /** The first 500 characters of a response, without reading the rest of however much an endpoint sends. */
