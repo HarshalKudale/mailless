@@ -4,7 +4,7 @@ import { type Context } from "hono";
 import type { Env } from "../../env";
 import type { KeyScope } from "../../../shared/types";
 import { hashVisitor, randomToken, sha256Hex, uuid } from "../../crypto";
-import { edgeAllows, hit } from "../../ratelimit";
+import { edgeAllows, hit, limitKey } from "../../ratelimit";
 import { ownedMessages, type InboxInput, type InternalInbox } from "../../inboxes";
 import { forwardingProblem } from "../../forwarding";
 import * as resend from "../../resend-api";
@@ -24,18 +24,24 @@ export async function notIncluded(c: Context<{ Bindings: Env }>, feature: Featur
 }
 
 /**
- * Throttle password guesses (login, recovery and the current password on change): per visitor and instance-wide. With the
- * optional AUTH_LIMITER binding, a burst from one visitor is turned away at the edge before it costs any D1 writes.
+ * Throttle password guesses: per visitor and instance-wide, in a bucket per route ("login", "recover", "password") so a
+ * flood of guesses at one can't shut the others. With the optional AUTH_LIMITER binding, a burst from one visitor is turned
+ * away at the edge before it costs any D1 writes.
+ *
+ * Only an attempt the visitor's own limit let through counts toward the instance-wide one. Otherwise one address could
+ * keep guessing after its own limit, fill the shared count and lock the owner out from everywhere else.
  */
+export const PER_VISITOR_ATTEMPTS = 10;
+export const INSTANCE_ATTEMPTS = 100;
+
 export async function tooManyAttempts(c: Context<{ Bindings: Env }>, bucket: string): Promise<Response | null> {
-  const who = await hashVisitor(c.env, c.req.header("CF-Connecting-IP") ?? "unknown");
-  if (!(await edgeAllows(c.env.AUTH_LIMITER, `${bucket}:${who}`))) {
-    return c.json({ ok: false, error: { code: "too_many_attempts", message: "Too many attempts. Try again in a minute." } }, 429, { "Retry-After": "60" });
-  }
-  const [perIp, global] = await Promise.all([hit(c.env, `${bucket}:${who}`, 900), hit(c.env, `${bucket}:all`, 900)]);
-  if (perIp.count > 10 || global.count > 100) {
-    return c.json({ ok: false, error: { code: "too_many_attempts", message: "Too many attempts. Try again in a few minutes." } }, 429, { "Retry-After": String(perIp.resetIn) });
-  }
+  const who = await hashVisitor(c.env, limitKey(c.req.header("CF-Connecting-IP") ?? "unknown"));
+  const refuse = (retry: number, message: string) => c.json({ ok: false, error: { code: "too_many_attempts", message } }, 429, { "Retry-After": String(retry) });
+  if (!(await edgeAllows(c.env.AUTH_LIMITER, `${bucket}:${who}`))) return refuse(60, "Too many attempts. Try again in a minute.");
+  const perIp = await hit(c.env, `${bucket}:${who}`, 900);
+  if (perIp.count > PER_VISITOR_ATTEMPTS) return refuse(perIp.resetIn, "Too many attempts. Try again in a few minutes.");
+  const global = await hit(c.env, `${bucket}:all`, 900);
+  if (global.count > INSTANCE_ATTEMPTS) return refuse(global.resetIn, "Too many attempts. Try again in a few minutes.");
   return null;
 }
 

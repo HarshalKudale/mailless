@@ -6,13 +6,14 @@ import { Hono } from "hono";
 import type { Env } from "../../env";
 import type { DestinationType } from "../../../shared/types";
 import { uuid } from "../../crypto";
-import { ValidationError, getInboxById, listInboxesWithStats, ownedBy, parseInboxInput, publicInbox, rowToKey } from "../../inboxes";
+import { ValidationError, getInboxById, listInboxesWithStats, ownedBy, ownedMessages, parseInboxInput, publicInbox, rowToKey } from "../../inboxes";
 import { saveFilterRules } from "../../filters";
 import { forgetTarget, setSpamTrap } from "../../rules";
 import { emailTargetId } from "../../../shared/targets";
 import { acceptMessage } from "../../pipeline";
 import { destinationRows } from "../../relays";
 import { jsonRequest } from "../../stored";
+import { sealTurnstile } from "../../secret-box";
 import { err, notIncluded, checkForwarding, createKey } from "./shared";
 
 export const inboxes = new Hono<{ Bindings: Env }>();
@@ -50,7 +51,7 @@ inboxes.post("/inboxes", async (c) => {
     .bind(
       id, input.slug, input.name, input.description, input.status, input.mode, input.kind, input.sender_email, input.sender_name,
       input.sender_email.split("@")[1] ?? "", input.subject_template, input.reply_to_field, JSON.stringify(input.forward_rules), input.forward_match, input.forward_enabled ? 1 : 0,
-      input.forward_provider, JSON.stringify(input.forward_to), JSON.stringify(input.allowed_origins), input.honeypot_field, input.turnstile_secret ?? "",
+      input.forward_provider, JSON.stringify(input.forward_to), JSON.stringify(input.allowed_origins), input.honeypot_field, await sealTurnstile(c.env, id, input.turnstile_secret ?? ""),
       JSON.stringify(input.filters), input.rate_limit_max, input.rate_limit_window, input.daily_limit, input.retention_days, now, now,
       c.env.TENANT ?? "", input.drop_response,
     )
@@ -87,14 +88,15 @@ inboxes.patch("/inboxes/:id", async (c) => {
   await c.env.DB.prepare(
     `UPDATE mappings SET name=?, description=?, status=?, mode=?, kind=?, sender_email=?, sender_name=?, sender_domain=?, subject_template=?,
        reply_to_field=?, forward_rules=?, forward_match=?, forward_enabled=?, forward_provider=?, forward_to=?, allowed_origins=?, honeypot_field=?, turnstile_secret=?, rate_limit_max=?,
-       rate_limit_window=?, daily_limit=?, retention_days=?, drop_response=?, updated_at=? WHERE id=?`,
+       rate_limit_window=?, daily_limit=?, retention_days=?, drop_response=?, updated_at=? WHERE id=? AND ${ownedBy(c.env).sql}`,
   )
     .bind(
       input.name, input.description, input.status, input.mode, input.kind, input.sender_email, input.sender_name, input.sender_email.split("@")[1] ?? "",
       input.subject_template, input.reply_to_field, JSON.stringify(input.forward_rules), input.forward_match, input.forward_enabled ? 1 : 0, input.forward_provider, JSON.stringify(input.forward_to),
-      JSON.stringify(input.allowed_origins), input.honeypot_field, input.turnstile_secret ?? existing._turnstile_secret,
+      JSON.stringify(input.allowed_origins), input.honeypot_field,
+      input.turnstile_secret === undefined ? existing._turnstile_secret : await sealTurnstile(c.env, existing.id, input.turnstile_secret),
       input.rate_limit_max, input.rate_limit_window, input.daily_limit, input.retention_days, input.drop_response,
-      Date.now(), existing.id,
+      Date.now(), existing.id, ...ownedBy(c.env).args,
     )
     .run();
   if (input.honeypot_field !== existing.honeypot_field) await setSpamTrap(c.env, existing.id, input.honeypot_field);
@@ -104,13 +106,18 @@ inboxes.patch("/inboxes/:id", async (c) => {
 });
 
 inboxes.delete("/inboxes/:id", async (c) => {
-  const id = c.req.param("id");
+  // Looked up with the owner clause here too, not only in ../admin.ts: nothing below is deleted unless the inbox is the account's.
+  const inbox = await getInboxById(c.env, c.req.param("id"));
+  if (!inbox) return c.json({ ok: true });
+  const id = inbox.id;
+  const mine = ownedBy(c.env);
+  const theirs = (column: string) => ownedMessages(c.env, column);
   await c.env.DB.batch([
-    c.env.DB.prepare("DELETE FROM messages WHERE mapping_id = ?").bind(id),
-    c.env.DB.prepare("DELETE FROM api_keys WHERE mapping_id = ?").bind(id),
-    c.env.DB.prepare("DELETE FROM destinations WHERE mapping_id = ?").bind(id),
-    c.env.DB.prepare("DELETE FROM inbox_rules WHERE inbox_id = ?").bind(id),
-    c.env.DB.prepare("DELETE FROM mappings WHERE id = ?").bind(id),
+    c.env.DB.prepare(`DELETE FROM messages WHERE mapping_id = ? AND ${theirs("mapping_id").sql}`).bind(id, ...theirs("mapping_id").args),
+    c.env.DB.prepare(`DELETE FROM api_keys WHERE mapping_id = ? AND ${theirs("mapping_id").sql}`).bind(id, ...theirs("mapping_id").args),
+    c.env.DB.prepare(`DELETE FROM destinations WHERE mapping_id = ? AND ${theirs("mapping_id").sql}`).bind(id, ...theirs("mapping_id").args),
+    c.env.DB.prepare(`DELETE FROM inbox_rules WHERE inbox_id = ? AND ${theirs("inbox_id").sql}`).bind(id, ...theirs("inbox_id").args),
+    c.env.DB.prepare(`DELETE FROM mappings WHERE id = ? AND ${mine.sql}`).bind(id, ...mine.args),
   ]);
   return c.json({ ok: true });
 });
@@ -166,7 +173,8 @@ inboxes.post("/inboxes/:id/destinations", async (c) => {
 
 /** Name, on/off and rules can change. The credentials can't: to use different ones, remove the destination and add it again. */
 inboxes.patch("/inboxes/:id/destinations/:did", async (c) => {
-  const row = await c.env.DB.prepare("SELECT * FROM destinations WHERE id = ? AND mapping_id = ?").bind(c.req.param("did"), c.req.param("id")).first<DestinationRow>();
+  const theirs = ownedMessages(c.env);
+  const row = await c.env.DB.prepare(`SELECT * FROM destinations WHERE id = ? AND mapping_id = ? AND ${theirs.sql}`).bind(c.req.param("did"), c.req.param("id"), ...theirs.args).first<DestinationRow>();
   if (!row) return err(c, 404, "not_found", "Destination not found");
   const body = (await c.req.json().catch(() => null)) as { name?: unknown; enabled?: unknown; rules?: unknown; mode?: unknown } | null;
   const mode = body?.mode === "all" || body?.mode === "rule_only" ? body.mode : row.routing_mode;
@@ -174,14 +182,15 @@ inboxes.patch("/inboxes/:id/destinations/:did", async (c) => {
   if (rules && !rules.ok) return err(c, 400, "validation", rules.message, "rules");
   const name = typeof body?.name === "string" && body.name.trim() ? body.name.trim().slice(0, 60) : row.name;
   const enabled = typeof body?.enabled === "boolean" ? (body.enabled ? 1 : 0) : row.enabled;
-  await c.env.DB.prepare("UPDATE destinations SET name = ?, enabled = ?, rules = ?, routing_mode = ? WHERE id = ?")
-    .bind(name, enabled, rules?.ok ? JSON.stringify(rules.rules) : row.rules, mode, row.id)
+  await c.env.DB.prepare(`UPDATE destinations SET name = ?, enabled = ?, rules = ?, routing_mode = ? WHERE id = ? AND ${theirs.sql}`)
+    .bind(name, enabled, rules?.ok ? JSON.stringify(rules.rules) : row.rules, mode, row.id, ...theirs.args)
     .run();
   return c.json({ ok: true, destination: rowToDestination((await c.env.DB.prepare("SELECT * FROM destinations WHERE id = ?").bind(row.id).first<DestinationRow>())!) });
 });
 
 inboxes.delete("/inboxes/:id/destinations/:did", async (c) => {
-  const gone = await c.env.DB.prepare("DELETE FROM destinations WHERE id = ? AND mapping_id = ?").bind(c.req.param("did"), c.req.param("id")).run();
+  const theirs = ownedMessages(c.env);
+  const gone = await c.env.DB.prepare(`DELETE FROM destinations WHERE id = ? AND mapping_id = ? AND ${theirs.sql}`).bind(c.req.param("did"), c.req.param("id"), ...theirs.args).run();
   if (gone.meta.changes) await forgetTarget(c.env, c.req.param("id"), c.req.param("did"));
   return c.json({ ok: true });
 });

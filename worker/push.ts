@@ -4,6 +4,7 @@
 //
 // With an extension (accounts) none of this is on: it brings its own devices and its own routes.
 
+import { edgeAllows, limitKey } from "./ratelimit";
 import { Hono } from "hono";
 import type { Env } from "./env";
 import type { Happened } from "./extension";
@@ -80,6 +81,11 @@ export const pushDevices = new Hono<{ Bindings: Env }>().put("/", async (c) => {
 export const pushForget = new Hono<{ Bindings: Env }>().post("/", async (c) => {
   const body = (await c.req.json().catch(() => null)) as { token?: unknown } | null;
   if (!isToken(body?.token)) return c.json(invalid, 400);
-  await c.env.DB.prepare("DELETE FROM phone_devices WHERE token = ?").bind(body.token).run();
+  // Open to anyone, so a flood is turned away at the edge, and only a token that is on the list costs a write.
+  if (!(await edgeAllows(c.env.AUTH_LIMITER, `forget:${limitKey(c.req.header("CF-Connecting-IP") ?? "unknown")}`))) {
+    return c.json({ ok: false, error: { code: "too_many_attempts", message: "Too many requests. Try again in a minute." } }, 429, { "Retry-After": "60" });
+  }
+  const known = await c.env.DB.prepare("SELECT 1 AS x FROM phone_devices WHERE token = ?").bind(body.token).first();
+  if (known) await c.env.DB.prepare("DELETE FROM phone_devices WHERE token = ?").bind(body.token).run();
   return c.json({ ok: true });
 });

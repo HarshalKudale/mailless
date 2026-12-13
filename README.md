@@ -107,7 +107,7 @@ Under an inbox's **Relays** tab. Email addresses (up to 10), plus up to 5 others
 
 ### Webhook relays
 
-- A **webhook** gets the request as it arrived: the same bytes, with its headers (including the sender's signature headers, so your endpoint can check them itself), plus `X-PostSink-Message-Id` and, if you set a secret, `X-PostSink-Signature: sha256=<hex HMAC-SHA256 of the body>`. A website form is relayed as it was posted (form-encoded stays form-encoded). Keys, cookies and other credentials are never stored, so they are never passed on.
+- A **webhook** gets the request as it arrived: the same bytes, with its headers (including the sender's signature headers, so your endpoint can check them itself), plus `X-PostSink-Message-Id` and, if you set a secret, `X-PostSink-Signature-V2: t=<unix seconds>,v1=<hex HMAC-SHA256 of "<t>.<body>">` (with `X-PostSink-Timestamp`). Check the HMAC and refuse requests whose `t` is more than 5 minutes old, so a captured request can't be replayed. `X-PostSink-Signature: sha256=<hex HMAC-SHA256 of the body>` is still sent for endpoints that check it, but has no timestamp. A website form is relayed as it was posted (form-encoded stays form-encoded). Keys, cookies and other credentials are never stored, so they are never passed on.
 - The body is **rebuilt as JSON** (marked `X-PostSink-Rebuilt: true`) only for a message received before requests were stored whole.
 - A message that has already been relayed 3 times between PostSink inboxes is not sent on again.
 
@@ -209,7 +209,7 @@ Add it per inbox, under *Inbox settings → Relays → Add relay → Email*. Cho
 
 #### With Cloudflare Email
 
-1. **Connect Cloudflare** (about a minute). Click **Create token on Cloudflare**; it opens the token page with the permissions filled in (see your domains, add and list verified addresses, set up domains for sending). The token box is already waiting when you come back (with the link again, in case you closed the tab). Paste the token and the check starts by itself, then you land back on the inbox. The token is stored encrypted in D1 with a random key that is also kept in D1: that keeps it out of the dashboard, logs and ordinary queries, but someone who can read your whole database can read the token, so give it only the permissions listed. A `CF_API_TOKEN` Worker secret also works and takes precedence.
+1. **Connect Cloudflare** (about a minute). Click **Create token on Cloudflare**; it opens the token page with the permissions filled in (see your domains, add and list verified addresses, set up domains for sending). The token box is already waiting when you come back (with the link again, in case you closed the tab). Paste the token and the check starts by itself, then you land back on the inbox. The token is stored encrypted in D1. Without a `MASTER_KEY` secret the key is a random value also kept in D1: that keeps the token out of the dashboard, logs and ordinary queries, but someone who can read your whole database can read the token. [Set `MASTER_KEY`](#master-key) to keep the key out of the database, and give the token only the permissions listed. A `CF_API_TOKEN` Worker secret also works and takes precedence.
 2. **From:** pick one of your Cloudflare domains and a sender name (`contact@example.com`). If the domain isn't onboarded for *Email Sending* yet, one button does it for you (the same as *Email Sending → Onboard Domain*). Cloudflare adds the DNS records itself, which can take a few minutes. A `workers.dev` address can't be a sender, and the domain must use Cloudflare DNS.
 3. **To:** enter the address. On Workers Free, an address that isn't verified yet offers **Send the verification link**; open the link Cloudflare emails it, then press **Add relay** again. On Workers Paid any address works and there is nothing to verify.
 
@@ -350,7 +350,7 @@ Public form endpoints can't be made "secret" — anything in a browser can be co
 | **Relayed email: From = your domain, submitter in Reply-To** | DMARC failures / spoofing | both |
 | **Verified recipients (Workers Free)** | Relaying email to an address you don't control: Cloudflare only sends to addresses whose owner clicked its verification link | both |
 
-Dashboard: salted PBKDF2 password hash in D1, HMAC-signed `HttpOnly; Secure; SameSite=Strict` session bound to that hash and to the optional `ADMIN_PASSWORD` secret (changing either logs everyone else out), a first-password-wins setup (an unclaimed instance has no token and can't act on anything), login throttling (bursts turned away at the edge, then per visitor and instance-wide), same-origin check on writes, strict CSP. IP addresses are stored only as a salted HMAC. Rate-limited and unauthenticated requests are not stored (they'd amplify an attack into D1 writes). Message text is only ever shown as plain text in the dashboard. Plain http is accepted only from your own machine or network (localhost, one-word and `.lan`/`.local` names, private addresses); anywhere else a page is sent to https and anything else is refused, and https answers carry HSTS.
+Dashboard: salted PBKDF2 password hash in D1, HMAC-signed `HttpOnly; Secure; SameSite=Strict` session bound to that hash and to the optional `ADMIN_PASSWORD` secret (changing either logs everyone else out), a first-password-wins setup (an unclaimed instance has no token and can't act on anything), login throttling (bursts turned away at the edge, then per visitor and instance-wide, where only attempts a visitor's own limit let through count toward the instance-wide one, and an IPv6 visitor is its /64; recovery with `ADMIN_PASSWORD` has its own limit), same-origin check on writes, strict CSP. IP addresses are stored only as a salted HMAC. Rate-limited and unauthenticated requests are not stored (they'd amplify an attack into D1 writes). Message text is only ever shown as plain text in the dashboard. Plain http is accepted only from your own machine or network (localhost, one-word and `.lan`/`.local` names, private addresses); anywhere else a page is sent to https and anything else is refused, and https answers carry HSTS.
 
 ### Gate the dashboard with Zero Trust
 
@@ -363,6 +363,16 @@ When both are set the Worker verifies the Access JWT's signature, issuer, audien
 ### A separate address for your forms
 
 You can give inboxes their own host, like `in.example.com`, that takes posted messages and nothing else. Add it to the Worker as a custom domain, then add the variable `INGEST_HOST` with that host name. An inbox's address becomes `https://in.example.com/<inbox id>` (the old `/v1/in/<inbox id>` still works on both hosts), and the dashboard shows the new one. That host serves no dashboard, no pages and no reading API, so you can put it behind different rules from the dashboard's.
+
+
+### Master key
+
+`MASTER_KEY` is an optional Worker secret that signs dashboard sessions and encrypts the credentials PostSink stores (Cloudflare token, Resend key, relay addresses and bot tokens, signing and Turnstile secrets). Without it, that key is a random value kept in D1, so a copy of your database holds the key to its own secrets. With it, the key is only in your Worker's secrets.
+
+1. Make a long random value, for example with `openssl rand -base64 32`, and keep a copy somewhere safe.
+2. Add it as a **Secret** named `MASTER_KEY` (Worker → **Settings → Variables and Secrets**, or `npx wrangler secret put MASTER_KEY`), and deploy.
+
+Everything stored before keeps working: it is read with the old key and sealed again under the master key in the background. Setting it signs everyone out of the dashboard once. **Keep it**: if you remove or change `MASTER_KEY` later, stored credentials can't be read and have to be entered again. To change it, put the old value in `MASTER_KEY_PREVIOUS` and the new one in `MASTER_KEY`, wait a day, then remove `MASTER_KEY_PREVIOUS`.
 
 ## Forgot or want to change your password?
 

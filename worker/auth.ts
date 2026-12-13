@@ -1,7 +1,7 @@
 import type { Context, MiddlewareHandler } from "hono";
 import { getCookie, setCookie, deleteCookie } from "hono/cookie";
 import type { Env } from "./env";
-import { b64url, b64urlDecode, getInstanceSecret, hmac, safeEqual, sha256Hex } from "./crypto";
+import { b64url, b64urlDecode, hmac, safeEqual, sha256Hex, signingSecret } from "./crypto";
 import { getSetting, setSetting } from "./settings";
 import { validateNewPassword, verifyPassword } from "./password";
 import type { SessionInfo } from "../shared/types";
@@ -78,7 +78,8 @@ async function sessionKey(env: Env, state: AuthState): Promise<Uint8Array> {
   // which "Sign out everywhere" changes. (No epoch is the same as before there was one, so nobody is signed out by an update.)
   const passwords = state.secret ? `${state.hash ?? ""}|${await sha256Hex(state.secret)}` : state.hash;
   const bound = state.epoch ? `${passwords}|epoch:${state.epoch}` : passwords;
-  return new Uint8Array(await hmac(await getInstanceSecret(env), "session-key:" + bound));
+  // With MASTER_KEY set, sessions are signed with it (crypto.ts): setting it signs everyone out once.
+  return new Uint8Array(await hmac(await signingSecret(env), "session-key:" + bound));
 }
 
 async function sign(env: Env, state: AuthState, payload: string): Promise<string> {

@@ -33,6 +33,14 @@ export interface Env {
   CF_API_TOKEN?: string;
   /** Optional: a second dashboard password, beside the one saved from the dashboard (auth.ts). */
   ADMIN_PASSWORD?: string;
+  /**
+   * Optional but recommended: a long random value (`openssl rand -base64 32`) that signs dashboard sessions and encrypts stored
+   * credentials, kept out of the database (crypto.ts, secret-box.ts). Once set, keep it: removing or changing it makes the
+   * stored credentials unreadable. To change it, keep the old value as MASTER_KEY_PREVIOUS for a day while stored values move over.
+   */
+  MASTER_KEY?: string;
+  /** Optional: the MASTER_KEY before the current one, while stored values move over to the new one. */
+  MASTER_KEY_PREVIOUS?: string;
   /** Optional: use this Resend API key instead of connecting one from the dashboard. */
   RESEND_API_KEY?: string;
   /** Optional: the JSON key of a Firebase service account, which sends the phone app its notifications (push.ts). */

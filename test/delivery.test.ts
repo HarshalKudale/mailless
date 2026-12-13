@@ -95,6 +95,10 @@ describe("forwarding to a webhook", () => {
     expect(calls[0].body).toBe(BODY);
     expect(calls[0].headers).toMatchObject({ "x-postsink-message-id": body.id, "x-postsink-signature": `sha256=${hex("out-secret", BODY)}`, "x-postsink-hops": "1", "x-github-event": "push", "x-hub-signature-256": "sha256=abc", "content-type": "application/json" });
     for (const name of ["authorization", "cookie", "x-postsink-rebuilt"]) expect(calls[0].headers[name]).toBeUndefined();
+    // The timestamped signature, which lets the endpoint refuse a replay.
+    const t = calls[0].headers["x-postsink-timestamp"];
+    expect(Math.abs(Number(t) - Date.now() / 1000)).toBeLessThan(60);
+    expect(calls[0].headers["x-postsink-signature-v2"]).toBe(`t=${t},v1=${hex("out-secret", `${t}.${BODY}`)}`);
 
     const { message, delivery_log } = await open(body.id);
     expect(message.headers).toMatchObject({ "x-github-event": "push", "x-hub-signature-256": "sha256=abc" });

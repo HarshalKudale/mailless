@@ -165,9 +165,12 @@ describe("forgot password", () => {
     expect(await w.hash()).toBe(before);
   });
 
-  it("shares the sign-in limit on guesses", async () => {
+  it("has a limit on guesses of its own, so a flood of sign-in guesses can't lock it", async () => {
     const w = await saved({ ADMIN_PASSWORD: SECRET });
-    for (let n = 0; n < 10; n++) await w.post("/login", { password: "a-wrong-guess-here" });
+    for (let n = 0; n < 11; n++) await w.post("/login", { password: "a-wrong-guess-here" });
+    expect((await w.post("/login", { password: SECRET })).status).toBe(429);
+    expect((await recover(w, { admin_password: SECRET })).status).toBe(200);
+    for (let n = 0; n < 10; n++) await recover(w, { admin_password: "a-wrong-guess-here" });
     expect((await recover(w, { admin_password: SECRET })).status).toBe(429);
   });
 

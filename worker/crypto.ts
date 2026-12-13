@@ -71,6 +71,35 @@ export async function getInstanceSecret(env: Env): Promise<string> {
   return (cachedSecret = again!.value);
 }
 
+// ---- the master key (a Worker secret, never stored in D1) ----------------------------------
+
+/**
+ * MASTER_KEY, when set, is what signs dashboard sessions and encrypts stored credentials. It lives only in the Worker's
+ * secrets, so a copy of the database (an export, a leaked read token) no longer holds the key to its own secrets.
+ * MASTER_KEY_PREVIOUS is the one before, while a rotation finishes: stored values are still opened with it and sealed again
+ * with the new one (secret-box.ts). Without either, the instance secret in D1 is used, as before.
+ */
+export function masterKeys(env: Env): { current: string | null; previous: string | null } {
+  const clean = (v: string | undefined) => (v ?? "").trim() || null;
+  return { current: clean(env.MASTER_KEY), previous: clean(env.MASTER_KEY_PREVIOUS) };
+}
+
+const rootCache = new Map<string, string>();
+
+/** The secret sessions are signed with: the master key mixed with this instance's secret, or the instance secret alone. */
+export async function signingSecret(env: Env, master = masterKeys(env).current): Promise<string> {
+  const instance = await getInstanceSecret(env);
+  if (!master) return instance;
+  const id = `${master}\u0000${instance}`;
+  let root = rootCache.get(id);
+  if (!root) {
+    root = toHex(await hmac(master, "postsink-root:" + instance));
+    rootCache.clear();
+    rootCache.set(id, root);
+  }
+  return root;
+}
+
 /** Stable, non-reversible visitor identifier: HMAC(ip) truncated. Raw IPs are never stored. */
 export async function hashVisitor(env: Env, ip: string): Promise<string> {
   const secret = await getInstanceSecret(env);

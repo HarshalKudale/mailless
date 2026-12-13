@@ -35,7 +35,7 @@ session.post("/login", async (c) => {
 session.post("/recover", async (c) => {
   const state = await authState(c.env);
   if (state.mode !== "password") return err(c, 400, "not_password_mode", "This dashboard doesn't sign in with a password.");
-  const limited = await tooManyAttempts(c, "login");
+  const limited = await tooManyAttempts(c, "recover");
   if (limited) return limited;
   const body = (await c.req.json().catch(() => null)) as { admin_password?: unknown; password?: unknown } | null;
   const secret = typeof body?.admin_password === "string" ? body.admin_password : "";
@@ -83,7 +83,7 @@ export const password = new Hono<{ Bindings: Env }>();
 password.post("/password", async (c) => {
   const state = await authState(c.env);
   if (state.mode !== "password") return err(c, 400, "not_password_mode", "This dashboard doesn't sign in with a password.");
-  const limited = await tooManyAttempts(c, "login");
+  const limited = await tooManyAttempts(c, "password");
   if (limited) return limited;
   const body = (await c.req.json().catch(() => null)) as { current?: unknown; password?: unknown } | null;
   const current = typeof body?.current === "string" ? body.current : "";

@@ -101,6 +101,15 @@ describe("push notifications on your own deployment", () => {
     expect((await w.forget("short")).status).toBe(400);
   });
 
+  it("only write to the database to forget a phone that is on the list", async () => {
+    const w = await withInbox();
+    const writes: string[] = [];
+    const prepare = w.env.DB.prepare.bind(w.env.DB);
+    w.env.DB.prepare = ((sql: string) => (/^\s*(INSERT|UPDATE|DELETE)/i.test(sql) && writes.push(sql), prepare(sql))) as typeof w.env.DB.prepare;
+    for (let i = 0; i < 5; i++) expect((await w.forget(PHONE.slice(0, -1) + String(i))).status).toBe(200);
+    expect(writes.filter((sql) => sql.includes("phone_devices"))).toEqual([]);
+  });
+
   it("follow what each phone chose", async () => {
     const w = await withInbox();
     await w.register(PHONE, { previews: false });
