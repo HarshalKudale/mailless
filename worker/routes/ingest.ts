@@ -9,7 +9,7 @@ import { keptHeaders, type Received } from "../stored";
 import { unwrapGithub } from "../view";
 import { unseal } from "../secret-box";
 import { SIGNING_SCHEMES, signatureHeaderPresent, verifySignature } from "../signing";
-import { edgeAllows, hit } from "../ratelimit";
+import { edgeAllows, hit, limitKey } from "../ratelimit";
 import { verifyTurnstile } from "../turnstile";
 import { acceptMessage, recordMessage, type SubmissionMeta } from "../pipeline";
 import { allMatches, countHits, firstMatch, listRules, trapRuleId, checkCode } from "../rules";
@@ -131,7 +131,7 @@ const receive = async (c: Ctx) => {
   // 1) Coarse per-IP flood guard (no D1 involved). Website forms only: services such as GitHub and Stripe deliver everyone's
   // webhooks from the same few addresses. Server inboxes are limited per inbox once the request has authenticated.
   const tooMany: Reply = { status: 429, code: "rate_limited", message: "Too many requests", headers: { "Retry-After": "60" } };
-  if (inbox.mode === "browser" && !(await withinEdgeLimit(env, `ip:${ip || "unknown"}`))) return reply(c, tooMany);
+  if (inbox.mode === "browser" && !(await withinEdgeLimit(env, `ip:${limitKey(ip || "unknown")}`))) return reply(c, tooMany);
 
   // 2) Authenticate the caller according to the inbox's mode.
   let authVia: SubmissionMeta["authVia"];
@@ -213,7 +213,7 @@ const receive = async (c: Ctx) => {
     }
     cors = corsHeaders(new URL(origin).origin);
     authVia = "origin";
-    identity = `ip:${await hashVisitor(env, ip || "unknown")}`;
+    identity = `ip:${await hashVisitor(env, limitKey(ip || "unknown"))}`; // a /64 for IPv6 (ratelimit.ts)
   }
   const withCors = (r: Reply): Response => reply(c, { ...r, headers: { ...cors, ...(r.headers ?? {}) } });
 
