@@ -370,7 +370,7 @@ export default function SettingsPage() {
   const section = groups.flatMap(([, items]) => items).find((item) => item.id === asked)?.id ?? "account";
 
   const heads: Record<Section, [string, string, string]> = {
-    account: accounts ? ["Just you", "Profile and sign-in", "Who you are here and how you get in."] : ["This instance", "Dashboard access", "How you get into this MailLess."],
+    account: accounts ? ["Just you", "Profile and sign-in", "Who you are here and how you get in."] : ["This instance", "Dashboard access", "How you get into this PostSink."],
     plan: ["Your account", "Plan and billing", "What you pay for, and where your receipts are."],
     usage: ["Your account", "Usage", `What you have used of your ${capital(usage?.name ?? "")} plan.`],
     defaults: ["Every inbox", "Inbox defaults", "Applies to all inboxes unless one says otherwise."],

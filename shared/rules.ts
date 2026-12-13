@@ -84,7 +84,7 @@ export function conditionProblem(c: Condition): string | null {
 export interface Envelope {
   header: Record<string, string>;
   body: Record<string, unknown>;
-  /** The message's own fields as text, which is what `body.*` reads. MailLess's control fields aren't among them. */
+  /** The message's own fields as text, which is what `body.*` reads. PostSink's control fields aren't among them. */
   fields: string[];
   meta: { content_type: string; size_bytes: number; country: string | null; links: number; ip: string | null; auth: string | null };
   raw: string;

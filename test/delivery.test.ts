@@ -93,8 +93,10 @@ describe("forwarding to a webhook", () => {
     expect(calls).toHaveLength(1);
     expect(calls[0].url).toBe(HOOK);
     expect(calls[0].body).toBe(BODY);
-    expect(calls[0].headers).toMatchObject({ "x-mailless-message-id": body.id, "x-mailless-signature": `sha256=${hex("out-secret", BODY)}`, "x-mailless-hops": "1", "x-github-event": "push", "x-hub-signature-256": "sha256=abc", "content-type": "application/json" });
-    for (const name of ["authorization", "cookie", "x-mailless-rebuilt"]) expect(calls[0].headers[name]).toBeUndefined();
+    expect(calls[0].headers).toMatchObject({ "x-postsink-message-id": body.id, "x-postsink-signature": `sha256=${hex("out-secret", BODY)}`, "x-postsink-hops": "1", "x-github-event": "push", "x-hub-signature-256": "sha256=abc", "content-type": "application/json" });
+    // The old MailLess names are still sent, for endpoints that check them.
+    expect(calls[0].headers).toMatchObject({ "x-mailless-message-id": body.id, "x-mailless-signature": `sha256=${hex("out-secret", BODY)}`, "x-mailless-hops": "1" });
+    for (const name of ["authorization", "cookie", "x-postsink-rebuilt", "x-mailless-rebuilt"]) expect(calls[0].headers[name]).toBeUndefined();
 
     const { message, delivery_log } = await open(body.id);
     expect(message.headers).toMatchObject({ "x-github-event": "push", "x-hub-signature-256": "sha256=abc" });
@@ -154,14 +156,14 @@ describe("forwarding to a webhook", () => {
     expect(calls[0].body).toBe(body);
     // The dashboard shows it all as written, leaving out only what was left blank.
     expect((await open(sent.body.id)).message.payload).toEqual([["a", "<b>1</b>"], ["private", "2"]]);
-    expect(calls[0].headers).not.toHaveProperty("x-mailless-rebuilt");
+    expect(calls[0].headers).not.toHaveProperty("x-postsink-rebuilt");
   });
 
-  it("stops a message that has been round too many times", async () => {
+  for (const header of ["x-postsink-hops", "x-mailless-hops"]) it(`stops a message that has been round too many times (${header})`, async () => {
     const calls = receiver();
     const { post, hook, open } = await setup();
     await hook();
-    const { body } = await post(BODY, { "x-mailless-hops": String(MAX_HOPS) });
+    const { body } = await post(BODY, { [header]: String(MAX_HOPS) });
     expect(calls).toHaveLength(0);
     expect((await open(body.id)).delivery_log).toMatchObject([{ success: false, status_code: null }]);
   });

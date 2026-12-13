@@ -188,18 +188,22 @@ export interface OutboundRequest { url: string; init: { method: "POST"; headers:
 const json = (extra: Record<string, string> = {}) => ({ "content-type": "application/json", ...extra });
 
 /** The sender's headers travel on, except those that belong to its own request to us (and our own, which are set afresh). */
-const NOT_PASSED_ON = /^(origin|referer|x-mailless-.*|sec-.*)$/;
+const NOT_PASSED_ON = /^(origin|referer|x-postsink-.*|x-mailless-.*|sec-.*)$/;
+
+/** Our own headers, also sent under the old MailLess names so endpoints and older instances that read those keep working. */
+const OURS = ["x-postsink-", "x-mailless-"];
+const setOurs = (headers: Record<string, string>, name: string, value: string) => { for (const prefix of OURS) headers[prefix + name] = value; };
 
 export function buildRequest(type: DestinationType, cfg: DestinationConfig, n: Notice): OutboundRequest {
   switch (type) {
     case "webhook": {
       const o = n.original;
-      const headers: Record<string, string> = { "content-type": "application/json", "user-agent": "MailLess-Webhook" };
+      const headers: Record<string, string> = { "content-type": "application/json", "user-agent": "PostSink-Webhook" };
       if (o) {
         for (const [name, value] of Object.entries(o.headers)) if (!NOT_PASSED_ON.test(name)) headers[name] = value;
-        headers["x-mailless-message-id"] = o.messageId;
-        headers["x-mailless-hops"] = String(hopsOf(o) + 1);
-        if (o.rebuilt) headers["x-mailless-rebuilt"] = "true";
+        setOurs(headers, "message-id", o.messageId);
+        setOurs(headers, "hops", String(hopsOf(o) + 1));
+        if (o.rebuilt) setOurs(headers, "rebuilt", "true");
       }
       const body = o?.body ?? JSON.stringify({ title: n.title, message: n.body, ...Object.fromEntries(n.fields) });
       return { url: (cfg as { url: string }).url, init: { method: "POST", headers, body } };
@@ -227,7 +231,7 @@ export function buildRequest(type: DestinationType, cfg: DestinationConfig, n: N
       const blocks: unknown[] = [{ type: "section", text: { type: "mrkdwn", text: head } }];
       const fields = n.fields.slice(0, 8).map(([k, v]) => ({ type: "mrkdwn", text: clip(`*${slackEscape(clip(k, 40))}*\n${slackEscape(clip(v, 200))}`, 300) }));
       if (fields.length) blocks.push({ type: "section", fields });
-      blocks.push({ type: "context", elements: [{ type: "mrkdwn", text: `${slackEscape(clip(n.inbox, 80))} · <${n.url}|Open in MailLess>` }] });
+      blocks.push({ type: "context", elements: [{ type: "mrkdwn", text: `${slackEscape(clip(n.inbox, 80))} · <${n.url}|Open in PostSink>` }] });
       // `text` is what notifications and screen readers show, so it carries the content too.
       return { url: (cfg as { url: string }).url, init: { method: "POST", headers: json(), body: JSON.stringify({ text: slackEscape(clip(`${n.title}${n.body ? " — " + n.body : ""}`, 300)), blocks }) } };
     }
@@ -279,7 +283,7 @@ function interpret(type: Exclude<DestinationType, "webhook">, status: number, te
 }
 
 function hopsOf(o: Original | undefined): number {
-  return Math.max(0, Math.floor(Number(o?.headers["x-mailless-hops"]) || 0));
+  return Math.max(0, ...OURS.map((prefix) => Math.floor(Number(o?.headers[`${prefix}hops`]) || 0)));
 }
 
 /** The first 500 characters of a response, without reading the rest of however much an endpoint sends. */
@@ -308,7 +312,7 @@ export async function attempt(env: Env, type: DestinationType, cfg: DestinationC
   if (type === "webhook" && hopsOf(notice.original) >= MAX_HOPS) return none(`Not sent: this message has already been relayed ${MAX_HOPS} times (a loop?).`, false);
   const req = buildRequest(type, cfg, notice);
   const secret = type === "webhook" ? (cfg as { secret?: string }).secret : undefined;
-  if (secret) req.init.headers["x-mailless-signature"] = `sha256=${toHex(await hmac(secret, req.init.body))}`;
+  if (secret) setOurs(req.init.headers, "signature", `sha256=${toHex(await hmac(secret, req.init.body))}`);
   // Only for local development and tests: swap the origin *after* the address passed validation, so the validators stay under test.
   const to = new URL(req.url);
   const target = env.NOTIFY_API_BASE ? new URL(to.pathname + to.search, env.NOTIFY_API_BASE).toString() : req.url;

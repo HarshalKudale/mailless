@@ -127,7 +127,7 @@ inboxes.post("/inboxes/:id/send-test", async (c) => {
   const origin = new URL(c.req.url).origin;
   // One try at everything, conditions ignored: this is how people check a new setup, and they're watching.
   const accepted = await acceptMessage(c.env, m, jsonRequest(fields), {
-    visitorHash: null, country: null, origin, userAgent: "MailLess dashboard", authVia: "dashboard", isTest: true, startedAt: Date.now(),
+    visitorHash: null, country: null, origin, userAgent: "PostSink dashboard", authVia: "dashboard", isTest: true, startedAt: Date.now(),
   }, origin, { once: true, ignoreRules: true });
   const results = await accepted.relay();
   const email = results.find((r) => r.type === "email");
@@ -150,7 +150,7 @@ inboxes.post("/inboxes/:id/destinations", async (c) => {
   const refused = await notIncluded(c, `relay:${body.type as DestinationType}`);
   if (refused) return refused;
   if (body.type === "webhook" && new URL((parsed.config as { url: string }).url).host === new URL(c.req.url).host) {
-    return err(c, 400, "validation", "A webhook can't point back at this MailLess: it would send messages to itself.", "url");
+    return err(c, 400, "validation", "A webhook can't point back at this PostSink: it would send messages to itself.", "url");
   }
   const rules = parseRules(body.rules);
   if (!rules.ok) return err(c, 400, "validation", rules.message, "rules");
@@ -191,7 +191,7 @@ inboxes.post("/inboxes/:id/destinations/:did/test", async (c) => {
   const m = await getInboxById(c.env, c.req.param("id"));
   const row = m && (await c.env.DB.prepare("SELECT * FROM destinations WHERE id = ? AND mapping_id = ?").bind(c.req.param("did"), m.id).first<DestinationRow>());
   if (!m || !row) return err(c, 404, "not_found", "Destination not found");
-  const fields: [string, string][] = [["title", "Test notification"], ["message", "If you can read this, this destination works."], ["status", "ok"], ["source", "MailLess"]];
+  const fields: [string, string][] = [["title", "Test notification"], ["message", "If you can read this, this destination works."], ["status", "ok"], ["source", "PostSink"]];
   const { outcome } = await deliverRow(c.env, row, noticeFrom({ inboxName: m.name, kind: m.kind, subject: "Test notification", fields, url: `${new URL(c.req.url).origin}/mail/inbox/${m.id}`, at: Date.now() }));
   if (!outcome.ok) return err(c, 502, "delivery_failed", outcome.error);
   return c.json({ ok: true });

@@ -75,7 +75,7 @@ const value = (fields: Fields, name: string) => fields.find(([k]) => k.toLowerCa
 
 export async function viewOf(r: Received, inbox: ViewInbox, receipt: Receipt): Promise<View> {
   const parsed = await readFields(r, receipt.auth_via);
-  // Control fields are for MailLess, not part of the message. A caught honeypot shows what the bot put in it.
+  // Control fields are for PostSink, not part of the message. A caught honeypot shows what the bot put in it.
   const hidden = new Set(["cf-turnstile-response", "_redirect"]);
   const trap = inbox.honeypot_field.toLowerCase();
   let fields = parsed.fields.filter(([k, v]) => !hidden.has(k.toLowerCase()) && !(k.toLowerCase() === trap && (receipt.status === "received" || !v)));

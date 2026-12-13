@@ -32,7 +32,7 @@ export async function exportMessages(o: {
   const text = o.format === "csv" ? buildCsv(rows) : buildJson(rows, o.extra);
   const blob = new Blob([text], { type: o.format === "csv" ? "text/csv;charset=utf-8" : "application/json" });
   const stamp = new Date().toISOString().slice(0, 10);
-  const filename = `mailless-${(o.extra?.inbox_name as string | undefined)?.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "all"}-${stamp}.${o.format}`;
+  const filename = `postsink-${(o.extra?.inbox_name as string | undefined)?.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "all"}-${stamp}.${o.format}`;
   const a = document.createElement("a");
   a.href = URL.createObjectURL(blob);
   a.download = filename;

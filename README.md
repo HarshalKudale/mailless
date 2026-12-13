@@ -1,22 +1,27 @@
 <div align="center">
 
-# MailLess
+<img src="public/favicon.svg" alt="" width="72">
+
+# PostSink
 
 **An inbox for your contact forms and webhooks. No email account in the middle.**
 Anything that can POST to a URL lands in a mail-style inbox in your own Cloudflare account, and can be relayed on from there.
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/HarshalKudale/mailless)
 
-<img src="docs/mail-light.png" alt="The MailLess inbox" width="49%"> <img src="docs/mail-dark.png" alt="The MailLess inbox, dark mode" width="49%">
+<img src="docs/mail-light.png" alt="The PostSink inbox" width="49%"> <img src="docs/mail-dark.png" alt="The PostSink inbox, dark mode" width="49%">
 
 </div>
+
+> PostSink was called MailLess until December 2026. Existing installs keep working as they are: the Worker, database and
+> bucket names stay `mailless-*`, and webhooks still get the old `X-MailLess-*` headers next to the new ones.
 
 ## Why this exists
 
 A contact form needs somewhere for its messages to go. Usually that's your email, which means a mail provider, a verified sender
 domain and a pile of "someone filled in the form" mail mixed in with everything else.
 
-MailLess skips that. You make an **inbox** (*Portfolio*, *Support*, *Bug reports*…), get a URL, and point your form at it.
+PostSink skips that. You make an **inbox** (*Portfolio*, *Support*, *Bug reports*…), get a URL, and point your form at it.
 Messages are stored in a D1 database in **your own** Cloudflare account and read in a dashboard that looks and works like a mail
 client: folders, unread counts, search, a reading pane, stars, a spam folder, reply by email. Self-hosted, there is no shared service and
 no third party.
@@ -50,9 +55,9 @@ Three ways in, for a server inbox (all under **Connect**):
 | **URL key** (`…/v1/in/ID?key=cmfr_…`) | Services that can only call a URL | A separate kind of key: it can post but not read, doesn't work in a header, and can be revoked on its own. Web addresses end up in logs and provider dashboards, so use it only when nothing else works. |
 
 - **Failed signatures are kept.** The sender gets a `401`, and the attempt is stored in **Spam** as "Signature failed" with the reason (mismatch, malformed header, stale timestamp), so you can see why a webhook isn't arriving. What's kept is unverified and never relayed; at most 30 per inbox per hour are stored. Requests with no credentials at all, or a wrong API key, are refused without being stored.
-- **GitHub:** turn on signed webhooks under **Connect → GitHub or similar**, then in GitHub: Settings → Webhooks → Payload URL = the inbox address, Secret = the one MailLess generated (not a send key). Either content type works. GitHub's signature has no timestamp, so a captured request could be replayed.
+- **GitHub:** turn on signed webhooks under **Connect → GitHub or similar**, then in GitHub: Settings → Webhooks → Payload URL = the inbox address, Secret = the one PostSink generated (not a send key). Either content type works. GitHub's signature has no timestamp, so a captured request could be replayed.
 - **Limits don't apply to verified payloads:** the length and link rules an inbox starts with leave out requests with a valid signature (`meta.auth` is not `signature`), since a GitHub payload carries dozens of links. Other rules and the rate limits still apply, and they see the whole payload.
-- **Standard Webhooks:** the sender sends `webhook-id`, `webhook-timestamp` and `webhook-signature` (`v1,<base64>`); requests older than 5 minutes are refused. Paste the `whsec_…` secret your provider gave you, or let MailLess generate one.
+- **Standard Webhooks:** the sender sends `webhook-id`, `webhook-timestamp` and `webhook-signature` (`v1,<base64>`); requests older than 5 minutes are refused. Paste the `whsec_…` secret your provider gave you, or let PostSink generate one.
 - **Stripe:** choose *Stripe*, add the inbox address as an endpoint in Stripe and paste the `whsec_…` secret Stripe shows. Requests older than 5 minutes are refused.
 - **Razorpay and others:** choose *HMAC-SHA256*. The hex HMAC of the raw body is read from `X-Razorpay-Signature`, `X-Signature-256`, `X-Signature` or `X-Webhook-Signature`. Like GitHub's, it has no timestamp.
 
@@ -89,7 +94,7 @@ A message goes through five steps:
 
 Drop, check and spam/archive rules are checked top to bottom and the first match decides. Every matching relay rule applies. **Test on recent messages** shows which of the last 20 stored messages a rule would match (the sender's address and headers that carry secrets are never stored, so a rule that reads one can't be tried this way).
 
-**MailLess never changes a message.** It is stored as it arrived and a webhook gets exactly that. The dashboard, email and chat show it readably, with markup shown as plain text.
+**PostSink never changes a message.** It is stored as it arrived and a webhook gets exactly that. The dashboard, email and chat show it readably, with markup shown as plain text.
 
 > **Upgrading:** an inbox's old filter settings turn into check and spam rules on their own. *Only keep these fields* and *Remove formatting* are gone: if you relied on the first to keep something from a webhook, that webhook now gets the whole body. Words, links, domains and IP addresses that used to be refused with a 422 are now accepted and kept in Spam.
 
@@ -99,15 +104,16 @@ Under an inbox's **Relays** tab. Email addresses (up to 10), plus up to 5 others
 
 - **Retries:** a relay that fails is tried again at once, then 5 minutes later, then 30 minutes after that. After the third retry it waits for you. Retrying by hand from the message cancels the ones still scheduled. Marking a message as spam cancels them too.
 - **Every attempt is listed** on the message under **Relays**, with the status code and the start of the response, next to when the next retry is due. A script can send again with `POST /api/admin/messages/:id/replay` (dashboard session), with `{"target_id":"…"}` (`"email"` for the email relay) or `{}` for every enabled webhook.
-- **Safety:** for chat and push, only the services' own addresses are accepted (a Discord webhook must really be on discord.com, and so on). A webhook can be any public `https://` hostname (no IP addresses or local names, and not this MailLess itself). Requests never follow redirects, and every webhook address, bot token and topic is stored encrypted and never shown again. Text from strangers can't ping `@everyone` or format your chat.
+- **Safety:** for chat and push, only the services' own addresses are accepted (a Discord webhook must really be on discord.com, and so on). A webhook can be any public `https://` hostname (no IP addresses or local names, and not this PostSink itself). Requests never follow redirects, and every webhook address, bot token and topic is stored encrypted and never shown again. Text from strangers can't ping `@everyone` or format your chat.
 - **Chat and push get** the headline (`title`), the text (`message`) and the other fields, with a colour or priority from `status` / `level` / `severity`. Spam, filtered messages and failed signatures are never relayed.
 - **ntfy:** topics on ntfy.sh are public, so use the generated long random one.
 
 ### Webhook relays
 
-- A **webhook** gets the request as it arrived: the same bytes, with its headers (including the sender's signature headers, so your endpoint can check them itself), plus `X-MailLess-Message-Id` and, if you set a secret, `X-MailLess-Signature: sha256=<hex HMAC-SHA256 of the body>`. A website form is relayed as it was posted (form-encoded stays form-encoded). Keys, cookies and other credentials are never stored, so they are never passed on.
-- The body is **rebuilt as JSON** (marked `X-MailLess-Rebuilt: true`) only for a message received before requests were stored whole.
-- A message that has already been relayed 3 times between MailLess inboxes is not sent on again.
+- A **webhook** gets the request as it arrived: the same bytes, with its headers (including the sender's signature headers, so your endpoint can check them itself), plus `X-PostSink-Message-Id` and, if you set a secret, `X-PostSink-Signature: sha256=<hex HMAC-SHA256 of the body>`. A website form is relayed as it was posted (form-encoded stays form-encoded). Keys, cookies and other credentials are never stored, so they are never passed on.
+- The body is **rebuilt as JSON** (marked `X-PostSink-Rebuilt: true`) only for a message received before requests were stored whole.
+- Each of these headers is also sent under its old name (`X-MailLess-Message-Id`, `X-MailLess-Signature`, …), so an endpoint written for MailLess keeps working.
+- A message that has already been relayed 3 times between PostSink inboxes is not sent on again.
 
 ## What is stored
 
@@ -151,7 +157,7 @@ Each message is stored **once**: the request body as it arrived, and its headers
 
 ## On your phone
 
-[MailLess app](https://github.com/HarshalKudale/mailless-app) is an Android app for your instance: enter its address, sign in,
+[PostSink app](https://github.com/HarshalKudale/mailless-app) is an Android app for your instance: enter its address, sign in,
 and use the same inboxes. Download the APK from its [latest release](https://github.com/HarshalKudale/mailless-app/releases/latest).
 
 ### Notifications on your phone (optional)
@@ -179,7 +185,7 @@ need to build the app: it starts Firebase with the project your Worker names, so
 
    These identify your project to the app and are not secret. The Worker hands them to the app when you connect it;
    the app saves them, restarts, and from then on uses your project instead of the one it was built with. Signing in to another
-   server, or to MailLess Cloud, switches it back. The `projectId` must be the one of the service account, or they are ignored.
+   server, or to PostSink Cloud, switches it back. The `projectId` must be the one of the service account, or they are ignored.
 
 If you build the app yourself instead, you can bake the project in with its own `google-services.json` (see the
 [app's README](https://github.com/HarshalKudale/mailless-app#notifications)), and leave `FCM_CLIENT_CONFIG` out.
@@ -213,13 +219,13 @@ Add it per inbox, under *Inbox settings → Relays → Add relay → Email*. Cho
 
 #### With Resend
 
-1. **Connect Resend** (*Account settings → Resend*). Click **Create API key on Resend**, paste the key and it is checked by itself. Use *Full access* so MailLess can list your domains; a *Sending access* key also works, you just type the sender domain yourself. A `RESEND_API_KEY` Worker secret works too and takes precedence.
+1. **Connect Resend** (*Account settings → Resend*). Click **Create API key on Resend**, paste the key and it is checked by itself. Use *Full access* so PostSink can list your domains; a *Sending access* key also works, you just type the sender domain yourself. A `RESEND_API_KEY` Worker secret works too and takes precedence.
 2. **From:** pick a domain that is verified in your Resend account (domains that aren't are marked, with a link to verify them) and a sender name.
 3. **To:** any address. Resend doesn't need recipients verified one by one, so there is no verify step.
 
 #### Cloudflare plan
 
-**Which plan are you on?** Under *Account settings → Cloudflare → Your Cloudflare Workers plan* you can pick *Automatic*, *Workers Free* or *Workers Paid*. Automatic asks Cloudflare what the connected account is on; Cloudflare doesn't document a stable way to read that, so it is a best-effort hint, and when it can't tell, MailLess assumes Free (the cautious side: it only costs a verification step). Your choice always wins. If a send is refused because an address isn't verified, the message shows what to fix and you can retry from the message.
+**Which plan are you on?** Under *Account settings → Cloudflare → Your Cloudflare Workers plan* you can pick *Automatic*, *Workers Free* or *Workers Paid*. Automatic asks Cloudflare what the connected account is on; Cloudflare doesn't document a stable way to read that, so it is a best-effort hint, and when it can't tell, PostSink assumes Free (the cautious side: it only costs a verification step). Your choice always wins. If a send is refused because an address isn't verified, the message shows what to fix and you can retry from the message.
 
 > Free plan: sends to verified destination addresses are free and don't count against Email Sending quotas. Sending to *any other* recipient needs Workers Paid.
 
@@ -283,7 +289,7 @@ It downloads the latest version, lays it over your files, and keeps your Worker 
 
 ```
 git diff
-git add -A && git commit -m "Update MailLess" && git push
+git add -A && git commit -m "Update PostSink" && git push
 ```
 
 Pushing rebuilds your Worker, usually within a minute.

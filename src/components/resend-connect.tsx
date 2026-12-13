@@ -18,7 +18,7 @@ function SendingDomains() {
   const list = data?.domains ?? [];
   const note = isLoading ? "Loading…"
     : error ? <span className="text-destructive">{(error as Error).message}</span>
-    : !data?.domains_readable ? "This key can only send email, so MailLess can't list your domains. You'll type the sender domain when you set up an inbox."
+    : !data?.domains_readable ? "This key can only send email, so PostSink can't list your domains. You'll type the sender domain when you set up an inbox."
     : list.length === 0 ? <>No domains yet. Add and verify one in <a className="underline underline-offset-4" href="https://resend.com/domains" target="_blank" rel="noreferrer">Resend</a>.</>
     : "You can only send from verified ones.";
   return (
@@ -120,7 +120,7 @@ export function ResendConnect({ returnTo }: { returnTo: string | null }) {
             <Step n={1} title="Create an API key" text="Resend opens in a new tab.">
               <Button asChild variant="outline" className={settingsButton}><a href={KEYS_PAGE} target="_blank" rel="noreferrer">Create API key on Resend <ExternalLink /></a></Button>
             </Step>
-            <Step n={2} title="Choose its access" text="Full access lets MailLess list your domains. Sending access works too." />
+            <Step n={2} title="Choose its access" text="Full access lets PostSink list your domains. Sending access works too." />
             <form onSubmit={(e) => { e.preventDefault(); void submit(key); }}>
               <Step n={3} title={<label htmlFor="resend-key">Paste it here</label>}>
                 <Input id="resend-key" type="password" required autoComplete="off" spellCheck={false} placeholder="re_…" aria-invalid={!!error} className={cn(settingsField, "flex-[3_1_16rem] font-mono")}

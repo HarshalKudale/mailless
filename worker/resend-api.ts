@@ -86,7 +86,7 @@ async function failure(res: Response): Promise<ResendError> {
 async function call(env: Env, key: string, path: string, init?: RequestInit): Promise<Response> {
   return fetch(base(env) + path, {
     ...init,
-    headers: { authorization: `Bearer ${key}`, "content-type": "application/json", "user-agent": "MailLess", ...(init?.headers ?? {}) },
+    headers: { authorization: `Bearer ${key}`, "content-type": "application/json", "user-agent": "PostSink", ...(init?.headers ?? {}) },
   });
 }
 
