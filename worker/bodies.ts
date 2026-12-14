@@ -10,6 +10,7 @@ import { MAX_BODY_BYTES } from "./payload";
 import { SIGNED_MAX_BODY_BYTES } from "./signing";
 import { getUseR2 } from "./settings";
 import type { PackedBody } from "./stored";
+import type { AccountLimits } from "./extension";
 
 export interface SizeLimits {
   /** Largest request accepted with a key, and signed. */
@@ -24,12 +25,13 @@ export const LARGE_BYTES = 1024 * 1024;
 /** A body that is still bigger than this once compressed goes to the bucket. */
 export const R2_OVER = 16 * 1024;
 
-export async function limitsFor(env: Env): Promise<SizeLimits> {
+/** `account` is the account's limits when the caller already has them (with accounts), so they're read once a request. */
+export async function limitsFor(env: Env, account?: AccountLimits | null): Promise<SizeLimits> {
   const shared = env.TENANT !== undefined;
   // What fits comfortably in a database row. Accounts share one database, so signed requests get half.
   const inRow: SizeLimits = { maxBytes: MAX_BODY_BYTES, signedBytes: shared ? SIGNED_MAX_BODY_BYTES / 2 : SIGNED_MAX_BODY_BYTES, r2: false };
   if (!env.BUCKET) return inRow;
-  const large = shared ? (env.TENANT && env.EXTENSION ? (await env.EXTENSION.limits(env, env.TENANT)).messageBytes : 0) : (await getUseR2(env)) ? LARGE_BYTES : 0;
+  const large = shared ? (env.TENANT && env.EXTENSION ? (account ?? (await env.EXTENSION.limits(env, env.TENANT))).messageBytes : 0) : (await getUseR2(env)) ? LARGE_BYTES : 0;
   return large > MAX_BODY_BYTES ? { maxBytes: large, signedBytes: large, r2: true } : inRow;
 }
 

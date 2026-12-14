@@ -53,18 +53,61 @@ function expandV6(addr: string): string[] | null {
   return [...head, ...Array(halves.length === 2 ? missing : 0).fill("0"), ...tail].map((g) => g.replace(/^0+(?=.)/, ""));
 }
 
-/** Fixed-window counter in D1. Returns the count INCLUDING this hit. */
-export async function hit(env: Env, key: string, windowSec: number): Promise<{ count: number; resetIn: number }> {
+/**
+ * Counters this isolate already saw go over their limit, until their window ends. A flood that has been turned away once
+ * is then turned away here, without touching D1 at all. Kept small: a flood of fresh keys only empties it.
+ */
+const overByDb = new WeakMap<object, Map<string, number>>();
+const OVER_KEEP = 5000;
+
+/** Memos are kept per database binding (as ensureSchema's is), so two databases never share one. */
+function overFor(env: Env): Map<string, number> {
+  let m = overByDb.get(env.DB);
+  if (!m) overByDb.set(env.DB, (m = new Map()));
+  return m;
+}
+
+function rememberOver(over: Map<string, number>, key: string, until: number): void {
+  if (over.size >= OVER_KEEP) {
+    const now = Date.now();
+    for (const [k, t] of over) if (t <= now) over.delete(k);
+    if (over.size >= OVER_KEEP) over.clear();
+  }
+  over.set(key, until);
+}
+
+/**
+ * Fixed-window counter in D1. Returns the count INCLUDING this hit.
+ *
+ * With `max`, the counter stops one past it: once a key is over its limit, more hits neither write to D1 nor (in the same
+ * isolate) read from it, and `count` is reported as `max + 1`. Without `max` every hit is counted.
+ */
+export async function hit(env: Env, key: string, windowSec: number, max?: number): Promise<{ count: number; resetIn: number }> {
   const nowS = Math.floor(Date.now() / 1000);
   const window = Math.floor(nowS / windowSec);
+  const resetIn = (window + 1) * windowSec - nowS;
+  const full = `${key}:${window}`;
   const expires = (window + 1) * windowSec * 1000 + 60_000;
+  if (max !== undefined) {
+    const over = overFor(env);
+    if ((over.get(full) ?? 0) > Date.now()) return { count: max + 1, resetIn };
+    const row = await env.DB.prepare(
+      "INSERT INTO rate_counters (key, count, expires_at) VALUES (?, 1, ?) " +
+        "ON CONFLICT(key) DO UPDATE SET count = count + 1 WHERE count <= ? RETURNING count",
+    )
+      .bind(full, expires, max)
+      .first<{ count: number }>();
+    const count = row ? row.count : max + 1;
+    if (count > max) rememberOver(over, full, (window + 1) * windowSec * 1000);
+    return { count, resetIn };
+  }
   const row = await env.DB.prepare(
     "INSERT INTO rate_counters (key, count, expires_at) VALUES (?, 1, ?) " +
       "ON CONFLICT(key) DO UPDATE SET count = count + 1 RETURNING count",
   )
-    .bind(`${key}:${window}`, expires)
+    .bind(full, expires)
     .first<{ count: number }>();
-  return { count: row?.count ?? 1, resetIn: (window + 1) * windowSec - nowS };
+  return { count: row?.count ?? 1, resetIn };
 }
 
 /** Current count without incrementing. */

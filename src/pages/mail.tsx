@@ -13,7 +13,7 @@ import { MessageRow, MessageSkeletons } from "@/components/message-row";
 import { IconAction, MessageReader } from "@/components/message-reader";
 import { Segmented } from "@/components/segmented";
 import { useLeaving } from "@/hooks/use-leaving";
-import { api, MAIL_KEYS, useApiMutation, useInboxes, useMessages, type Folder } from "@/lib/api";
+import { api, countLabel, MAIL_KEYS, useApiMutation, useInboxes, useMessages, type Folder } from "@/lib/api";
 import { pathFor, readPath, type View } from "@/lib/scope";
 import { emailRecipients } from "@shared/targets";
 import { cn } from "@/lib/utils";
@@ -155,7 +155,7 @@ export default function MailPage() {
             <div className={cn(swap, "gap-1", picking && "invisible -translate-y-full opacity-0")}>
               <h1 key={`${inboxId}-${view}`} className="from-right min-w-0 flex-1 truncate text-lg font-semibold">
                 {title}
-                {tabbed && unreadTotal > 0 && <span className="ml-2 text-[13px] font-normal text-muted-foreground">{unreadTotal} unread</span>}
+                {tabbed && unreadTotal > 0 && <span className="ml-2 text-[13px] font-normal text-muted-foreground">{countLabel(unreadTotal)} unread</span>}
               </h1>
               <SendTest inboxes={inboxes} inbox={inbox} onSent={(id) => { if (!tabbed || (inboxId && inboxId !== id)) navigate(pathFor("messages", inboxId && id)); }} />
               <IconAction label="Select messages" onClick={() => setSelecting(true)}><ListChecks /></IconAction>

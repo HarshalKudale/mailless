@@ -15,7 +15,7 @@ import { StorageCard } from "@/components/storage-card";
 import { ExportPanel } from "@/components/export-card";
 import { Identicon } from "@/components/identicon";
 import { useTween } from "@/hooks/use-tween";
-import { api, useApiMutation, useInboxes, useInstanceSoon, useSession } from "@/lib/api";
+import { api, countLabel, useApiMutation, useInboxTotals, useInboxes, useInstanceSoon, useSession } from "@/lib/api";
 import { useUiExtension } from "@/lib/extension";
 import { keptText, sizeText } from "@/lib/limits";
 import { safeReturn } from "@/lib/nav";
@@ -149,7 +149,7 @@ function when(ms: number | null): string {
 }
 
 function Usage({ usage, inboxes: count, maxBytes }: { usage: PlanUsage; inboxes: number; maxBytes: number }) {
-  const { data } = useInboxes();
+  const { data } = useInboxTotals();
   const used = useTween(usage.messages_used);
   const limit = usage.messages_limit;
   const share = limit ? Math.min(1, usage.messages_used / limit) : 0;
@@ -192,9 +192,9 @@ function Usage({ usage, inboxes: count, maxBytes }: { usage: PlanUsage; inboxes:
           {data?.inboxes.map((i) => (
             <tr key={i.id}>
               <th scope="row">{i.name}</th>
-              <td data-label="Messages">{i.stats.total.toLocaleString("en-US")}</td>
-              <td data-label="Spam">{i.stats.spam.toLocaleString("en-US")}</td>
-              <td data-label="Relay failed" className={cn(i.stats.relay_failed > 0 && "text-destructive")}>{i.stats.relay_failed}</td>
+              <td data-label="Messages">{(i.stats.total ?? 0).toLocaleString("en-US")}</td>
+              <td data-label="Spam">{countLabel(i.stats.spam)}</td>
+              <td data-label="Relay failed" className={cn(i.stats.relay_failed > 0 && "text-destructive")}>{countLabel(i.stats.relay_failed)}</td>
               <td data-label="Last message">{when(i.stats.last_at)}</td>
             </tr>
           ))}

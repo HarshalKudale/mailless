@@ -2,7 +2,7 @@ import { Hono } from "hono";
 import type { Context } from "hono";
 import type { Env } from "../env";
 import { sha256Hex } from "../crypto";
-import { getInboxBySlug, type InternalInbox } from "../inboxes";
+import { getInboxBySlug, keySeen, type InternalInbox } from "../inboxes";
 import { hit } from "../ratelimit";
 import { pageThatFits, viewRow, SOURCE_COLUMNS, type SourceRow } from "../view";
 
@@ -17,6 +17,9 @@ import { pageThatFits, viewRow, SOURCE_COLUMNS, type SourceRow } from "../view";
 export const readApi = new Hono<{ Bindings: Env }>();
 type Ctx = Context<{ Bindings: Env }>;
 
+/** Calls one read key may make a minute. */
+export const READS_PER_MINUTE = 120;
+
 const fail = (status: number, code: string, message: string, headers: Record<string, string> = {}) =>
   new Response(JSON.stringify({ ok: false, error: { code, message } }), { status, headers: { "content-type": "application/json", "cache-control": "no-store", ...headers } });
 const done = (body: unknown) => new Response(JSON.stringify({ ok: true, ...(body as object) }), { headers: { "content-type": "application/json", "cache-control": "no-store" } });
@@ -28,14 +31,15 @@ async function authorize(c: Ctx): Promise<{ inbox: InternalInbox } | Response> {
   const m = /^Bearer\s+(\S+)$/i.exec(c.req.header("Authorization") ?? "");
   const key = m?.[1] ?? c.req.header("X-API-Key");
   if (!key) return fail(401, "missing_api_key", "Send your read key as 'Authorization: Bearer <key>'.");
-  const row = await c.env.DB.prepare("SELECT id, mapping_id, revoked_at, scope FROM api_keys WHERE key_hash = ?")
+  const row = await c.env.DB.prepare("SELECT id, mapping_id, revoked_at, scope, last_used_at FROM api_keys WHERE key_hash = ?")
     .bind(await sha256Hex(key))
-    .first<{ id: string; mapping_id: string; revoked_at: number | null; scope: string }>();
+    .first<{ id: string; mapping_id: string; revoked_at: number | null; scope: string; last_used_at: number | null }>();
   if (!row || row.mapping_id !== inbox.id || row.revoked_at) return fail(401, "invalid_api_key", "Invalid or revoked API key.");
   if (row.scope !== "read") return fail(403, "wrong_key_scope", "This is a send key. Create a read key to read messages.");
-  const rl = await hit(c.env, `read:${row.id}`, 60);
-  if (rl.count > 120) return fail(429, "rate_limited", "Too many requests, try again shortly.", { "retry-after": String(rl.resetIn) });
-  c.executionCtx.waitUntil(c.env.DB.prepare("UPDATE api_keys SET last_used_at = ? WHERE id = ?").bind(Date.now(), row.id).run());
+  const rl = await hit(c.env, `read:${row.id}`, 60, READS_PER_MINUTE);
+  if (rl.count > READS_PER_MINUTE) return fail(429, "rate_limited", "Too many requests, try again shortly.", { "retry-after": String(rl.resetIn) });
+  const seen = keySeen(c.env, row);
+  if (seen) c.executionCtx.waitUntil(seen.run());
   return { inbox };
 }
 

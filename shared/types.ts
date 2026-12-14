@@ -111,8 +111,9 @@ export interface Inbox {
 
 export interface InboxWithStats extends Inbox {
   stats: {
-    /** Messages in the inbox (spam excluded). */
-    total: number;
+    /** Messages in the inbox (spam excluded). Counted only for `GET /inboxes?totals=1`; null otherwise. */
+    total: number | null;
+    /** This and the three counts after it stop at 1000 (`STAT_CAP`): 1000 means "1000 or more". */
     unread: number;
     /** Filtered + honeypot messages waiting in Spam. */
     spam: number;

@@ -2,7 +2,7 @@ import { Hono } from "hono";
 import type { Context } from "hono";
 import type { Env } from "../env";
 import { hashVisitor, sha256Hex } from "../crypto";
-import { getInboxBySlug } from "../inboxes";
+import { getInboxBySlug, keySeen } from "../inboxes";
 import { originAllowed, requestOrigin } from "../origins";
 import { HARD_VALUE_CAP, MAX_BODY_BYTES, MAX_FIELDS, PayloadError, parseEntries, readCapped, toFields, type Fields } from "../payload";
 import { keptHeaders, type Received } from "../stored";
@@ -17,6 +17,7 @@ import { envelopeFrom } from "../envelope";
 import { envFor } from "../tenant";
 import { limitsFor } from "../bodies";
 import { maybeRunMaintenance } from "../maintenance";
+import { allowanceSpent, markSpent } from "../allowance";
 
 export const ingest = new Hono<{ Bindings: Env }>();
 
@@ -120,8 +121,12 @@ const receive = async (c: Ctx) => {
   const env = envFor(c.env, inbox._owner);
   /** With accounts: whether the owner's allowance has room to keep one more. */
   const room = (kind: "message" | "spam") => (env.TENANT && env.EXTENSION ? env.EXTENSION.allowance(env, env.TENANT, kind) : Promise.resolve(true));
-  // Looked up before anything is read: how much may be read depends on it.
-  const limits = await limitsFor(env);
+  const quotaExceeded: Reply = { status: 429, code: "quota_exceeded", message: "This inbox has used up its messages for the month." };
+  // An account this isolate already found out of allowance is turned away before anything else is read or counted.
+  if (env.TENANT && allowanceSpent(env, env.TENANT)) return reply(c, quotaExceeded);
+  // The account's plan, read once for the whole request. Looked up before anything is read: how much may be read depends on it.
+  const account = env.TENANT && env.EXTENSION ? await env.EXTENSION.limits(env, env.TENANT) : null;
+  const limits = await limitsFor(env, account);
   // Website forms are posted by strangers' browsers and never need to be large. With accounts, the plan's figure is the one.
   const keyLimit = inbox.mode === "browser" && env.TENANT === undefined ? MAX_BODY_BYTES : limits.maxBytes;
 
@@ -159,7 +164,7 @@ const receive = async (c: Ctx) => {
         if (!(await withinEdgeLimit(env, `sigfail:${inbox.id}`))) return reply(c, tooMany);
         // The sender is told no, and the attempt is kept in Spam with the reason so a misconfigured webhook can be diagnosed from the
         // dashboard. What's kept is unverified, so it's capped (an attacker shouldn't be able to fill the database) and never emailed.
-        const failures = await hit(env, `sigfail:${inbox.id}`, 3600);
+        const failures = await hit(env, `sigfail:${inbox.id}`, 3600, MAX_RECORDED_SIGNATURE_FAILURES_PER_HOUR);
         if (failures.count <= MAX_RECORDED_SIGNATURE_FAILURES_PER_HOUR && (await room("spam"))) {
           await recordMessage(env, {
             inbox, status: "filtered", error: { code: "invalid_signature", message: result.reason },
@@ -191,9 +196,9 @@ const receive = async (c: Ctx) => {
     }
     const key = found.key;
     const hash = await sha256Hex(key);
-    const row = await env.DB.prepare("SELECT id, mapping_id, revoked_at, scope FROM api_keys WHERE key_hash = ?")
+    const row = await env.DB.prepare("SELECT id, mapping_id, revoked_at, scope, last_used_at FROM api_keys WHERE key_hash = ?")
       .bind(hash)
-      .first<{ id: string; mapping_id: string; revoked_at: number | null; scope: string }>();
+      .first<{ id: string; mapping_id: string; revoked_at: number | null; scope: string; last_used_at: number | null }>();
     if (!row || row.mapping_id !== inbox.id || row.revoked_at) {
       return reply(c, { status: 401, code: "invalid_api_key", message: "Invalid or revoked API key" });
     }
@@ -202,7 +207,8 @@ const receive = async (c: Ctx) => {
     if (row.scope !== wanted) {
       return reply(c, { status: 403, code: "wrong_key_scope", message: row.scope === "read" ? "This is a read key. Use a send key to post messages." : found.via === "header" ? "This key is meant for a URL. Send a send key in the Authorization header." : "Only a URL key can be used in the address. Create one under Connect → Secret keys." });
     }
-    c.executionCtx.waitUntil(env.DB.prepare("UPDATE api_keys SET last_used_at = ? WHERE id = ?").bind(Date.now(), row.id).run());
+    const seen = keySeen(env, row);
+    if (seen) c.executionCtx.waitUntil(seen.run());
     authVia = found.via === "url" ? "url_key" : "api_key";
     identity = `key:${row.id}`;
     origin = c.req.header("Origin") ?? null;
@@ -220,9 +226,16 @@ const receive = async (c: Ctx) => {
   // (`mapping_paused` is the public error code from before inboxes were inboxes; sites may already check for it.)
   if (inbox.status === "paused") return withCors({ status: 403, code: "mapping_paused", message: "This form is paused." });
 
+  // An account whose allowance is used up (as its plan read above shows) is turned away before anything is counted.
+  const usage = account?.usage;
+  if (env.TENANT && usage?.messages_limit != null && usage.messages_used >= usage.messages_limit) {
+    markSpent(env, env.TENANT);
+    return withCors(quotaExceeded);
+  }
+
   // 3) Per-inbox rate limits: at the edge first (only requests that got this far count), then the inbox's own setting.
   if (!(await withinEdgeLimit(env, `inbox:${inbox.id}`))) return withCors(tooMany);
-  const rl = await hit(env, `rl:${inbox.id}:${identity}`, inbox.rate_limit_window);
+  const rl = await hit(env, `rl:${inbox.id}:${identity}`, inbox.rate_limit_window, inbox.rate_limit_max);
   if (rl.count > inbox.rate_limit_max) {
     return withCors({ status: 429, code: "rate_limited", message: "Too many submissions, try again later", headers: { "Retry-After": String(rl.resetIn) } });
   }
@@ -328,27 +341,31 @@ const receive = async (c: Ctx) => {
 
   // 7) Daily cap keeps floods that slip past the other checks from filling the inbox (and the forwarding addresses).
   if (inbox.daily_limit > 0) {
-    const day = await hit(env, `day:${inbox.id}`, 86400);
+    const day = await hit(env, `day:${inbox.id}`, 86400, inbox.daily_limit);
     if (day.count > inbox.daily_limit) {
       return withCors({ status: 429, code: "daily_limit", message: "Daily submission limit reached", headers: { "Retry-After": String(day.resetIn) } });
     }
   }
 
   if (inbox.mode === "browser") {
-    const today = await hit(env, `vday:${inbox.id}:${identity}`, 86400);
+    const today = await hit(env, `vday:${inbox.id}:${identity}`, 86400, VISITOR_DAILY);
     if (today.count > VISITOR_DAILY) {
       return withCors({ status: 429, code: "visitor_daily_limit", message: "You've sent this form a lot today. Try again tomorrow.", headers: { "Retry-After": String(today.resetIn) } });
     }
-    const monthly = env.TENANT && env.EXTENSION ? (await env.EXTENSION.limits(env, env.TENANT)).usage.messages_limit : null;
+    const monthly = usage?.messages_limit ?? null;
     if (monthly) {
-      const forms = await hit(env, `fday:${env.TENANT}`, 86400);
-      if (forms.count > Math.max(VISITOR_DAILY, Math.ceil(monthly / FORM_DAY_SHARE))) {
+      const cap = Math.max(VISITOR_DAILY, Math.ceil(monthly / FORM_DAY_SHARE));
+      const forms = await hit(env, `fday:${env.TENANT}`, 86400, cap);
+      if (forms.count > cap) {
         return withCors({ status: 429, code: "daily_limit", message: "Daily submission limit reached", headers: { "Retry-After": String(forms.resetIn) } });
       }
     }
   }
 
-  if (!(await room("message"))) return withCors({ status: 429, code: "quota_exceeded", message: "This inbox has used up its messages for the month." });
+  if (!(await room("message"))) {
+    if (env.TENANT) markSpent(env, env.TENANT);
+    return withCors(quotaExceeded);
+  }
 
   if (sort) {
     const id = await recordMessage(env, { inbox, status: "received", archived: true, received, meta }, [sort]);

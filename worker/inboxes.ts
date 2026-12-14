@@ -7,7 +7,7 @@ import { normalizeOrigin } from "./origins";
 import { isValidFieldName } from "./payload";
 import { parseRules, storedRules } from "./match";
 import { SIGNING_SCHEMES } from "./signing";
-import { emailStateSql, relayFailedSql } from "./relay-state";
+import { emailStateSql } from "./relay-state";
 
 /** A row of the `mappings` table (the table behind inboxes; see the naming note in schema.ts). */
 export interface InboxRow {
@@ -136,36 +136,85 @@ export async function getInboxById(env: Env, id: string): Promise<InternalInbox 
   return r ? rowToInbox(r) : null;
 }
 
-export async function getInboxBySlug(env: Env, slug: string): Promise<InternalInbox | null> {
-  const r = await env.DB.prepare("SELECT * FROM mappings WHERE slug = ?").bind(slug).first<InboxRow>();
-  return r ? rowToInbox(r) : null;
+/**
+ * Addresses this isolate looked up and found no inbox at, until when (ms). Every new inbox gets a fresh random address, so
+ * one that wasn't there won't be there soon after either, and someone posting to made-up addresses costs no D1 reads.
+ */
+const missingByDb = new WeakMap<object, Map<string, number>>();
+const MISSING_FOR_MS = 5 * 60_000;
+const MISSING_KEEP = 5000;
+
+/** Per database binding (as ensureSchema's memo is), so two databases never share one. */
+function missingIn(env: Env): Map<string, number> {
+  let m = missingByDb.get(env.DB);
+  if (!m) missingByDb.set(env.DB, (m = new Map()));
+  return m;
 }
 
-export async function listInboxesWithStats(env: Env): Promise<InboxWithStats[]> {
-  const mine = ownedBy(env);
+export async function getInboxBySlug(env: Env, slug: string): Promise<InternalInbox | null> {
+  if (!slug || slug.length > 100) return null;
+  const missing = missingIn(env);
+  if ((missing.get(slug) ?? 0) > Date.now()) return null;
+  const r = await env.DB.prepare("SELECT * FROM mappings WHERE slug = ?").bind(slug).first<InboxRow>();
+  if (r) return rowToInbox(r);
+  if (missing.size >= MISSING_KEEP) missing.clear();
+  missing.set(slug, Date.now() + MISSING_FOR_MS);
+  return null;
+}
+
+/** For an address that was just given an inbox in this isolate. */
+export function forgetMissing(env: Env, slug: string): void {
+  missingIn(env).delete(slug);
+}
+
+/** How stale a key's "last used" may get: refreshing it on every request would be a D1 write per message. */
+export const KEY_SEEN_EVERY_MS = 15 * 60_000;
+
+/** The write that records a key as used just now, or null when what's recorded is recent enough. */
+export function keySeen(env: Env, key: { id: string; last_used_at: number | null }): D1PreparedStatement | null {
+  const now = Date.now();
+  if (key.last_used_at !== null && now - key.last_used_at < KEY_SEEN_EVERY_MS) return null;
+  return env.DB.prepare("UPDATE api_keys SET last_used_at = ? WHERE id = ?").bind(now, key.id);
+}
+
+/**
+ * Counts in the sidebar stop here: past it the dashboard shows "999+". Each count reads at most this many index entries of
+ * its inbox, so the sidebar costs the same however much mail there is.
+ */
+export const STAT_CAP = 1000;
+
+/** How many messages of inbox `mp.id` one of the folder indexes holds that also meet `where`, up to STAT_CAP. */
+const capped = (index: string, where: string) =>
+  `(SELECT COUNT(*) FROM (SELECT 1 FROM messages m INDEXED BY ${index} WHERE m.mapping_id = mp.id AND ${where} LIMIT ${STAT_CAP}))`;
+
+/**
+ * Every inbox with its counts. `total` (every message in an inbox, which has to be counted one by one) only when asked
+ * for, by the settings page; otherwise null. The rest read the folder indexes (schema.ts, version 17).
+ */
+export async function listInboxesWithStats(env: Env, opts: { totals?: boolean } = {}): Promise<InboxWithStats[]> {
+  const mine = ownedBy(env, "mp.user_id");
   const theirs = ownedMessages(env);
-  const rows = (await env.DB.prepare(`SELECT * FROM mappings WHERE ${mine.sql} ORDER BY created_at ASC`).bind(...mine.args).all<InboxRow>()).results;
-  const stats = (
+  const total = opts.totals ? "(SELECT COUNT(*) FROM messages m INDEXED BY idx_messages_mapping_created WHERE m.mapping_id = mp.id AND m.status = 'received')" : "NULL";
+  const rows = (
     await env.DB.prepare(
-      `SELECT mapping_id,
-         SUM(status = 'received') AS total,
-         SUM(status = 'received' AND read_at IS NULL AND archived_at IS NULL) AS unread,
-         SUM(status <> 'received') AS spam,
-         SUM(status = 'received' AND ${emailStateSql("messages")} = 'failed') AS forward_failed,
-         SUM(status = 'received' AND ${relayFailedSql("messages")}) AS relay_failed,
-         MAX(CASE WHEN status = 'received' THEN created_at END) AS last_at
-       FROM messages WHERE ${theirs.sql} GROUP BY mapping_id`,
-    ).bind(...theirs.args).all<{ mapping_id: string; total: number; unread: number; spam: number; forward_failed: number; relay_failed: number; last_at: number | null }>()
+      `SELECT mp.*,
+         ${total} AS stat_total,
+         ${capped("idx_messages_unread_inbox", "m.read_at IS NULL AND m.status = 'received' AND m.archived_at IS NULL")} AS stat_unread,
+         ${capped("idx_messages_spam", "m.status <> 'received'")} AS stat_spam,
+         ${capped("idx_messages_failed", `m.relay_failed = 1 AND m.status = 'received' AND ${emailStateSql("m")} = 'failed'`)} AS stat_forward_failed,
+         ${capped("idx_messages_failed", "m.relay_failed = 1 AND m.status = 'received'")} AS stat_relay_failed,
+         (SELECT m.created_at FROM messages m INDEXED BY idx_messages_mapping_created WHERE m.mapping_id = mp.id AND m.status = 'received' ORDER BY m.created_at DESC LIMIT 1) AS stat_last_at
+       FROM mappings mp WHERE ${mine.sql} ORDER BY mp.created_at ASC`,
+    ).bind(...mine.args).all<InboxRow & { stat_total: number | null; stat_unread: number; stat_spam: number; stat_forward_failed: number; stat_relay_failed: number; stat_last_at: number | null }>()
   ).results;
   const dest = (
     await env.DB.prepare(`SELECT mapping_id, COUNT(*) AS n, SUM(last_status = 'failed') AS failed FROM destinations WHERE enabled = 1 AND ${theirs.sql} GROUP BY mapping_id`).bind(...theirs.args).all<{ mapping_id: string; n: number; failed: number }>()
   ).results;
-  return rows.map((r) => {
-    const s = stats.find((x) => x.mapping_id === r.id);
+  return rows.map(({ stat_total, stat_unread, stat_spam, stat_forward_failed, stat_relay_failed, stat_last_at, ...r }) => {
     const d = dest.find((x) => x.mapping_id === r.id);
     return {
-      ...publicInbox(rowToInbox(r)),
-      stats: { total: s?.total ?? 0, unread: s?.unread ?? 0, spam: s?.spam ?? 0, forward_failed: s?.forward_failed ?? 0, relay_failed: s?.relay_failed ?? 0, destinations: d?.n ?? 0, destination_failed: d?.failed ?? 0, last_at: s?.last_at ?? null },
+      ...publicInbox(rowToInbox(r as InboxRow)),
+      stats: { total: stat_total, unread: stat_unread, spam: stat_spam, forward_failed: stat_forward_failed, relay_failed: stat_relay_failed, destinations: d?.n ?? 0, destination_failed: d?.failed ?? 0, last_at: stat_last_at },
     };
   });
 }
