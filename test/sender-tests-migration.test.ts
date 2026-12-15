@@ -63,10 +63,25 @@ describe("existing senders start out tested", () => {
     expect(setting(raw, "u:alice:sender_tests")).toEqual(once);
   });
 
+  it("also reads the emails that went out as relay jobs, which is where every email since relays has been recorded", async () => {
+    const { d1, raw } = await database();
+    const job = raw.prepare("INSERT INTO relay_jobs (message_id, relay_id, type, name, state, updated_at) VALUES (?, 'email', 'email', ?, ?, 1)");
+    raw.prepare("INSERT INTO messages (id, mapping_id, status, forward_to, subject, created_at) VALUES ('j1', 'm2', 'received', '[]', '', 900), ('j2', 'm2', 'received', '[]', '', 950), ('j3', 'm4', 'received', '[]', '', 960)").run();
+    job.run("j1", "New@Gmail.com, second@gmail.com", "sent");
+    job.run("j2", "failed@gmail.com", "failed");
+    job.run("j3", "silent@gmail.com", "pending");
+    await addSenderTests(d1);
+    expect(setting(raw, "u:bob:sender_tests")).toEqual({
+      d: { "other.org": { ok: true, at: 900 } },
+      e: { "bob@gmail.com": { ok: true, at: 500 }, "new@gmail.com": { ok: true, at: 900 }, "second@gmail.com": { ok: true, at: 900 } },
+    });
+    expect(setting(raw, "u:alice:sender_tests").d).not.toHaveProperty("silent.com");
+  });
+
   it("runs as part of the schema, and does nothing on a database that has sent nothing", async () => {
     const { d1, raw } = sqliteD1();
     await migrate(d1);
-    expect(raw.prepare("SELECT value FROM settings WHERE key = 'schema_version'").get()).toEqual({ value: "18" });
+    expect(raw.prepare("SELECT value FROM settings WHERE key = 'schema_version'").get()).toEqual({ value: "19" });
     expect(raw.prepare("SELECT count(*) AS n FROM settings WHERE key LIKE '%sender_tests'").get()).toEqual({ n: 0 });
   });
 });

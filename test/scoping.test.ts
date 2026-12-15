@@ -28,7 +28,6 @@ const FILTERS_ITSELF: Record<string, string> = {
   "POST /messages/read-all": "ownedMessages is in the WHERE",
   "GET /analytics": "every query has ownedMessages or ownedBy",
   "GET /instance": "counts inboxes with ownedBy",
-  "GET /cloudflare/destinations": "reads which inboxes use an address with ownedBy",
   "function putAddress": "looks the inbox up with getInboxById, which filters with ownedBy",
   "function allInboxes": "ownedBy",
   "function toRecords": "reads rows a caller already filtered, and inboxes through allInboxes",

@@ -163,7 +163,7 @@ async function forgetTest(env: Env, kind: "d" | "e", key: string): Promise<void>
 
 // ---- addresses ---------------------------------------------------------------------------------------
 
-type Address = Omit<DestinationAddress, "used_by">;
+type Address = DestinationAddress;
 
 export async function listAddresses(env: Env): Promise<Address[]> {
   const tests = await readTests(env);

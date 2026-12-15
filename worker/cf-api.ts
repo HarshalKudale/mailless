@@ -154,7 +154,7 @@ export async function resolveAccount(env: Env): Promise<{ id: string; name: stri
 }
 
 /** A verified destination address of the linked account. */
-export type CfAddress = Omit<DestinationAddress, "used_by" | "source" | "test">;
+export type CfAddress = Omit<DestinationAddress, "source" | "test">;
 export type CfDomain = Omit<SendingDomain, "test">;
 
 interface RawAddress {

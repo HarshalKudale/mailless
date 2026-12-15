@@ -1,6 +1,6 @@
 import { keepPreviousData, useInfiniteQuery, useQuery, useMutation, useQueryClient, type UseQueryOptions } from "@tanstack/react-query";
 import type {
-  Analytics, ApiKey, DeliveryLog, Destination, DestinationAddress, Inbox, InboxWithStats, InstanceInfo, MessageRecord, ResendDomain, SendingDomain, SessionInfo,
+  Analytics, ApiKey, DeliveryLog, Destination, DestinationAddress, Inbox, InboxWithStats, InstanceInfo, MessageRecord, ResendDomain, SendingDomain, SenderStats, SessionInfo,
 } from "@shared/types";
 import type { Rule } from "@shared/rules";
 
@@ -91,6 +91,9 @@ export const useDestinations = () =>
   q<{ configured: boolean; addresses: DestinationAddress[] }>(["destinations"], "/cloudflare/destinations", { retry: false });
 export const useResendDomains = () =>
   q<{ configured: boolean; domains_readable: boolean; domains: ResendDomain[] }>(["resend-domains"], "/resend/domains", { retry: false });
+/** What a sending domain or an address has done (worker/sender-stats.ts). Read when its drawer is open. */
+export const useSenderStats = (kind: "domain" | "email", key: string | null) =>
+  useQuery<{ stats: SenderStats }>({ queryKey: ["sender-stats", kind, key], queryFn: () => api(`/cloudflare/stats/${kind}/${encodeURIComponent(key!)}`), enabled: !!key, retry: false });
 export const useDomains = () =>
   q<{ configured: boolean; mode: "worker" | "oauth"; domains: SendingDomain[]; zones: string[] }>(["domains"], "/cloudflare/domains", { retry: false });
 

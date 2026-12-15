@@ -1,11 +1,13 @@
 import { useEffect, useState } from "react";
-import { AlertTriangle, CheckCircle2, ExternalLink, Loader2, RefreshCw, Send, X } from "lucide-react";
+import { AlertTriangle, BarChart3, CheckCircle2, ExternalLink, Loader2, RefreshCw, Send, X } from "lucide-react";
+import { Link } from "react-router-dom";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { About, Panel, PanelTable, Row, settingsButton, settingsField } from "@/components/settings-panel";
-import { api, useApiMutation, useDestinations, useDomains, useInstanceSoon } from "@/lib/api";
+import { api, fmtTime, useApiMutation, useDestinations, useDomains, useInstanceSoon, useSenderStats } from "@/lib/api";
+import { Drawer } from "@/components/inbox/drawer";
 import type { DestinationAddress, SendingDomain, TestFailure, TestState } from "@shared/types";
 import { cn } from "@/lib/utils";
 
@@ -74,6 +76,77 @@ function SendTest({ title, text, ask, addresses, onClose, run }: {
   );
 }
 
+/** A figure and what it counts. */
+function Figure({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <div className="rounded-xl border px-4 py-3">
+      <div className="text-2xl font-semibold tabular-nums">{children}</div>
+      <div className="text-[13px] text-muted-foreground">{label}</div>
+    </div>
+  );
+}
+
+/**
+ * What a domain or an address has done: its test, how many emails went through it, which inboxes use it, and the last thing
+ * that went wrong. Counts are emails (one email can go to several addresses).
+ */
+function StatsDrawer({ kind, name, test, onClose }: { kind: "domain" | "email"; name: string; test: TestState; onClose: () => void }) {
+  const { data, isLoading, error } = useSenderStats(kind, name);
+  const s = data?.stats;
+  const link = test.failure?.link ? LINKS[test.failure.link] : null;
+  return (
+    <Drawer open onClose={onClose} title={name} footer={<Button variant="outline" className={settingsButton} onClick={onClose}>Close</Button>}>
+      <section className="flex flex-col gap-1.5">
+        <h3 className="font-semibold">Status</h3>
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1"><TestBadge test={test} />{test.at && <span className="text-[13px] text-muted-foreground">{test.status === "tested" ? "Last delivered" : "Last tried"} {fmtTime(test.at)}</span>}</div>
+        {test.failure && <Failure failure={test.failure} />}
+      </section>
+      {isLoading && <p className="flex items-center gap-2 text-muted-foreground"><Loader2 className="size-4 animate-spin" /> Counting…</p>}
+      {error && <p className="flex items-center gap-2 text-destructive"><AlertTriangle className="size-4" /> Couldn't load stats. {(error as Error).message}</p>}
+      {s && (
+        <>
+          <section className="flex flex-col gap-3">
+            <h3 className="font-semibold">{kind === "domain" ? "Emails sent from it" : "Emails sent to it"}</h3>
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+              <Figure label="Delivered">{s.sent.toLocaleString()}</Figure>
+              <Figure label="Failed">{s.failed.toLocaleString()}</Figure>
+              <Figure label="Last 30 days">{s.sent_30d.toLocaleString()}</Figure>
+              <Figure label="Last delivered">{s.last_sent_at ? <span className="text-base">{fmtTime(s.last_sent_at)}</span> : "Never"}</Figure>
+            </div>
+            {s.last_failure && (
+              <div role="alert" className="flex flex-col gap-1 rounded-xl border border-destructive/40 px-4 py-3 text-[13px]">
+                <span className="font-semibold text-destructive">Last failure · {fmtTime(s.last_failure.at)}</span>
+                <span className="break-words">{s.last_failure.message || s.last_failure.code || "Cloudflare didn't say why."}</span>
+                {s.last_failure.code && s.last_failure.message && <span className="font-mono text-xs text-muted-foreground">{s.last_failure.code}</span>}
+              </div>
+            )}
+          </section>
+          <section className="flex flex-col gap-2.5">
+            <h3 className="font-semibold">Inboxes using it{s.inboxes.length > 0 && <span className="ml-2 font-normal text-muted-foreground">{s.inboxes.length}</span>}</h3>
+            {s.inboxes.length === 0
+              ? <p className="text-muted-foreground">{kind === "domain" ? "No inbox sends from this domain." : "No inbox forwards to this address."}</p>
+              : (
+                <ul className="divide-y rounded-xl border">
+                  {s.inboxes.map((i) => (
+                    <li key={i.id} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 px-4 py-3">
+                      <div className="min-w-0">
+                        <Link className="font-medium break-words underline-offset-2 hover:underline" to={`/inboxes/${i.id}?tab=relays`} onClick={onClose}>{i.name}</Link>
+                        <div className="text-[13px] text-muted-foreground">{i.forwarding ? "Sending email copies" : "Email copies are off"}{i.last_at ? ` · last ${fmtTime(i.last_at)}` : ""}</div>
+                      </div>
+                      <div className="text-[13px] tabular-nums text-muted-foreground">{i.sent.toLocaleString()} delivered{i.failed > 0 && <span className="text-destructive"> · {i.failed.toLocaleString()} failed</span>}</div>
+                    </li>
+                  ))}
+                </ul>
+              )}
+          </section>
+          {kind === "domain" && <p className="text-[13px] text-muted-foreground">Counted through the inboxes that send from this domain as they are set up now.</p>}
+        </>
+      )}
+      {link && <Button asChild variant="outline" className={cn(settingsButton, "self-start")}><a href={link.href} target="_blank" rel="noreferrer">{link.label} <ExternalLink /></a></Button>}
+    </Drawer>
+  );
+}
+
 const DNS_LABEL = { ready: "DNS ready", pending: "DNS records missing", unknown: "DNS couldn’t be checked" } as const;
 
 /**
@@ -88,6 +161,7 @@ export function SendingDomains() {
   const [name, setName] = useState("");
   const [del, setDel] = useState<SendingDomain | null>(null);
   const [testing, setTesting] = useState<SendingDomain | null>(null);
+  const [stats, setStats] = useState<SendingDomain | null>(null);
   const add = useApiMutation((domain: string) => api<{ domain: SendingDomain }>("/cloudflare/domains", { method: "POST", body: { domain } }), [["domains"], ["instance"]]);
   const check = useApiMutation((domain: string) => api<{ domain: SendingDomain }>(`/cloudflare/domains/${encodeURIComponent(domain)}/check`, { method: "POST" }), [["domains"]]);
   const remove = useApiMutation((domain: string) => api(`/cloudflare/domains/${encodeURIComponent(domain)}`, { method: "DELETE" }), [["domains"], ["destinations"], ["instance"]]);
@@ -122,8 +196,8 @@ export function SendingDomains() {
         {isLoading && <Row className="justify-start text-muted-foreground"><Loader2 className="size-4 animate-spin" /> Getting your domains…</Row>}
         {error && <Row className="justify-start text-destructive"><AlertTriangle className="size-4" /> Couldn't load domains. {(error as Error).message}</Row>}
         {data && (
-          <PanelTable className="max-sm:[&_tbody_th]:col-span-1 max-sm:[&_tbody_th]:self-center" head={[["Domain", "34%"], ["Status", "46%"], ["", "20%"]]}>
-            {domains.length === 0 && <tr><td colSpan={3} className="text-muted-foreground">{worker ? "No domains yet. Add the domain you send from." : "No domains found in this Cloudflare account."}</td></tr>}
+          <PanelTable className="max-sm:[&_tbody_th]:col-span-1 max-sm:[&_tbody_th]:self-center" head={[["Domain", "28%"], ["Status", "42%"], ["Stats", "10%"], ["", "20%"]]}>
+            {domains.length === 0 && <tr><td colSpan={4} className="text-muted-foreground">{worker ? "No domains yet. Add the domain you send from." : "No domains found in this Cloudflare account."}</td></tr>}
             {domains.map((d) => {
               const missing = d.dns?.records.filter((r) => r.required && r.status !== "ok") ?? [];
               return (
@@ -143,6 +217,7 @@ export function SendingDomains() {
                       </details>
                     )}
                   </td>
+                  <td data-label="Stats"><Button variant="outline" className="h-11 rounded-[10px] px-3.5 font-semibold" onClick={() => setStats(d)}><BarChart3 /> Stats</Button></td>
                   <td className="max-sm:col-start-2 max-sm:row-start-1 max-sm:justify-self-end">
                     <div className="flex gap-2">
                       <Button variant="outline" className="h-11 rounded-[10px] px-3.5 font-semibold" onClick={() => setTesting(d)}><Send /> Send test</Button>
@@ -159,6 +234,7 @@ export function SendingDomains() {
         )}
       </Panel>
 
+      {stats && <StatsDrawer kind="domain" name={stats.name} test={domains.find((d) => d.name === stats.name)?.test ?? stats.test} onClose={() => setStats(null)} />}
       {testing && (
         <SendTest
           title={`Send a test from ${testing.name}`}
@@ -193,6 +269,7 @@ export function SendingAddresses() {
   const [email, setEmail] = useState("");
   const [del, setDel] = useState<DestinationAddress | null>(null);
   const [testing, setTesting] = useState<DestinationAddress | null>(null);
+  const [stats, setStats] = useState<DestinationAddress | null>(null);
   const add = useApiMutation((e: string) => api("/cloudflare/destinations", { method: "POST", body: { email: e } }), [["destinations"]]);
   const remove = useApiMutation((id: string) => api(`/cloudflare/destinations/${encodeURIComponent(id)}`, { method: "DELETE" }), [["destinations"]]);
   const test = useApiMutation((id: string) => api<{ tested: boolean; failure?: TestFailure }>(`/cloudflare/destinations/${encodeURIComponent(id)}/test`, { method: "POST" }), [["destinations"], ["domains"]]);
@@ -226,7 +303,7 @@ export function SendingAddresses() {
         {isLoading && <Row className="justify-start text-muted-foreground"><Loader2 className="size-4 animate-spin" /> Getting your addresses…</Row>}
         {error && <Row className="justify-start text-destructive"><AlertTriangle className="size-4" /> Couldn't load addresses. {(error as Error).message}</Row>}
         {data && (
-          <PanelTable className="max-sm:[&_tbody_th]:col-span-1 max-sm:[&_tbody_th]:self-center" head={[["Address", "34%"], ["Status", "34%"], ["Used by", "14%"], ["", "18%"]]}>
+          <PanelTable className="max-sm:[&_tbody_th]:col-span-1 max-sm:[&_tbody_th]:self-center" head={[["Address", "30%"], ["Status", "40%"], ["Stats", "10%"], ["", "20%"]]}>
             {data.addresses.length === 0 && <tr><td colSpan={4} className="text-muted-foreground">No addresses yet.</td></tr>}
             {data.addresses.map((a) => (
               <tr key={a.id}>
@@ -236,7 +313,7 @@ export function SendingAddresses() {
                   {a.source === "cloudflare" && a.test.status !== "tested" && <span className="ml-2 text-[13px] text-muted-foreground">{a.verified ? "Verified in Cloudflare" : "Waiting for verification"}</span>}
                   {a.test.failure && <Failure failure={a.test.failure} />}
                 </td>
-                <td data-label="Used by" className="text-muted-foreground">{a.used_by.length ? a.used_by.join(", ") : "Not used"}</td>
+                <td data-label="Stats"><Button variant="outline" className="h-11 rounded-[10px] px-3.5 font-semibold" onClick={() => setStats(a)}><BarChart3 /> Stats</Button></td>
                 <td className="max-sm:col-start-2 max-sm:row-start-1 max-sm:justify-self-end">
                   <div className="flex gap-2">
                     <Button variant="outline" className="h-11 rounded-[10px] px-3.5 font-semibold" disabled={!fromDomain} title={fromDomain ? undefined : "Send a test from a domain first"} onClick={() => setTesting(a)}><Send /> Send test</Button>
@@ -250,6 +327,7 @@ export function SendingAddresses() {
         {data && data.addresses.length > 0 && !fromDomain && <Row className="text-[13px] text-muted-foreground">An address is tested from a domain that already works. Send a test from a domain above first, to one of these addresses.</Row>}
       </Panel>
 
+      {stats && <StatsDrawer kind="email" name={stats.email} test={data?.addresses.find((x) => x.id === stats.id)?.test ?? stats.test} onClose={() => setStats(null)} />}
       {testing && (
         <SendTest
           title={`Send a test to ${testing.email}`}
@@ -263,7 +341,7 @@ export function SendingAddresses() {
           <AlertDialogHeader>
             <AlertDialogTitle>Remove {del?.email}?</AlertDialogTitle>
             <AlertDialogDescription>
-              {del?.used_by.length ? <>Inboxes <b>{del.used_by.join(", ")}</b> still forward to it. Taking it off this list changes nothing for them, but it has to be tested again if you add it back. </> : "It leaves this list and has to be tested again if you add it back. Nothing changes in Cloudflare."}
+              It leaves this list and has to be tested again if you add it back. Inboxes already forwarding to it keep doing so, and nothing changes in Cloudflare.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter><AlertDialogCancel>Cancel</AlertDialogCancel>

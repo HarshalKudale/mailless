@@ -2,11 +2,10 @@
 
 import { Hono } from "hono";
 import type { Env } from "../../env";
-import type { DestinationAddress } from "../../../shared/types";
-import { ownedBy } from "../../inboxes";
 import { isEmail } from "../../filters";
 import * as cfApi from "../../cf-api";
 import * as setup from "../../sender-setup";
+import * as stats from "../../sender-stats";
 import { hit } from "../../ratelimit";
 import { err, cfError } from "./shared";
 
@@ -74,18 +73,19 @@ cloudflare.delete("/cloudflare/domains/:name", async (c) => {
 
 cloudflare.get("/cloudflare/destinations", async (c) => {
   try {
-    const list = await setup.listAddresses(c.env);
-    const mine = ownedBy(c.env);
-    const used = (await c.env.DB.prepare(`SELECT forward_to, forward_enabled, name FROM mappings WHERE ${mine.sql}`).bind(...mine.args).all<{ forward_to: string; forward_enabled: number; name: string }>()).results;
-    const forwardsTo = (u: { forward_to: string }, email: string) => {
-      try { return (JSON.parse(u.forward_to) as string[]).includes(email); } catch { return false; }
-    };
-    const addresses: DestinationAddress[] = list.map((a) => ({ ...a, used_by: used.filter((u) => u.forward_enabled && forwardsTo(u, a.email)).map((u) => u.name) }));
-    return c.json({ ok: true, configured: await setup.cloudflareConfigured(c.env), addresses });
+    return c.json({ ok: true, configured: await setup.cloudflareConfigured(c.env), addresses: await setup.listAddresses(c.env) });
   } catch (e) {
     return failure(c, e);
   }
 });
+
+/** What has gone out from a domain, and through which inboxes. */
+cloudflare.get("/cloudflare/stats/domain/:name", async (c) =>
+  c.json({ ok: true, stats: await stats.domainStats(c.env, decodeURIComponent(c.req.param("name"))) }));
+
+/** What has gone out to an address, and through which inboxes. */
+cloudflare.get("/cloudflare/stats/email/:email", async (c) =>
+  c.json({ ok: true, stats: await stats.addressStats(c.env, decodeURIComponent(c.req.param("email"))) }));
 
 /** Writes an address down. Nothing is asked of Cloudflare: if it isn't allowed to receive, the send says so. */
 cloudflare.post("/cloudflare/destinations", async (c) => {
@@ -93,7 +93,7 @@ cloudflare.post("/cloudflare/destinations", async (c) => {
   const email = typeof body?.email === "string" ? body.email.trim().toLowerCase() : "";
   if (!isEmail(email)) return err(c, 400, "invalid_email", "Enter a valid email address", "email");
   try {
-    return c.json({ ok: true, address: { ...(await setup.addAddress(c.env, email)), used_by: [] } });
+    return c.json({ ok: true, address: await setup.addAddress(c.env, email) });
   } catch (e) {
     return failure(c, e);
   }
