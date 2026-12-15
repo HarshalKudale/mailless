@@ -103,8 +103,10 @@ function useSenderDomains(provider: ForwardProvider) {
     return { isLoading: rs.isLoading, ready: verified, others, readableList: !!rs.data?.configured && !!rs.data.domains_readable, readyLabel: "Verified in Resend", othersLabel: "Not verified yet" };
   }
   const ready = cf.data?.domains.filter((x) => x.enabled).map((x) => x.name) ?? [];
-  const others = (cf.data?.zones ?? []).filter((z) => !ready.includes(z));
-  return { isLoading: cf.isLoading, ready, others, readableList: !!cf.data?.configured, readyLabel: "Ready to send", othersLabel: "Your domains" };
+  // Domains written down whose DNS isn't complete yet, and (with a linked account) zones that aren't set up for sending.
+  const waiting = cf.data?.domains.filter((x) => !x.enabled).map((x) => x.name) ?? [];
+  const others = [...waiting, ...(cf.data?.zones ?? []).filter((z) => !ready.includes(z) && !waiting.includes(z))];
+  return { isLoading: cf.isLoading, ready, others, readableList: !!cf.data?.configured, readyLabel: "Ready to send", othersLabel: cf.data?.mode === "worker" ? "Waiting for DNS" : "Your domains" };
 }
 
 /** Where copies come from. The same two fields for every provider; only the list of domains offered depends on who sends. */

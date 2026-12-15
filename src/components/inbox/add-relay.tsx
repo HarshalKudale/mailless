@@ -38,7 +38,6 @@ export function AddRelay({ inbox, emails, destinations, onClose }: { inbox: Inbo
   const create = useApiMutation(() => type === "email"
     ? api(`/inboxes/${inbox.id}/addresses`, { method: "POST", body: { address: cfg.address, mode, ...(inbox.sender_email ? {} : { sender_email: senderEmail(sender), forward_provider: sender.forward_provider }) } })
     : api(`/inboxes/${inbox.id}/destinations`, { method: "POST", body: { type, name, mode, config: cfg } }), keys);
-  const verify = useApiMutation((email: string) => api("/cloudflare/destinations", { method: "POST", body: { email } }), [["destinations"]]);
 
   const set = (k: string, v: string) => { setCfg((c) => ({ ...c, [k]: v })); setProblem(null); };
   const full = type === "email" ? emails >= 10 : destinations >= 5;
@@ -87,7 +86,7 @@ export function AddRelay({ inbox, emails, destinations, onClose }: { inbox: Inbo
         </div>
         {why && <p className="-mt-3 text-[13px] text-muted-foreground">{why}</p>}
 
-        {type === "email" && text("address", "Send to", { type: "email", placeholder: "you@example.com" }, "On the Workers Free plan, Cloudflare only sends to addresses that have confirmed a link.")}
+        {type === "email" && text("address", "Send to", { type: "email", placeholder: "you@example.com" }, "On the Workers Free plan, Cloudflare only sends to addresses verified in its dashboard. If it refuses, the failed copy says so.")}
         {(type === "discord" || type === "slack") && text("url", type === "discord" ? "Webhook URL" : "Incoming webhook URL",
           { type: "password", placeholder: type === "discord" ? "https://discord.com/api/webhooks/…" : "https://hooks.slack.com/services/…" }, "Stored encrypted and never shown again.")}
         {type === "webhook" && <>
@@ -130,12 +129,6 @@ export function AddRelay({ inbox, emails, destinations, onClose }: { inbox: Inbo
 
         {full && <p className="text-[13px] text-muted-foreground">{type === "email" ? "10 addresses is the most per inbox." : "5 chat, push and webhook relays is the most per inbox."}</p>}
         {shown && <p className="text-[13px] text-destructive" role="alert">{shown.message}</p>}
-        {problem?.code === "unverified_recipient" && (
-          <Button type="button" variant="outline" className={cn(settingsButton, "self-start")} disabled={verify.isPending}
-            onClick={async () => { try { await verify.mutateAsync(cfg.address.trim().toLowerCase()); toast.success("Verification link sent", { description: "Open it, then press “Add relay” again." }); } catch (e) { toast.error((e as Error).message); } }}>
-            {verify.isPending && <Loader2 className="animate-spin" />}Send the verification link
-          </Button>
-        )}
         {(problem?.code === "forwarding_needs_cloudflare" || problem?.code === "forwarding_needs_resend") && <ConfigureProvider provider={problem.code === "forwarding_needs_resend" ? "resend" : "cloudflare"} />}
       </form>
     </Drawer>

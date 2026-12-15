@@ -6,9 +6,6 @@ export type InboxStatus = "active" | "paused";
 export type MessageStatus = "received" | "filtered" | "honeypot";
 /** What happened when a stored message was forwarded by email. `null` on a message means it wasn't forwarded. */
 export type ForwardStatus = "sent" | "failed";
-export type WorkersPlan = "free" | "paid";
-/** `auto` follows what Cloudflare reports for the connected token; `free`/`paid` are a manual override. */
-export type WorkersPlanSetting = "auto" | WorkersPlan;
 
 /**
  * What a new inbox can be given to start from. Each setting becomes a check or a spam rule when the inbox is made, and
@@ -286,16 +283,13 @@ export interface InstanceInfo {
   /** Where inboxes take messages: an inbox's address is this, a slash and its id. */
   post_base: string;
   default_retention_days: number;
-  cloudflare: { oauth_available: boolean; token_configured: boolean; token_unreadable: boolean; token_source: "env" | "dashboard" | "oauth" | null; account_id: string | null; account_name: string | null };
-  resend: { configured: boolean; unreadable: boolean; source: "env" | "dashboard" | null };
-  forwarding: {
-    /** What the dashboard setting says. */
-    plan_setting: WorkersPlanSetting;
-    /** What forwarding actually assumes right now. On `paid`, recipients don't have to be verified. */
-    plan: WorkersPlan;
-    /** What Cloudflare reported for the connected token, when it could tell. Best effort. */
-    plan_detected: WorkersPlan | null;
-  };
+  /**
+   * `worker`: PostSink on its own, sending through the Worker's own binding from the domains and addresses written down in
+   * settings. `oauth`: an account whose Cloudflare is linked, sending through it. `configured`: there is something to send from.
+   */
+  cloudflare: { mode: "worker" | "oauth"; oauth_available: boolean; configured: boolean; unreadable: boolean; account_id: string | null; account_name: string | null };
+  /** `url`: where the key is used, when it is a server other than Resend. */
+  resend: { configured: boolean; unreadable: boolean; source: "env" | "dashboard" | null; url: string | null };
   inboxes: number;
 }
 
@@ -320,36 +314,48 @@ export interface Analytics {
   errors: { code: string; count: number }[];
 }
 
+/** An address email copies may go to. */
 export interface DestinationAddress {
   id: string;
   email: string;
-  verified: boolean;
+  /** `null`: written down here, and not checked. Cloudflare says whether it is verified when mail is sent to it. */
+  verified: boolean | null;
+  /** `cloudflare`: listed by the linked account, so it is managed there. `added`: written down in settings. */
+  source: "cloudflare" | "added";
   created: string | null;
   verified_at: string | null;
   /** Names of inboxes currently forwarding to this address. */
   used_by: string[];
 }
 
+/** One DNS record Cloudflare Email Sending expects on a domain, and what is there. */
+export interface DnsRecordCheck {
+  record: "SPF" | "DKIM" | "DMARC";
+  type: "TXT";
+  name: string;
+  expected: string;
+  found: string | null;
+  /** `unknown`: the lookup itself failed. A missing DMARC record never stops sending. */
+  status: "ok" | "missing" | "wrong" | "unknown";
+  required: boolean;
+}
+
+export interface DnsCheck {
+  checked_at: number;
+  /** `ready`: the records mail needs are there. `pending`: some are missing. `unknown`: DNS couldn't be asked. */
+  state: "ready" | "pending" | "unknown";
+  records: DnsRecordCheck[];
+}
+
 export interface SendingDomain {
   name: string;
-  zone: string;
+  /** The Cloudflare zone, for a domain listed by the linked account. */
+  zone: string | null;
+  source: "cloudflare" | "added";
+  /** Cloudflare has Email Sending on for it, or its DNS records were found. */
   enabled: boolean;
-}
-
-/** A DNS record Cloudflare expects for a sending domain (shown after onboarding so it can be checked). */
-export interface SendingDnsRecord {
-  type: string;
-  name: string;
-  content: string;
-  priority?: number;
-}
-
-export interface OnboardedDomain {
-  name: string;
-  zone: string;
-  enabled: boolean;
-  /** Best effort: empty when Cloudflare didn't return the expected records. */
-  records: SendingDnsRecord[];
+  /** Only for a domain written down in settings. */
+  dns?: DnsCheck;
 }
 
 export const RESERVED_FIELDS = ["cf-turnstile-response", "_redirect"] as const;

@@ -2,7 +2,6 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { authState } from "../worker/auth";
 import { admin } from "../worker/routes/admin";
 import { hashPassword, validateNewPassword, verifyPassword } from "../worker/password";
-import { bustCaches, saveToken, tokenSource, tokenUnreadable } from "../worker/cf-api";
 import type { Env } from "../worker/env";
 
 /** In-memory stand-in for the D1 statements auth, rate limiting and the settings table use. */
@@ -37,7 +36,7 @@ function fakeDb() {
 const GOOD = "a-long-random-password";
 let db: ReturnType<typeof fakeDb>;
 let env: Env;
-beforeEach(() => { db = fakeDb(); env = { DB: db } as unknown as Env; bustCaches(); });
+beforeEach(() => { db = fakeDb(); env = { DB: db } as unknown as Env; });
 
 const call = (path: string, body: unknown, cookie?: string, e: Env = env) =>
   admin.request(path, { method: "POST", headers: { "Content-Type": "application/json", ...(cookie ? { Cookie: cookie } : {}) }, body: JSON.stringify(body) }, e);
@@ -135,15 +134,6 @@ describe("changing the password", () => {
     expect((await json(await me(laptop))).authenticated).toBe(false);
     expect((await json(await me(fresh))).authenticated).toBe(true);
     expect((await call("/login", { password: GOOD })).status).toBe(200);
-  });
-
-  it("leaves the saved Cloudflare token readable", async () => {
-    const cookie = await setUp();
-    await saveToken(env, "dashboard-token-1234567890");
-    await call("/password", { current: GOOD, password: "another-long-password" }, cookie);
-    bustCaches();
-    expect(await tokenSource(env)).toBe("dashboard");
-    expect(await tokenUnreadable(env)).toBe(false);
   });
 });
 

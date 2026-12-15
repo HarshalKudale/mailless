@@ -124,6 +124,7 @@ export async function expectNoReach(two: Awaited<ReturnType<typeof twoAccounts<W
       if (param === "id") return pattern.startsWith("/inboxes") ? inbox.id : pattern.startsWith("/messages") ? message : "some-id";
       if (param === "did") return hook;
       if (param === "keyId") return keyId;
+      if (param === "name") return "example.com";
       if (param === "ruleId") return rule;
       throw new Error(`A new route parameter (:${param}): say whose it is in this test, and check it is scoped. ${route}`);
     });

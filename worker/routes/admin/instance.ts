@@ -2,13 +2,13 @@
 
 import { Hono } from "hono";
 import type { Env } from "../../env";
-import type { InstanceInfo, WorkersPlanSetting } from "../../../shared/types";
+import type { InstanceInfo } from "../../../shared/types";
 import { VERSION } from "../../env";
 import { adminPassword, authState } from "../../auth";
 import { ownedBy } from "../../inboxes";
 import { DESTINATION_TYPES } from "../../destinations";
-import { getDefaultRetention, setDefaultRetention, setWorkersPlanSetting, getUseR2, setUseR2 } from "../../settings";
-import { forwardingPlan } from "../../plan";
+import { getDefaultRetention, setDefaultRetention, getUseR2, setUseR2 } from "../../settings";
+import { cloudflareConfigured, workerMode } from "../../sender-setup";
 import { resendStatus } from "../../resend-api";
 import * as cfApi from "../../cf-api";
 import { limitsFor } from "../../bodies";
@@ -26,7 +26,7 @@ instance.get("/instance", async (c) => {
   const source = await cfApi.tokenSource(env);
   // `?local=1` answers without asking Cloudflare anything, which can take many seconds: no account, no detected plan.
   const ask = c.req.query("local") !== "1";
-  if (ask && (source || env.CF_ACCOUNT_ID)) {
+  if (ask && source) {
     try {
       account = await cfApi.resolveAccount(env);
     } catch {
@@ -54,9 +54,8 @@ instance.get("/instance", async (c) => {
     sign_out_everywhere: mode === "password" || (mode === "accounts" && !!env.EXTENSION?.signOutEverywhere),
     post_base: env.INGEST_HOST ? `https://${env.INGEST_HOST.toLowerCase()}` : `${new URL(c.req.url).origin}/v1/in`,
     default_retention_days: usage?.retention_limit_days ? Math.min(usage.retention_limit_days, (await getDefaultRetention(env)) || usage.retention_limit_days) : await getDefaultRetention(env),
-    cloudflare: { oauth_available: env.TENANT !== undefined && !!env.EXTENSION?.cloudflare?.available(env), token_configured: source !== null, token_unreadable: await cfApi.tokenUnreadable(env), token_source: source, account_id: account?.id ?? null, account_name: account?.name ?? null },
+    cloudflare: { mode: workerMode(env) ? "worker" : "oauth", oauth_available: env.TENANT !== undefined && !!env.EXTENSION?.cloudflare?.available(env), configured: await cloudflareConfigured(env), unreadable: await cfApi.tokenUnreadable(env), account_id: account?.id ?? null, account_name: account?.name ?? null },
     resend: await resendStatus(env),
-    forwarding: await forwardingPlan(env, ask),
     inboxes: count?.n ?? 0,
   };
   return c.json({ ok: true, instance: info, version: VERSION });
@@ -65,8 +64,8 @@ instance.get("/instance", async (c) => {
 // ---- instance settings ---------------------------------------------------------------------
 
 instance.put("/settings", async (c) => {
-  const body = (await c.req.json().catch(() => null)) as { default_retention_days?: unknown; workers_plan?: unknown; use_r2?: unknown } | null;
-  if (body?.default_retention_days === undefined && body?.workers_plan === undefined && body?.use_r2 === undefined) return err(c, 400, "nothing_to_save", "Nothing to save.");
+  const body = (await c.req.json().catch(() => null)) as { default_retention_days?: unknown; use_r2?: unknown } | null;
+  if (body?.default_retention_days === undefined && body?.use_r2 === undefined) return err(c, 400, "nothing_to_save", "Nothing to save.");
   if (body.use_r2 !== undefined) {
     if (c.env.TENANT !== undefined) return err(c, 400, "not_yours", "Storage comes with your plan.", "use_r2");
     if (typeof body.use_r2 !== "boolean") return err(c, 400, "validation", "use_r2 must be true or false.", "use_r2");
@@ -81,11 +80,6 @@ instance.put("/settings", async (c) => {
     const limit = c.env.TENANT === undefined ? null : ((await c.env.EXTENSION?.limits(c.env, c.env.TENANT))?.usage.retention_limit_days ?? null);
     if (limit !== null && (days === 0 || days > limit)) return err(c, 400, "invalid_retention", `Your plan keeps messages for up to ${limit} days.`, "default_retention_days");
     await setDefaultRetention(c.env, days);
-  }
-  if (body.workers_plan !== undefined) {
-    const plan = body.workers_plan;
-    if (plan !== "auto" && plan !== "free" && plan !== "paid") return err(c, 400, "invalid_plan", "The plan must be auto, free or paid.", "workers_plan");
-    await setWorkersPlanSetting(c.env, plan as WorkersPlanSetting);
   }
   return c.json({ ok: true });
 });

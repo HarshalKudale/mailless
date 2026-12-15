@@ -107,15 +107,15 @@ export function describeError(e: unknown): DeliveryError {
 
 export const ERROR_HINTS: Record<string, string> = {
   E_RECIPIENT_PLAN_RESTRICTED:
-    "An address isn't a verified destination, and this Cloudflare account can only send to verified ones (that's the Workers Free plan). Verify it under Email Routing → Destination addresses, or, if the account is on Workers Paid, set the plan under Account settings → Cloudflare.",
-  E_RECIPIENT_NOT_ALLOWED: "An address isn't allowed for this binding, or the sender domain isn't onboarded.",
-  E_SENDER_DOMAIN_NOT_AVAILABLE: "The sender domain is not onboarded to Email Sending. Onboard it under Compute → Email Service → Email Sending.",
+    "That address isn't a verified destination, and Cloudflare only sends to verified ones on the Workers Free plan. Verify it in Cloudflare under Email Routing → Destination addresses, or move the account to Workers Paid.",
+  E_RECIPIENT_NOT_ALLOWED: "An address isn't allowed for this Worker's email binding, or the sender domain isn't onboarded for Email Sending. Check the Worker's send_email setting, and onboard the domain under Compute → Email Service → Email Sending.",
+  E_SENDER_DOMAIN_NOT_AVAILABLE: "Cloudflare doesn't have this sender domain, or it isn't in the account this Worker runs on. Onboard it under Compute → Email Service → Email Sending, in the same Cloudflare account, and check its DNS under Account settings → Cloudflare Worker.",
   E_SENDER_DOMAIN_NOT_CONFIGURED: "The sender domain has no Email Sending configuration.",
   E_EMAIL_SENDING_NOT_READY: "Domain onboarding is still in progress. Retry in a few minutes.",
   E_RATE_LIMIT_EXCEEDED: "Cloudflare's per-zone sending rate limit was hit. Retry shortly.",
   E_DAILY_LIMIT_EXCEEDED: "Cloudflare's daily sending quota was reached.",
-  E_CF_NOT_CONNECTED: "Connect Cloudflare in Account settings, or switch the email relay to Resend.",
-  E_CF_REFUSED: "Cloudflare refused the token. It needs the Email Sending permission; reconnect it in Account settings.",
+  E_CF_NOT_CONNECTED: "Connect Cloudflare in Account settings, or switch the email sender to Resend.",
+  E_CF_REFUSED: "Cloudflare refused the request. Connect Cloudflare again in Account settings and leave Email Sending ticked.",
   E_RECIPIENT_SUPPRESSED: "An address is on Cloudflare's suppression list.",
   E_RESEND_DOMAIN_NOT_VERIFIED: "The sender domain isn't verified in Resend. Add the DNS records Resend shows for it, then try again.",
   E_RESEND_TEST_DOMAIN: "Resend only lets its test domain send to your own address. Use a domain you've verified in Resend.",

@@ -8,10 +8,10 @@ import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, 
 import { Segmented } from "@/components/segmented";
 import { About, headRow, Panel, phoneSwitch, Row, settingsButton } from "@/components/settings-panel";
 import { AddRelay } from "@/components/inbox/add-relay";
-import { PROVIDERS, SenderFields, useConnected } from "@/components/inbox/sender-fields";
+import { providerName, SenderFields, useConnected } from "@/components/inbox/sender-fields";
 import type { Target } from "@/components/inbox/targets";
 import { inboxToDraft, senderEmail, type Draft } from "@/components/inbox-form";
-import { api, fmtTime, MAIL_KEYS, useApiMutation, useDestinations, useInstance } from "@/lib/api";
+import { api, fmtTime, MAIL_KEYS, useApiMutation, useInstance } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import type { Rule } from "@shared/rules";
 import type { Inbox } from "@shared/types";
@@ -44,8 +44,6 @@ function TargetRow({ inbox, target: t, named }: { inbox: Inbox; target: Target; 
   const [tested, setTested] = useState(false);
   /** On a phone, Test and Remove wait behind a "more" button. */
   const [more, setMore] = useState(false);
-  const free = useInstance().data?.instance.forwarding.plan === "free";
-  const verified = useDestinations();
 
   const keys = [["inbox", inbox.id], ["rules", inbox.id], ...MAIL_KEYS];
   const address = `/inboxes/${inbox.id}/addresses`;
@@ -59,10 +57,9 @@ function TargetRow({ inbox, target: t, named }: { inbox: Inbox; target: Target; 
 
   const d = t.destination;
   const failed = d?.last_status === "failed";
-  const unverified = t.type === "email" && inbox.forward_provider === "cloudflare" && free && verified.data?.configured && !verified.data.addresses.some((a) => a.email === t.address && a.verified);
   const status = d
     ? failed ? `Failed${d.last_at ? ` ${fmtTime(d.last_at)}` : ""}${d.last_error ? `: ${d.last_error}` : ""}` : d.last_at ? `Last sent ${fmtTime(d.last_at)}` : d.summary
-    : unverified ? "Email · not verified" : "Email";
+    : "Email";
   const conditions = d ? d.rules.length : inbox.forward_rules.length;
 
   return (
@@ -114,6 +111,7 @@ function SenderPanel({ inbox }: { inbox: Inbox }) {
   const chosen = back === "cloudflare" || back === "resend" ? back : null;
   const [edit, setEdit] = useState<Draft | null>(() => (chosen ? { ...inboxToDraft(inbox), forward_provider: chosen } : null));
   const connected = useConnected(inbox.forward_provider);
+  const cloudflareMode = useInstance().data?.instance.cloudflare.mode;
   const save = useApiMutation((body: unknown) => api(`/inboxes/${inbox.id}`, { method: "PATCH", body }), [["inbox", inbox.id], ...MAIL_KEYS]);
 
   const done = async () => {
@@ -130,7 +128,7 @@ function SenderPanel({ inbox }: { inbox: Inbox }) {
       <Row>
         <About heading title="Email sender" className="flex-[1_1_20rem]">
           {inbox.sender_email
-            ? <>Sent with {PROVIDERS[inbox.forward_provider]} from <b className="break-all text-foreground">{inbox.sender_email}</b>. Used by every email relay above.{!connected && ` ${PROVIDERS[inbox.forward_provider]} isn’t connected.`}</>
+            ? <>Sent with {providerName(cloudflareMode, inbox.forward_provider)} from <b className="break-all text-foreground">{inbox.sender_email}</b>. Used by every email relay above.{!connected && ` ${providerName(cloudflareMode, inbox.forward_provider)} isn’t connected.`}</>
             : "Choose the address email relays are sent from."}
         </About>
         <Button variant="outline" className={settingsButton} aria-expanded={!!edit} disabled={save.isPending} onClick={() => (edit ? void done() : setEdit(inboxToDraft(inbox)))}>

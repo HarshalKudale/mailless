@@ -92,7 +92,7 @@ export const useDestinations = () =>
 export const useResendDomains = () =>
   q<{ configured: boolean; domains_readable: boolean; domains: ResendDomain[] }>(["resend-domains"], "/resend/domains", { retry: false });
 export const useDomains = () =>
-  q<{ configured: boolean; domains: SendingDomain[]; zones: string[] }>(["domains"], "/cloudflare/domains", { retry: false });
+  q<{ configured: boolean; mode: "worker" | "oauth"; domains: SendingDomain[]; zones: string[] }>(["domains"], "/cloudflare/domains", { retry: false });
 
 /** Mutation helper that invalidates query keys on success. */
 export function useApiMutation<TIn, TOut = any>(fn: (v: TIn) => Promise<TOut>, invalidate: unknown[][] = []) {

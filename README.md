@@ -205,13 +205,15 @@ without Firebase, add an **ntfy** relay to an inbox.
 
 ### Relay by email (optional)
 
-Add it per inbox, under *Inbox settings → Relays → Add relay → Email*. Choose who sends: **Cloudflare Email** or **Resend**. The **From** part (domain and sender name) is the same for both and shared by every address of the inbox; only the **To** part depends on the provider. A provider that isn't connected shows **Configure Cloudflare** / **Configure Resend**, which takes you to *Account settings* and brings you straight back when you're done.
+Add it per inbox, under *Inbox settings → Relays → Add relay → Email*. Choose who sends: **Cloudflare Worker** or **Resend**. The **From** part (domain and sender name) is the same for both and shared by every address of the inbox; only the **To** part depends on the provider. A provider that isn't set up shows **Set up Cloudflare Worker** / **Set up Resend**, which takes you to *Account settings* and brings you straight back when you're done.
 
-#### With Cloudflare Email
+#### With the Cloudflare Worker
 
-1. **Connect Cloudflare** (about a minute). Click **Create token on Cloudflare**; it opens the token page with the permissions filled in (see your domains, add and list verified addresses, set up domains for sending). The token box is already waiting when you come back (with the link again, in case you closed the tab). Paste the token and the check starts by itself, then you land back on the inbox. The token is stored encrypted in D1. Without a `MASTER_KEY` secret the key is a random value also kept in D1: that keeps the token out of the dashboard, logs and ordinary queries, but someone who can read your whole database can read the token. [Set `MASTER_KEY`](#master-key) to keep the key out of the database, and give the token only the permissions listed. A `CF_API_TOKEN` Worker secret also works and takes precedence.
-2. **From:** pick one of your Cloudflare domains and a sender name (`contact@example.com`). If the domain isn't onboarded for *Email Sending* yet, one button does it for you (the same as *Email Sending → Onboard Domain*). Cloudflare adds the DNS records itself, which can take a few minutes. A `workers.dev` address can't be a sender, and the domain must use Cloudflare DNS.
-3. **To:** enter the address. On Workers Free, an address that isn't verified yet offers **Send the verification link**; open the link Cloudflare emails it, then press **Add relay** again. On Workers Paid any address works and there is nothing to verify.
+Mail goes out through this Worker's own `send_email` binding, so there is no token to create and nothing to connect. You write down what you use, and Cloudflare itself refuses anything it shouldn't send.
+
+1. **Domains** (*Account settings → Cloudflare Worker*). Add the domain you send from, such as `example.com`. PostSink looks at its DNS (the SPF record with `include:_spf.mx.cloudflare.net`, and the `cf2024-1._domainkey` DKIM record that Cloudflare adds when you onboard the domain under *Email Sending*) and shows what is missing; **Check again** looks once more. The domain is kept whatever the answer, and PostSink never asks whether you own it: if you don't, Cloudflare refuses the first send and the failed copy says so.
+2. **Emails.** Add the addresses copies go to. They aren't checked either. On Workers Free, Cloudflare only sends to addresses verified in its dashboard (*Email Routing → Destination addresses*), so a copy to any other fails with a message saying that. On Workers Paid any address works. PostSink doesn't ask which plan you're on; the first send finds out.
+3. **From:** in *Inbox settings → Relays → Email sender*, pick one of your domains and a sender name (`contact@example.com`). The domain must be onboarded for *Email Sending* in the Cloudflare account this Worker runs in, and a `workers.dev` address can't be a sender.
 
 #### With Resend
 
@@ -219,11 +221,7 @@ Add it per inbox, under *Inbox settings → Relays → Add relay → Email*. Cho
 2. **From:** pick a domain that is verified in your Resend account (domains that aren't are marked, with a link to verify them) and a sender name.
 3. **To:** any address. Resend doesn't need recipients verified one by one, so there is no verify step.
 
-#### Cloudflare plan
-
-**Which plan are you on?** Under *Account settings → Cloudflare → Your Cloudflare Workers plan* you can pick *Automatic*, *Workers Free* or *Workers Paid*. Automatic asks Cloudflare what the connected account is on; Cloudflare doesn't document a stable way to read that, so it is a best-effort hint, and when it can't tell, PostSink assumes Free (the cautious side: it only costs a verification step). Your choice always wins. If a send is refused because an address isn't verified, the message shows what to fix and you can retry from the message.
-
-> Free plan: sends to verified destination addresses are free and don't count against Email Sending quotas. Sending to *any other* recipient needs Workers Paid.
+Already run a server that answers the way Resend's API does? Under *Account settings → Resend*, choose **Set the API address**, enter its address (`https://mail.example.com`) and its key. Requests go there instead of Resend, with the same sender domain list, and the key is only ever sent to that address. It has to be https (plain http is accepted only for a name or address on your own network), and a redirect is refused. With a `RESEND_API_KEY` secret, set `RESEND_API_URL` beside it; a secret key is never sent to an address saved from the dashboard.
 
 **Choose which messages are emailed.** Set an address to *Only by rule* and add a relay rule such as `body.message` contains `quote`. **Send a test** and **Email a copy now** send regardless of the rules.
 
@@ -367,7 +365,7 @@ You can give inboxes their own host, like `in.example.com`, that takes posted me
 
 ### Master key
 
-`MASTER_KEY` is an optional Worker secret that signs dashboard sessions and encrypts the credentials PostSink stores (Cloudflare token, Resend key, relay addresses and bot tokens, signing and Turnstile secrets). Without it, that key is a random value kept in D1, so a copy of your database holds the key to its own secrets. With it, the key is only in your Worker's secrets.
+`MASTER_KEY` is an optional Worker secret that signs dashboard sessions and encrypts the credentials PostSink stores (Resend key, relay addresses and bot tokens, signing and Turnstile secrets). Without it, that key is a random value kept in D1, so a copy of your database holds the key to its own secrets. With it, the key is only in your Worker's secrets.
 
 1. Make a long random value, for example with `openssl rand -base64 32`, and keep a copy somewhere safe.
 2. Add it as a **Secret** named `MASTER_KEY` (Worker → **Settings → Variables and Secrets**, or `npx wrangler secret put MASTER_KEY`), and deploy.

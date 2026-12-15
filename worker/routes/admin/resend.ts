@@ -14,12 +14,18 @@ async function handleResendKey(c: Context<{ Bindings: Env }>, save: boolean) {
   if (save && (await resendStatus(c.env)).source === "env") {
     return err(c, 409, "key_from_secret", "A RESEND_API_KEY secret is set on this Worker and takes precedence. Remove it first to manage the key here.");
   }
-  const body = (await c.req.json().catch(() => null)) as { key?: unknown } | null;
+  const body = (await c.req.json().catch(() => null)) as { key?: unknown; url?: unknown } | null;
   const key = typeof body?.key === "string" ? body.key.trim() : "";
-  if (key.length < 20 || key.length > 200 || /\s/.test(key) || !key.startsWith("re_")) return err(c, 400, "invalid_key", "That doesn't look like a Resend API key (they start with re_). Copy it again.", "key");
+  const at = resend.parseResendUrl(c.env, typeof body?.url === "string" ? body.url : "");
+  if ("error" in at) return err(c, 400, "invalid_url", at.error, "url");
+  // Resend's keys all start with re_; another server's may not.
+  const shape = at.url === null ? key.startsWith("re_") && key.length >= 20 : key.length >= 8;
+  if (!shape || key.length > 200 || /\s/.test(key)) {
+    return err(c, 400, "invalid_key", at.url === null ? "That doesn't look like a Resend API key (they start with re_). Copy it again." : "That doesn't look like a complete API key. Copy it again.", "key");
+  }
   try {
-    const found = await resend.inspectResendKey(c.env, key);
-    if (save) await resend.saveResendKey(c.env, key);
+    const found = await resend.inspectResendKey(key, at.url);
+    if (save) await resend.saveResendKey(c.env, key, at.url);
     return c.json({ ok: true, ...found });
   } catch (e) {
     return resendFailure(c, e);
