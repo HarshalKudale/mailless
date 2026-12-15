@@ -10,7 +10,7 @@ import { KINDS } from "@/lib/kinds";
 import { cn } from "@/lib/utils";
 import type { Inbox, InboxKind } from "@shared/types";
 
-function Labelled({ label, help, children }: { label: string; help?: React.ReactNode; children: React.ReactNode }) {
+export function Labelled({ label, help, children }: { label: string; help?: React.ReactNode; children: React.ReactNode }) {
   return (
     <label className="flex min-w-0 flex-col gap-1.5 font-medium">{label}
       {children}
@@ -19,7 +19,7 @@ function Labelled({ label, help, children }: { label: string; help?: React.React
   );
 }
 
-const columns = "grid items-start gap-4 max-sm:grid-cols-1 sm:grid-cols-3";
+export const columns = "grid items-start gap-4 max-sm:grid-cols-1 sm:grid-cols-3";
 
 export function SettingsTab({ inbox, d, set, onDelete }: { inbox: Inbox; d: Draft; set: (patch: Partial<Draft>) => void; onDelete: () => void }) {
   const instance = useInstance().data?.instance;
@@ -45,11 +45,9 @@ export function SettingsTab({ inbox, d, set, onDelete }: { inbox: Inbox; d: Draf
       </Panel>
 
       <Panel>
-        <Row><About heading title="Messages" /></Row>
+        <Row><About heading title="Retention" /></Row>
         <Row className={columns}>
-          <Labelled label="Subject" help={<>Used in the list and in email. <code>{"{{name}}"}</code> inserts that field.</>}><Input className={settingsField} value={d.subject_template} onChange={(e) => set({ subject_template: e.target.value })} /></Labelled>
-          <Labelled label="Sender’s email field" help="So Reply reaches them."><Input className={settingsField} placeholder="email" value={d.reply_to_field} onChange={(e) => set({ reply_to_field: e.target.value.replace(/\s/g, "") })} /></Labelled>
-          <Labelled label="Keep for (days)" help={limit ? `Your plan keeps up to ${limit}.` : "0 keeps them forever."}><Input className={settingsField} type="number" min={0} placeholder="Account default" value={d.retention_days} onChange={(e) => set({ retention_days: e.target.value })} /></Labelled>
+          <Labelled label="Keep messages for (days)" help={`${limit ? `Your plan keeps up to ${limit}.` : "0 keeps them forever."} Messages in Trash are deleted for good after 30 days.`}><Input className={settingsField} type="number" min={0} placeholder="Account default" value={d.retention_days} onChange={(e) => set({ retention_days: e.target.value })} /></Labelled>
         </Row>
       </Panel>
 

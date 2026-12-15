@@ -1,4 +1,6 @@
 import { useState } from "react";
+import { Link } from "react-router-dom";
+import { ArrowDown, ArrowUp, ChevronRight } from "lucide-react";
 import { Area, AreaChart, CartesianGrid, XAxis, YAxis } from "recharts";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -7,7 +9,10 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Sparkline } from "@/components/sparkline";
 import { useTween } from "@/hooks/use-tween";
-import { useAnalytics } from "@/lib/api";
+import { BusiestTimes, Formats, RankCard, RelayHealth, authRows, blockRows } from "@/components/insights-cards";
+import { countLabel, timeAgo, useAnalytics, useInboxes } from "@/lib/api";
+import { pathFor } from "@/lib/scope";
+import { cn } from "@/lib/utils";
 import type { Analytics } from "@shared/types";
 
 const config = {
@@ -27,17 +32,39 @@ function tickLabel(bucket: string, granularity: "hour" | "day") {
   return d.toLocaleDateString(undefined, { month: "short", day: "numeric", timeZone: "UTC" });
 }
 
-function Stat({ label, value, hint, spark, color, order }: { label: string; value: number; hint: string; spark: number[]; color: string; order: number }) {
+type Change = { text: string; tone: "ok" | "bad" | "flat"; up: boolean } | null;
+
+/** How a figure moved against the period before. `better` says which direction is good; null for a figure that is neither.
+ *  `points` is for a figure that is itself a percentage: the change is then in percentage points. */
+function change(now: number, before: number, better: "up" | "down" | null, points = false): Change {
+  if (!points && before === 0) return null;
+  const d = points ? now - before : ((now - before) / before) * 100;
+  const unit = points ? " pt" : "%";
+  if (Math.abs(d) < 0.05) return { text: `0.0${unit}`, tone: "flat", up: true };
+  const up = d > 0;
+  return { text: `${Math.abs(d).toFixed(1)}${unit}`, tone: better === null ? "flat" : (up ? "up" : "down") === better ? "ok" : "bad", up };
+}
+
+function Stat({ label, value, format, hint, spark, color, order, delta }: {
+  label: string; value: number; format?: (n: number) => string; hint: string; spark?: number[]; color: string; order: number; delta?: Change;
+}) {
   const shown = useTween(value);
   return (
     <Card className="rise lift min-w-0 [--card-spacing:--spacing(4.5)]" style={{ animationDelay: `${order * 60}ms` }}>
       <CardContent>
         <div className="text-[13px] text-muted-foreground">{label}</div>
-        <div className="mt-2 flex flex-wrap items-end justify-between gap-2">
-          <div className="text-[34px] leading-none font-semibold tracking-[-0.03em] tabular-nums">{shown.toLocaleString()}</div>
-          <Sparkline values={spark} color={color} />
+        <div className="mt-2 flex flex-wrap items-end justify-between gap-x-2 gap-y-1.5">
+          <div className="text-[28px] leading-none font-semibold tracking-[-0.03em] whitespace-nowrap tabular-nums">{format ? format(shown) : Math.round(shown).toLocaleString()}</div>
+          {spark && <span className="hidden sm:block"><Sparkline values={spark} color={color} width={60} /></span>}
         </div>
-        <p className="mt-2.5 text-xs text-muted-foreground">{hint}</p>
+        <div className="mt-2.5 flex flex-wrap items-center gap-x-2 gap-y-1">
+          {delta && (
+            <span className={cn("inline-flex h-5 items-center gap-0.5 rounded-full px-1.5 text-xs font-medium", delta.tone === "ok" ? "bg-ok/10 text-ok" : delta.tone === "bad" ? "bg-destructive/10 text-destructive" : "bg-muted text-muted-foreground")}>
+              {delta.up ? <ArrowUp className="size-3" /> : <ArrowDown className="size-3" />}{delta.text}
+            </span>
+          )}
+          <span className="text-xs text-muted-foreground">{hint}</span>
+        </div>
       </CardContent>
     </Card>
   );
@@ -99,38 +126,94 @@ function OverTime({ a }: { a: Analytics }) {
   );
 }
 
+const rate = (a: number, b: number) => (b > 0 ? `${((a / b) * 100).toFixed(1)}%` : "—");
+const hue = (s: string) => [...s].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 360, 7);
+
+/** Each inbox's numbers side by side. A row opens that inbox's own Insights. */
 function ByInbox({ rows }: { rows: Analytics["by_inbox"] }) {
-  const total = (r: (typeof rows)[number]) => r.received + r.filtered + r.honeypot;
-  const most = Math.max(0, ...rows.map(total));
+  const { data } = useInboxes();
+  const live = new Map((data?.inboxes ?? []).map((i) => [i.id, i.stats]));
+  const lines = rows.map((r) => {
+    const total = r.received + r.filtered + r.honeypot;
+    const stats = live.get(r.inbox_id);
+    return { r, total, accepted: rate(r.received, total), blocked: rate(r.filtered + r.honeypot, total), relays: rate(r.relay_sent, r.relay_total), unread: stats ? countLabel(stats.unread) : "—", last: stats?.last_at ? timeAgo(stats.last_at) : "never" };
+  });
+  const badge = (name: string) => <span className="grid size-7 shrink-0 place-items-center rounded-lg text-[13px] font-bold" style={{ background: `oklch(0.92 0.05 ${hue(name)})`, color: `oklch(0.38 0.1 ${hue(name)})` }}>{name.slice(0, 1).toUpperCase()}</span>;
   return (
-    <Card className="rise [--card-spacing:--spacing(5)]" style={{ animationDelay: "320ms" }}>
-      <CardHeader><CardTitle className="font-semibold">By inbox</CardTitle></CardHeader>
-      <CardContent className="space-y-4.5">
-        {most === 0 ? <p className="py-8 text-center text-sm text-muted-foreground">No submissions in this period.</p> : rows.map((r) => (
-          <div key={r.inbox_id}>
-            <div className="mb-1.5 flex justify-between gap-3"><span className="truncate">{r.name}</span><span className="text-muted-foreground tabular-nums">{total(r).toLocaleString()}</span></div>
-            <div className="flex h-3 gap-0.5" role="img" aria-label={`${r.name}: ${KEYS.map((k) => `${r[k]} ${config[k].label.toLowerCase()}`).join(", ")}`}>
-              {KEYS.map((k) => <span key={k} className="rounded-[3px] transition-[width] duration-600 ease-fluid" style={{ width: `${(r[k] / most) * 100}%`, background: config[k].color }} />)}
-            </div>
-          </div>
-        ))}
+    <Card className="rise [--card-spacing:--spacing(5)]" style={{ animationDelay: "480ms" }}>
+      <CardHeader>
+        <CardTitle className="font-semibold">By inbox</CardTitle>
+        <CardDescription className="mt-0.5 text-xs">Busiest first. Open an inbox to see only its numbers.</CardDescription>
+      </CardHeader>
+      <CardContent className="px-0">
+        {lines.every((l) => l.total === 0) ? <p className="py-8 text-center text-sm text-muted-foreground">No submissions in this period.</p> : (
+          <>
+            <Table className="hidden tabular-nums md:table">
+              <TableHeader>
+                <TableRow>
+                  <TableHead className="pl-5">Inbox</TableHead>
+                  {["Submissions", "Accepted", "Blocked", "Relays sent", "Unread"].map((h) => <TableHead key={h} className="text-right">{h}</TableHead>)}
+                  <TableHead className="pr-5 text-right">Last message</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {lines.map(({ r, total, accepted, blocked, relays, unread, last }) => (
+                  <TableRow key={r.inbox_id}>
+                    <TableCell className="pl-5"><Link to={pathFor("insights", r.inbox_id)} className="flex items-center gap-2.5 font-semibold outline-none hover:underline focus-visible:underline">{badge(r.name)}<span className="truncate">{r.name}</span></Link></TableCell>
+                    <TableCell className="text-right">{total.toLocaleString()}</TableCell>
+                    <TableCell className="text-right">{accepted}</TableCell>
+                    <TableCell className="text-right">{blocked}</TableCell>
+                    <TableCell className="text-right">{relays}</TableCell>
+                    <TableCell className="text-right">{unread}</TableCell>
+                    <TableCell className="pr-5 text-right text-muted-foreground">{last}</TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+            <ul className="md:hidden">
+              {lines.map(({ r, total, accepted, blocked, relays, unread, last }) => (
+                <li key={r.inbox_id} className="border-t first:border-t-0">
+                  <Link to={pathFor("insights", r.inbox_id)} className="flex gap-3 px-5 py-3 outline-none focus-visible:bg-muted">
+                    <span className="mt-0.5">{badge(r.name)}</span>
+                    <span className="min-w-0 flex-1">
+                      <span className="flex justify-between gap-2"><strong className="truncate">{r.name}</strong><strong className="tabular-nums">{total.toLocaleString()}</strong></span>
+                      <span className="block text-xs text-muted-foreground tabular-nums">{accepted} accepted · {blocked} blocked · {relays} relays sent</span>
+                      <span className="block text-xs text-muted-foreground">{unread} unread · last {last}</span>
+                    </span>
+                  </Link>
+                </li>
+              ))}
+            </ul>
+          </>
+        )}
       </CardContent>
     </Card>
   );
 }
 
-function Ranked({ title, rows }: { title: string; rows: [string, number][] }) {
-  const most = Math.max(1, ...rows.map((r) => r[1]));
+/** What needs a look right now, whatever the period: the same counts as the sidebar, one tap from the list. */
+function RightNow({ inboxId, trash }: { inboxId?: string; trash: number }) {
+  const { data } = useInboxes();
+  const mine = (data?.inboxes ?? []).filter((i) => !inboxId || i.id === inboxId);
+  if (!data) return null;
+  const sum = (pick: (s: (typeof mine)[number]["stats"]) => number) => mine.reduce((total, i) => total + pick(i.stats), 0);
+  const items = [
+    { n: sum((s) => s.unread), label: "unread", to: pathFor("messages", inboxId), bad: false },
+    { n: sum((s) => s.relay_failed), label: "relay failed", to: pathFor("failed", inboxId), bad: true },
+    { n: sum((s) => s.spam), label: "in Spam", to: pathFor("spam", inboxId), bad: false },
+    { n: trash, label: "in Trash", to: pathFor("trash", inboxId), bad: false },
+  ];
   return (
-    <div className="space-y-3">
-      <h3 className="text-xs font-medium text-muted-foreground">{title}</h3>
-      {rows.length === 0 ? <p className="text-xs text-muted-foreground">Nothing yet.</p> : rows.map(([name, n]) => (
-        <div key={name}>
-          <div className="mb-1.5 flex justify-between gap-2 text-xs"><span className="truncate font-mono" title={name}>{name}</span><span className="text-muted-foreground tabular-nums">{n.toLocaleString()}</span></div>
-          <div className="h-1.5 rounded-full bg-muted"><div className="h-full rounded-full bg-foreground/70 transition-[width] duration-600 ease-fluid" style={{ width: `${(n / most) * 100}%` }} /></div>
-        </div>
+    <section aria-label="Needs attention now" className="rise flex flex-wrap items-center gap-2">
+      <span className="mr-1 text-[13px] text-muted-foreground">Right now</span>
+      {items.map((i) => (
+        <Link key={i.label} to={i.to} className={cn("flex min-h-11 items-center gap-2.5 rounded-xl border bg-card px-3.5 outline-none hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50", i.bad && i.n > 0 && "border-destructive/40 bg-destructive/5 hover:bg-destructive/10")}>
+          <strong className="text-base font-semibold tabular-nums">{countLabel(i.n)}</strong>
+          <span className="text-sm">{i.label}</span>
+          <ChevronRight className="size-3.5 text-muted-foreground" />
+        </Link>
       ))}
-    </div>
+    </section>
   );
 }
 
@@ -139,34 +222,55 @@ export function AnalyticsPanel({ range, inboxId }: { range: Range; inboxId?: str
   const a = data?.analytics;
 
   if (!a) {
-    return <div className="space-y-5"><div className="grid grid-cols-2 gap-3 lg:grid-cols-4 lg:gap-4">{[0, 1, 2, 3].map((i) => <Skeleton key={i} className="h-32 rounded-[14px]" />)}</div><Skeleton className="h-80 rounded-[14px]" /></div>;
+    return <div className="space-y-5"><div className="grid grid-cols-2 gap-3 lg:grid-cols-6 lg:gap-4">{[0, 1, 2, 3, 4, 5].map((i) => <Skeleton key={i} className="h-32 rounded-[14px]" />)}</div><Skeleton className="h-80 rounded-[14px]" /></div>;
   }
 
   const t = a.totals;
+  const p = a.previous;
   const each = (of: (p: Analytics["series"][number]) => number) => a.series.map(of);
-  const last = `last ${RANGES.find((r) => r[0] === range)?.[1]}`;
+  const blocked = t.filtered + t.honeypot;
+  const accepted = t.total ? (t.received / t.total) * 100 : 0;
+  const acceptedBefore = p.total ? (p.received / p.total) * 100 : null;
+  const sends = a.relays.sent + a.relays.failed + a.relays.waiting;
+  const sentRate = sends ? (a.relays.sent / sends) * 100 : 0;
+  const sentBefore = p.relay_total ? (p.relay_sent / p.relay_total) * 100 : null;
+  const perVisitor = a.visitors.unique ? a.visitors.messages / a.visitors.unique : 0;
+  const pct1 = (n: number) => `${n.toFixed(1)}%`;
+  const ms = (n: number) => `${Math.round(n).toLocaleString()} ms`;
+  const days = RANGES.find((r) => r[0] === range)?.[1];
   return (
     <div className="space-y-5">
-      <section aria-label="Totals" className="grid grid-cols-2 gap-3 lg:grid-cols-4 lg:gap-4">
-        <Stat order={0} label="Submissions" value={t.total} hint={last} spark={each((p) => p.received + p.filtered + p.honeypot)} color="var(--foreground)" />
-        <Stat order={1} label="In your inboxes" value={t.received} hint="accepted and stored" spark={each((p) => p.received)} color="var(--chart-1)" />
-        <Stat order={2} label="Emailed copies" value={t.forwarded} hint={t.forward_failed ? `${t.forward_failed} failed, open the message to retry` : t.forwarded ? "all sent" : "relays are optional"} spark={each((p) => p.forwarded)} color="var(--muted-foreground)" />
-        <Stat order={3} label="Blocked as spam" value={t.filtered + t.honeypot} hint={`${t.honeypot} spam trap · ${t.filtered} filtered`} spark={each((p) => p.filtered + p.honeypot)} color="var(--chart-2)" />
+      <RightNow inboxId={inboxId} trash={a.trash} />
+
+      <section aria-label="Totals" className="grid grid-cols-2 gap-3 md:grid-cols-[repeat(auto-fit,minmax(11rem,1fr))] lg:gap-4">
+        <Stat order={0} label="Submissions" value={t.total} hint="vs the period before" delta={change(t.total, p.total, null)} spark={each((q) => q.received + q.filtered + q.honeypot)} color="var(--foreground)" />
+        <Stat order={1} label="Accepted" value={accepted} format={pct1} hint={`${t.received.toLocaleString()} stored`} delta={acceptedBefore === null || !t.total ? null : change(accepted, acceptedBefore, "up", true)} spark={each((q) => { const all = q.received + q.filtered + q.honeypot; return all ? (q.received / all) * 100 : 0; })} color="var(--chart-1)" />
+        <Stat order={2} label="Blocked as spam" value={blocked} hint={`${t.honeypot.toLocaleString()} trap · ${t.filtered.toLocaleString()} filtered`} delta={change(blocked, p.blocked, "down")} spark={each((q) => q.filtered + q.honeypot)} color="var(--chart-2)" />
+        <Stat order={3} label="Unique visitors" value={a.visitors.unique} hint={a.visitors.unique ? `${perVisitor.toFixed(1)} messages each` : `none in the last ${days}`} delta={change(a.visitors.unique, p.visitors, null)} color="var(--foreground)" />
+        <Stat order={4} label="Relays sent" value={sentRate} format={(n) => (sends ? pct1(n) : "—")} hint={sends ? `${sends.toLocaleString()} sends · ${a.relays.failed.toLocaleString()} failed` : "no relays in use"} delta={sentBefore === null || !sends ? null : change(sentRate, sentBefore, "up", true)} color="var(--chart-3)" />
+        <Stat order={5} label="Response time (p95)" value={a.latency.p95_ms ?? 0} format={(n) => (a.latency.p95_ms === null ? "—" : ms(n))} hint={a.latency.p50_ms === null ? "no data yet" : `median ${ms(a.latency.p50_ms)}`} delta={a.latency.p95_ms === null || p.p95_ms === null ? null : change(a.latency.p95_ms, p.p95_ms, "down")} color="var(--foreground)" />
       </section>
 
       <OverTime a={a} />
 
       <div className="grid gap-4 lg:grid-cols-[repeat(auto-fit,minmax(340px,1fr))]">
-        {!inboxId && <ByInbox rows={a.by_inbox} />}
-        <Card className="rise [--card-spacing:--spacing(5)]" style={{ animationDelay: "400ms" }}>
-          <CardHeader><CardTitle className="font-semibold">Where messages come from</CardTitle></CardHeader>
-          <CardContent className="grid grid-cols-[repeat(auto-fit,minmax(140px,1fr))] gap-4.5">
-            <Ranked title="Websites" rows={a.top_origins.map((o) => [o.origin.replace(/^https?:\/\//, ""), o.count])} />
-            <Ranked title="Countries" rows={a.top_countries.map((o) => [o.country, o.count])} />
-            <Ranked title="Block reasons & errors" rows={a.errors.map((o) => [o.code, o.count])} />
-          </CardContent>
-        </Card>
+        <BusiestTimes a={a} />
+        <RelayHealth a={a} />
       </div>
+
+      <div className="grid gap-4 lg:grid-cols-[repeat(auto-fit,minmax(300px,1fr))]">
+        <Formats a={a} />
+        <RankCard title="How they were sent" hint="Who vouched for each message" rows={authRows(a)} delay={400} />
+        <RankCard title="Browsers and clients" hint="From the request's user agent" rows={a.agents} delay={440} />
+      </div>
+
+      <div className="grid gap-4 lg:grid-cols-[repeat(auto-fit,minmax(300px,1fr))]">
+        <RankCard title="Websites" hint="Where forms were submitted" rows={a.top_origins.map((o) => ({ name: o.origin.replace(/^https?:\/\//, ""), count: o.count }))} mono delay={440} />
+        <RankCard title="Countries" hint="From the visitor's connection" rows={a.top_countries.map((o) => ({ name: o.country, count: o.count }))} delay={480} />
+        <RankCard title="Why messages were blocked" hint="Block reasons and errors, each message once" rows={blockRows(a)} delay={520} />
+      </div>
+
+      {!inboxId && <ByInbox rows={a.by_inbox} />}
     </div>
   );
 }

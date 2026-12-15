@@ -194,16 +194,16 @@ const capped = (index: string, where: string) =>
 export async function listInboxesWithStats(env: Env, opts: { totals?: boolean } = {}): Promise<InboxWithStats[]> {
   const mine = ownedBy(env, "mp.user_id");
   const theirs = ownedMessages(env);
-  const total = opts.totals ? "(SELECT COUNT(*) FROM messages m INDEXED BY idx_messages_mapping_created WHERE m.mapping_id = mp.id AND m.status = 'received')" : "NULL";
+  const total = opts.totals ? "(SELECT COUNT(*) FROM messages m INDEXED BY idx_messages_mapping_created WHERE m.mapping_id = mp.id AND m.status = 'received' AND m.trashed_at IS NULL)" : "NULL";
   const rows = (
     await env.DB.prepare(
       `SELECT mp.*,
          ${total} AS stat_total,
-         ${capped("idx_messages_unread_inbox", "m.read_at IS NULL AND m.status = 'received' AND m.archived_at IS NULL")} AS stat_unread,
-         ${capped("idx_messages_spam", "m.status <> 'received'")} AS stat_spam,
-         ${capped("idx_messages_failed", `m.relay_failed = 1 AND m.status = 'received' AND ${emailStateSql("m")} = 'failed'`)} AS stat_forward_failed,
-         ${capped("idx_messages_failed", "m.relay_failed = 1 AND m.status = 'received'")} AS stat_relay_failed,
-         (SELECT m.created_at FROM messages m INDEXED BY idx_messages_mapping_created WHERE m.mapping_id = mp.id AND m.status = 'received' ORDER BY m.created_at DESC LIMIT 1) AS stat_last_at
+         ${capped("idx_messages_unread_inbox", "m.read_at IS NULL AND m.status = 'received' AND m.archived_at IS NULL AND m.trashed_at IS NULL")} AS stat_unread,
+         ${capped("idx_messages_spam", "m.status <> 'received' AND m.trashed_at IS NULL")} AS stat_spam,
+         ${capped("idx_messages_failed", `m.relay_failed = 1 AND m.status = 'received' AND m.trashed_at IS NULL AND ${emailStateSql("m")} = 'failed'`)} AS stat_forward_failed,
+         ${capped("idx_messages_failed", "m.relay_failed = 1 AND m.status = 'received' AND m.trashed_at IS NULL")} AS stat_relay_failed,
+         (SELECT m.created_at FROM messages m INDEXED BY idx_messages_mapping_created WHERE m.mapping_id = mp.id AND m.status = 'received' AND m.trashed_at IS NULL ORDER BY m.created_at DESC LIMIT 1) AS stat_last_at
        FROM mappings mp WHERE ${mine.sql} ORDER BY mp.created_at ASC`,
     ).bind(...mine.args).all<InboxRow & { stat_total: number | null; stat_unread: number; stat_spam: number; stat_forward_failed: number; stat_relay_failed: number; stat_last_at: number | null }>()
   ).results;

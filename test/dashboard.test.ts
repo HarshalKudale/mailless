@@ -79,4 +79,44 @@ describe("insights", () => {
     expect(analytics.series.reduce((n, p) => n + p.forwarded, 0)).toBe(1);
     expect(analytics.series.reduce((n, p) => n + p.received, 0)).toBe(2);
   });
+  it("tells how the period compares, how relays did, and when, how and from what messages came", async () => {
+    const w = await setup();
+    const to = await w.hook();
+    answers(503);
+    const a = await w.post("one");
+    const b = await w.post("two");
+    answers(200);
+    const c = await w.post("three");
+    const old = await w.post("from the period before");
+    const gone = await w.post("trashed");
+    const day = 86_400_000;
+    w.raw.prepare("UPDATE messages SET created_at = ? WHERE id = ?").run(Date.now() - 9 * day, old);
+    w.raw.prepare("UPDATE messages SET trashed_at = ? WHERE id = ?").run(Date.now(), gone);
+    w.raw.prepare("UPDATE messages SET visitor_hash = 'v1', user_agent = 'Mozilla/5.0 Chrome/130 Safari/537', duration_ms = 20, content_type = 'json' WHERE id IN (?, ?)").run(a, b);
+    w.raw.prepare("UPDATE messages SET visitor_hash = 'v2', user_agent = 'curl/8', duration_ms = 400, content_type = 'text' WHERE id = ?").run(c);
+
+    const { analytics: x } = await w.dash<{ analytics: Analytics }>("/analytics?range=7d");
+    expect(x.totals.total).toBe(4);
+    expect(x.previous).toMatchObject({ total: 1, received: 1, blocked: 0 });
+    expect(x.visitors).toEqual({ unique: 2, messages: 3 });
+    expect(x.latency.p50_ms).toBe(20);
+    expect(x.latency.p95_ms).toBe(400);
+    expect(x.heatmap.flat().reduce((n, v) => n + v, 0)).toBe(4);
+    expect(x.heatmap).toHaveLength(7);
+    expect(x.heatmap[0]).toHaveLength(24);
+    expect(x.formats.find((f) => f.format === "json")?.count).toBe(3);
+    expect(x.formats.find((f) => f.format === "text")?.count).toBe(1);
+    expect(x.agents).toEqual(expect.arrayContaining([{ name: "Chrome", count: 2 }, { name: "Servers and scripts", count: 1 }]));
+    expect(x.trash).toBe(1);
+
+    expect(x.relays.sent).toBeGreaterThanOrEqual(1);
+    expect(x.relays.failed).toBe(2);
+    expect(x.relay_health).toHaveLength(1);
+    expect(x.relay_health[0]).toMatchObject({ relay_id: to.id, type: "webhook", failed: 2 });
+    expect(x.relay_failures[0]).toMatchObject({ relay_id: to.id, count: 2 });
+    expect(x.by_inbox[0]).toMatchObject({ relay_total: x.relays.sent + x.relays.failed + x.relays.waiting });
+
+    const { analytics: one } = await w.dash<{ analytics: Analytics }>("/analytics?range=24h");
+    expect(one.previous.total).toBe(0);
+  });
 });

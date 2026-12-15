@@ -1,70 +1,44 @@
-import { githubView, sourceOf, toData } from "@shared/message-view";
-import { severityFromFields, type Tone } from "@shared/severity";
+import { parseJson } from "@shared/message-view";
 import type { MessageRecord } from "@shared/types";
 
-const field = (m: MessageRecord, re: RegExp) => m.payload.find(([k, v]) => re.test(k) && v.trim())?.[1].trim() ?? "";
+/** What a message arrived as. Nothing about who sent it: an inbox takes JSON, form data or plain text, and that is all it can tell. */
+export type Format = "json" | "form" | "text";
+export const FORMAT_LABEL: Record<Format, string> = { json: "JSON", form: "Form data", text: "Plain text" };
 
-/** A webhook often sends its sender as an object (GitHub's `sender`): show who it names, not the whole thing. */
-function nameIn(value: string): string {
-  if (!value.startsWith("{") && !/^(login|name|full_name): /.test(value)) return value;
-  return value.match(/^\s*"?(?:login|name|full_name)"?: "?([^"\n]+)/m)?.[1] ?? "";
+/** The format a message was posted as. Messages stored before it was recorded are told by their shape. */
+export function formatOf(m: Pick<MessageRecord, "content_type" | "payload" | "inbox_kind">): Format {
+  if (m.content_type === "json" || m.content_type === "form" || m.content_type === "text") return m.content_type;
+  if (m.payload.length === 1 && m.payload[0][0] === "text") return "text";
+  return m.inbox_kind === "form" ? "form" : "json";
 }
 
-/** Who a message is from, as far as the form told us: the name field, and the visitor's email (the reply-to). */
-export function senderOf(m: MessageRecord): { name: string; email: string; label: string } {
-  const email = m.reply_to ?? field(m, /e-?mail/i);
-  let name = field(m, /^(full[ _-]?)?name$/i) || [field(m, /^first[ _-]?name$/i), field(m, /^last[ _-]?name$/i)].filter(Boolean).join(" ");
-  // A webhook has no visitor: the thing that sent it is the "sender" (a `source`/`service` field, else the inbox).
-  if (!name && !email && m.inbox_kind && m.inbox_kind !== "form") name = nameIn(field(m, /^(source|service|app|bot|sender|from|host|system)$/i)) || m.inbox_name || "";
-  return { name, email, label: name || email || "Anonymous" };
-}
+/** A JSON body, with its structure back. (Nested values are stored as JSON text.) */
+export const jsonEntries = (m: Pick<MessageRecord, "payload">): [string, unknown][] => m.payload.map(([k, v]) => [k, parseJson(v) ?? v]);
 
-export type { Tone };
+const shown = (v: unknown) => (v === null ? "null" : String(v)).replace(/\s+/g, " ").trim();
+
+/**
+ * The second line of a list row, from the message's format alone: a JSON body's first plain fields, a form's first
+ * fields, a text's lines. Words, never a blob of JSON, and never a guess at what the sender meant.
+ */
+export function previewOf(m: MessageRecord, max = 160): string {
+  const format = formatOf(m);
+  let line: string;
+  if (format === "text") {
+    line = m.payload.map(([, v]) => v).join("\n").split(/\r?\n/).map((l) => l.trim()).filter(Boolean).join(" · ");
+  } else if (format === "form") {
+    line = m.payload.slice(0, 4).map(([k, v]) => `${k}: ${shown(v)}`).join(" · ");
+  } else {
+    const data = jsonEntries(m);
+    const plain = data.filter(([, v]) => v === null || typeof v !== "object");
+    line = plain.length ? plain.slice(0, 3).map(([k, v]) => `${k}: ${shown(v)}`).join(" · ") : `${data.length} ${data.length === 1 ? "key" : "keys"}`;
+  }
+  return line.slice(0, max);
+}
 
 /** Everywhere a message actually got to: the email addresses, then the chat / push destinations by name. */
 export function forwardedTo(m: MessageRecord): string[] {
   return [...(m.forward_status === "sent" ? m.forward_to : []), ...m.deliveries.filter((d) => d.status === "sent").map((d) => d.name)];
-}
-
-/** A status word an automation put in the message, for a coloured badge: a top-level field, or a GitHub event's result. Not for forms. */
-export function severityOf(m: MessageRecord): { label: string; tone: Tone } | null {
-  if (m.inbox_kind === "form") return null;
-  return severityFromFields(m.payload) ?? (sourceOf(m) === "github" ? githubView(m).status : null);
-}
-
-export const TONE_CLASS: Record<Tone, string> = {
-  danger: "border-destructive/40 text-destructive",
-  warn: "border-amber-500/40 text-amber-600 dark:text-amber-400",
-  success: "border-emerald-500/40 text-emerald-600 dark:text-emerald-400",
-  info: "text-muted-foreground",
-};
-
-/** The field that holds the actual message, by its usual names. */
-export const BODY_FIELD = /^(message|body|text|report|summary|comments?|details|question|feedback|description|content|markdown)$/i;
-
-/** The actual message: the usual field names first, otherwise (when there must be one) the longest value. */
-export function bodyOf(m: MessageRecord, orLongest = true): string {
-  const named = field(m, BODY_FIELD);
-  if (named || !orLongest) return named;
-  return m.payload.map(([, v]) => v).sort((a, b) => b.length - a.length)[0] ?? "";
-}
-
-/** The second line of a list row: words, never a blob of JSON. */
-export function snippetOf(m: MessageRecord, max = 140): string {
-  const source = sourceOf(m);
-  let line: string;
-  if (source === "github") {
-    const v = githubView(m);
-    line = [v.repo, v.body].filter(Boolean).join(" · ");
-  } else if (source === "form") {
-    line = bodyOf(m);
-  } else {
-    line = bodyOf(m, false);
-    if (!line || (source === "data" && /^\s*[[{]/.test(line))) {
-      line = toData(m.payload, m.content_type).map(([k, v]) => (typeof v === "object" ? `${k} {…}` : `${k}: ${String(v)}`)).join(" · ");
-    }
-  }
-  return line.replace(/\s+/g, " ").slice(0, max);
 }
 
 /** Two letters for the avatar. */
@@ -91,11 +65,3 @@ export function listTime(ms: number): string {
 }
 
 export const fullTime = (ms: number) => new Date(ms).toLocaleString(undefined, { dateStyle: "full", timeStyle: "short" });
-
-/** The subject without a leading "[Inbox name] ", which the inbox label already says (it stays in the forwarded email). */
-export function displaySubject(m: MessageRecord): string {
-  const prefix = m.inbox_name ? `[${m.inbox_name}] ` : "";
-  const subject = prefix && m.subject.startsWith(prefix) ? m.subject.slice(prefix.length) : m.subject;
-  // GitHub events stored before they got their own subject.
-  return subject === "New message" && sourceOf(m) === "github" ? githubView(m).title : subject;
-}

@@ -1,7 +1,7 @@
 import { useEffect } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
-import { AlertTriangle, BarChart3, ChevronsUpDown, Inbox, LogOut, PanelLeftClose, PanelLeftOpen, Plus, Settings, ShieldAlert, SlidersHorizontal, Smartphone, Star, X, type LucideIcon } from "lucide-react";
+import { AlertTriangle, Archive, BarChart3, ChevronsUpDown, Inbox, LogOut, PanelLeftClose, PanelLeftOpen, Plus, Settings, ShieldAlert, SlidersHorizontal, Smartphone, Star, Trash2, X, type LucideIcon } from "lucide-react";
 import { Sidebar, SidebarContent, SidebarFooter, SidebarHeader, SidebarMenu, SidebarMenuButton, SidebarMenuItem, SidebarRail, useSidebar } from "@/components/ui/sidebar";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
@@ -18,7 +18,7 @@ import type { InboxWithStats, InstanceInfo } from "@shared/types";
 export const BRAND = "PostSink";
 
 const NAV: [View, string, LucideIcon][] = [
-  ["insights", "Insights", BarChart3], ["messages", "Messages", Inbox], ["starred", "Starred", Star], ["spam", "Spam", ShieldAlert], ["failed", "Relay failed", AlertTriangle],
+  ["insights", "Insights", BarChart3], ["messages", "Messages", Inbox], ["starred", "Starred", Star], ["archived", "Archived", Archive], ["spam", "Spam", ShieldAlert], ["trash", "Trash", Trash2], ["failed", "Relay failed", AlertTriangle],
 ];
 
 /** A row of the sidebar: 44px high, nudging right when pointed at, and a square when the sidebar is a rail. */

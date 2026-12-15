@@ -3,9 +3,11 @@ import { useSearchParams } from "react-router-dom";
 import { Ellipsis, Loader2, X } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
-import { About, headRow, Panel, phoneSwitch, Row, settingsButton } from "@/components/settings-panel";
+import { About, headRow, Panel, phoneSwitch, Row, settingsButton, settingsField } from "@/components/settings-panel";
+import { columns, Labelled } from "@/components/inbox/settings-tab";
 import { AddRelay } from "@/components/inbox/add-relay";
 import { providerName, SenderFields, useConnected } from "@/components/inbox/sender-fields";
 import type { Target } from "@/components/inbox/targets";
@@ -17,13 +19,12 @@ import type { Inbox } from "@shared/types";
 
 const MARKS = { email: "@", discord: "D", slack: "S", telegram: "T", ntfy: "n", webhook: "{}" } as const;
 
-export function RelaysTab({ inbox, targets, rules }: { inbox: Inbox; targets: Target[]; rules: Rule[] }) {
+export function RelaysTab({ inbox, targets, rules, d, set }: { inbox: Inbox; targets: Target[]; rules: Rule[]; d: Draft; set: (patch: Partial<Draft>) => void }) {
   const [adding, setAdding] = useState(false);
   const emails = targets.filter((t) => t.type === "email").length;
-  // With accounts email goes out from the service's own address: there is no sender to choose.
-  const managed = !!useInstance().data?.instance.email.managed;
   return (
     <>
+      <FromPanel inbox={inbox} d={d} set={set} />
       <Panel>
         <Row className={headRow}>
           <About heading title="Where messages are sent" className="flex-[1_1_20rem]">The relays this inbox has. Which messages go to which relay is set by relay rules, under Rules.</About>
@@ -32,7 +33,6 @@ export function RelaysTab({ inbox, targets, rules }: { inbox: Inbox; targets: Ta
         {!targets.length && <Row className="text-muted-foreground">No relays yet. Messages stay in this inbox.</Row>}
         {targets.map((t) => <TargetRow key={t.id} inbox={inbox} target={t} named={rules.filter((r) => (r.action.type === "route_to" || r.action.type === "suppress") && r.action.target_ids.includes(t.id)).length} />)}
       </Panel>
-      {!managed && <SenderPanel inbox={inbox} />}
       <p className="text-[13px] text-muted-foreground">Dropped, spam and archived messages are never relayed. A failed relay is retried at once, after 5 minutes and after 30 more.</p>
       {adding && <AddRelay inbox={inbox} emails={emails} destinations={targets.length - emails} onClose={() => setAdding(false)} />}
     </>
@@ -104,8 +104,32 @@ function TargetRow({ inbox, target: t, named }: { inbox: Inbox; target: Target; 
   );
 }
 
+/**
+ * Where email relays come from, and what their subject says. Self-hosted, the sender is chosen here; with accounts email
+ * goes out from the service's own address, so only the subject is the owner's to set. A plan without email has neither.
+ */
+function FromPanel({ inbox, d, set }: { inbox: Inbox; d: Draft; set: (patch: Partial<Draft>) => void }) {
+  const instance = useInstance().data?.instance;
+  if (instance?.refused?.email) return null;
+  return (
+    <Panel>
+      {instance?.email.managed
+        ? (
+          <Row>
+            <About heading title="From" className="flex-[1_1_16rem]">Email relays are sent from this address, to verified addresses only.</About>
+            {instance.email.from && <Input readOnly aria-label="Email is sent from" className={cn(settingsField, "max-sm:w-full sm:w-[320px]")} value={instance.email.from} />}
+          </Row>
+        )
+        : <SenderRows inbox={inbox} />}
+      <Row className={columns}>
+        <Labelled label="Subject" help={<>The subject of relayed email. <code>{"{{name}}"}</code> inserts that field.</>}><Input className={settingsField} value={d.subject_template} onChange={(e) => set({ subject_template: e.target.value })} /></Labelled>
+      </Row>
+    </Panel>
+  );
+}
+
 /** The one sender every email relay of this inbox is sent from. */
-function SenderPanel({ inbox }: { inbox: Inbox }) {
+function SenderRows({ inbox }: { inbox: Inbox }) {
   const [params] = useSearchParams();
   const back = params.get("provider"); // set when coming back from connecting a provider
   const chosen = back === "cloudflare" || back === "resend" ? back : null;
@@ -123,11 +147,11 @@ function SenderPanel({ inbox }: { inbox: Inbox }) {
   };
 
   return (
-    <Panel>
+    <>
       <Row>
-        <About heading title="Email sender" className="flex-[1_1_20rem]">
+        <About heading title="From" className="flex-[1_1_20rem]">
           {inbox.sender_email
-            ? <>Sent with {providerName(inbox.forward_provider)} from <b className="break-all text-foreground">{inbox.sender_email}</b>. Used by every email relay above.{!connected && ` ${providerName(inbox.forward_provider)} isn’t connected.`}</>
+            ? <>Sent with {providerName(inbox.forward_provider)} from <b className="break-all text-foreground">{inbox.sender_email}</b>. Used by every email relay.{!connected && ` ${providerName(inbox.forward_provider)} isn’t connected.`}</>
             : "Choose the domain and name email relays are sent from. Only a domain that has had a test delivered can be chosen."}
         </About>
         <Button variant="outline" className={settingsButton} aria-expanded={!!edit} disabled={save.isPending} onClick={() => (edit ? void done() : setEdit(inboxToDraft(inbox)))}>
@@ -135,6 +159,6 @@ function SenderPanel({ inbox }: { inbox: Inbox }) {
         </Button>
       </Row>
       {edit && <Row className="block"><SenderFields d={edit} set={(p) => setEdit((x) => ({ ...x!, ...p }))} /></Row>}
-    </Panel>
+    </>
   );
 }

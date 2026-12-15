@@ -58,7 +58,7 @@ export const useRules = (id: string) => q<{ rules: Rule[] }>(["rules", id], `/in
 export const useAnalytics = (range: string, inbox?: string) =>
   q<{ analytics: Analytics }>(["analytics", range, inbox ?? "all"], `/analytics?range=${range}${inbox ? `&inbox=${inbox}` : ""}`, { placeholderData: keepPreviousData }); // the chart moves from one range to the next
 
-export type Folder = "inbox" | "starred" | "spam" | "archived" | "all" | "failed";
+export type Folder = "inbox" | "starred" | "spam" | "archived" | "all" | "failed" | "trash";
 export interface MessageFilters { inbox?: string; folder?: Folder; unread?: boolean; search?: string }
 export interface MessagePage { messages: MessageRecord[]; next_before: number | null }
 /** The message list, newest first, loading older pages on demand. Re-checks every 20 s so new mail shows up. */

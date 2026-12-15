@@ -2,34 +2,26 @@ import { useState } from "react";
 import { Check, Star } from "lucide-react";
 import { MessageAvatar } from "@/components/message-avatar";
 import { SPAM_LABELS } from "@/lib/hints";
-import { displaySubject, forwardedTo, listTime, senderOf, severityOf, snippetOf } from "@/lib/message";
+import { FORMAT_LABEL, forwardedTo, formatOf, listTime, previewOf } from "@/lib/message";
 import { cn } from "@/lib/utils";
 import type { MessageRecord } from "@shared/types";
-
-const TONE_TEXT = { danger: "text-destructive", warn: "text-amber-600 dark:text-amber-400", success: "text-ok", info: "" };
 
 /** Whether a copy of this message is failing to get somewhere. */
 export const relayFailed = (m: MessageRecord) => m.status === "received" && (m.forward_status === "failed" || m.deliveries.some((d) => d.status === "failed"));
 
-/** One message in the list. Its avatar is also the checkbox: it turns over when picked. */
-export function MessageRow({ m, index, grows, leaving, active, inboxName, checked, selecting, onCheck, onOpen, onStar }: {
-  m: MessageRecord; index: number; grows: boolean; leaving: boolean; active: boolean; inboxName?: string; checked: boolean; selecting: boolean;
+/** One message in the list: the subject the relayed email will have (the inbox's Subject, if it has one), else what the message holds. Its avatar is also the checkbox: it turns over when picked. */
+export function MessageRow({ m, index, grows, leaving, active, checked, selecting, onCheck, onOpen, onStar }: {
+  m: MessageRecord; index: number; grows: boolean; leaving: boolean; active: boolean; checked: boolean; selecting: boolean;
   onCheck: () => void; onOpen: () => void; onStar: () => void;
 }) {
-  const who = senderOf(m);
-  const sev = severityOf(m);
   const unread = m.status === "received" && !m.read;
   const spam = m.status !== "received";
   const sentTo = forwardedTo(m);
   const [popped, setPopped] = useState(false);
   // How a row arrives is settled when it does: opening room for itself in a list already there, or rising with the first one.
   const [arrival] = useState(() => (grows ? { grows } : { grows, delay: `${Math.min(index, 10) * 40}ms` }));
-  // A row on its way out keeps the look it had, whatever the list it is leaving for would show.
-  const [box, setBox] = useState(inboxName);
-  if (!leaving && box !== inboxName) setBox(inboxName);
   const notes: [string, string][] = [
-    ...(box ? [[box, ""] as [string, string]] : []),
-    ...(sev ? [[sev.label, TONE_TEXT[sev.tone]] as [string, string]] : []),
+    [FORMAT_LABEL[formatOf(m)], ""],
     ...(spam ? [[SPAM_LABELS[m.error_code ?? ""] ?? "Blocked", "text-destructive"] as [string, string]] : []),
     ...(m.is_test ? [["test", ""] as [string, string]] : []),
     ...(m.archived ? [["archived", ""] as [string, string]] : []),
@@ -46,7 +38,7 @@ export function MessageRow({ m, index, grows, leaving, active, inboxName, checke
           className={cn(!arrival.grows && "rise", "flex cursor-pointer items-start gap-2.5 border-b pr-1 pl-2 outline-none transition-colors duration-250 hover:bg-muted focus-visible:bg-muted", active || checked ? "bg-muted" : m.is_test && "bg-tint")}
           style={{ animationDelay: arrival.delay }}
         >
-          <button type="button" aria-label={`Select message from ${who.label}`} aria-pressed={checked} onClick={(e) => { e.stopPropagation(); onCheck(); }} className="relative mt-2.5 size-11 shrink-0 cursor-pointer rounded-full outline-none transition-transform focus-visible:ring-3 focus-visible:ring-ring/50 active:scale-95">
+          <button type="button" aria-label={`Select message from ${m.inbox_name ?? "inbox"}`} aria-pressed={checked} onClick={(e) => { e.stopPropagation(); onCheck(); }} className="relative mt-2.5 size-11 shrink-0 cursor-pointer rounded-full outline-none transition-transform focus-visible:ring-3 focus-visible:ring-ring/50 active:scale-95">
             <span className={cn("absolute inset-1 transition-all duration-300", checked && "[transform:rotateY(90deg)] opacity-0")}>
               <MessageAvatar message={m} className={cn("size-9", selecting && "ring-2 ring-primary/50 ring-offset-2 ring-offset-card")} />
             </span>
@@ -55,18 +47,17 @@ export function MessageRow({ m, index, grows, leaving, active, inboxName, checke
           <div className="min-w-0 flex-1 space-y-0.5 py-3">
             <div className="flex items-center gap-[7px]">
               <span aria-label={unread ? "Unread" : undefined} className={cn("size-[7px] shrink-0 rounded-full bg-primary transition-all duration-350", !unread && "-ml-3.5 scale-0")} />
-              <span className={cn("min-w-0 flex-1 truncate text-sm", unread && "font-semibold")}>{who.label}</span>
+              <span className={cn("min-w-0 flex-1 truncate text-sm", unread && "font-semibold")}>{m.inbox_name}</span>
               <time className="shrink-0 text-xs text-muted-foreground tabular-nums" dateTime={new Date(m.created_at).toISOString()}>{listTime(m.created_at)}</time>
             </div>
-            <div className={cn("truncate text-sm", unread && "font-medium")}>{displaySubject(m) || <span className="text-muted-foreground">(no subject)</span>}</div>
-            <div className="truncate text-xs text-muted-foreground">{snippetOf(m) || "—"}</div>
+            <div className={cn("line-clamp-2 text-[13px] break-words text-muted-foreground", unread && "text-foreground")}>{m.subject.trim() || previewOf(m) || "—"}</div>
             {notes.length > 0 && (
               <div className="truncate pt-0.5 text-[11px] text-muted-foreground" title={notes.map(([t]) => t).join(" · ")}>
                 {notes.map(([text, tone], i) => <span key={i}>{i > 0 && " · "}<span className={tone}>{text}</span></span>)}
               </div>
             )}
           </div>
-          {!spam && (
+          {!spam && !m.trashed && (
             <button
               type="button" aria-label={m.starred ? "Remove star" : "Star"} title={m.starred ? "Remove star" : "Star"}
               onClick={(e) => { e.stopPropagation(); setPopped(!m.starred); onStar(); }}

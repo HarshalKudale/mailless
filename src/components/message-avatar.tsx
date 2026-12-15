@@ -1,11 +1,9 @@
-import { hueOf, initials, senderOf } from "@/lib/message";
+import { inboxHue } from "@/components/inbox-dot";
 import { cn } from "@/lib/utils";
 import type { MessageRecord } from "@shared/types";
 
-/** A round, per-person coloured initial, like the avatar next to a message in a mail client. */
+/** A round initial in its inbox's colour, like the avatar next to a message in a mail client. */
 export function MessageAvatar({ message, className }: { message: MessageRecord; className?: string }) {
-  const { label, email } = senderOf(message);
-  const hue = hueOf(email || label);
   return (
     <span
       aria-hidden
@@ -14,9 +12,9 @@ export function MessageAvatar({ message, className }: { message: MessageRecord; 
         "bg-[oklch(0.7_0.12_var(--h)/0.22)] text-[oklch(0.42_0.14_var(--h))] dark:text-[oklch(0.85_0.11_var(--h))]",
         className,
       )}
-      style={{ "--h": hue } as React.CSSProperties}
+      style={{ "--h": inboxHue(message.inbox_id) } as React.CSSProperties}
     >
-      {initials(label)}
+      {(message.inbox_name ?? "?").slice(0, 1).toUpperCase()}
     </span>
   );
 }

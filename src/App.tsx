@@ -54,7 +54,7 @@ export default function App() {
           <Route path="/" element={<Navigate to="/mail" replace />} />
           <Route path="/mail" element={mail} />
           <Route path="/mail/inbox/:inboxId" element={mail} />
-          {["starred", "spam", "failed"].flatMap((view) => [`/mail/${view}`, `/mail/inbox/:inboxId/${view}`]).map((path) => <Route key={path} path={path} element={mail} />)}
+          {["starred", "archived", "spam", "trash", "failed"].flatMap((view) => [`/mail/${view}`, `/mail/inbox/:inboxId/${view}`]).map((path) => <Route key={path} path={path} element={mail} />)}
           <Route path="/inboxes/:id" element={<InboxSettings />} />
           <Route path="/insights/:inboxId?" element={<Insights />} />
           <Route path="/settings" element={<SettingsPage />} />

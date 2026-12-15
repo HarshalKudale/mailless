@@ -1,14 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, Navigate, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
-import { AlertTriangle, Archive, ArchiveRestore, BellRing, CheckCheck, Forward, Inbox as InboxIcon, ListChecks, Loader2, Mail, MailOpen, Pause, RefreshCw, RotateCw, Search, ShieldAlert, ShieldCheck, Trash2, X } from "lucide-react";
+import { AlertTriangle, Archive, ArchiveRestore, BellRing, CheckCheck, Forward, Inbox as InboxIcon, ListChecks, Loader2, Mail, MailOpen, Pause, RefreshCw, RotateCcw, RotateCw, Search, ShieldAlert, ShieldCheck, Trash2, X } from "lucide-react";
 import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
-import { InboxDot } from "@/components/inbox-dot";
 import { MessageRow, MessageSkeletons } from "@/components/message-row";
 import { IconAction, MessageReader } from "@/components/message-reader";
 import { Segmented } from "@/components/segmented";
@@ -19,12 +17,15 @@ import { emailRecipients } from "@shared/targets";
 import { cn } from "@/lib/utils";
 import type { InboxWithStats, MessageRecord } from "@shared/types";
 
-const TITLES: Record<Exclude<View, "insights">, string> = { messages: "Messages", starred: "Starred", spam: "Spam", failed: "Relay failed" };
+const TITLES: Record<Exclude<View, "insights">, string> = { messages: "Messages", starred: "Starred", archived: "Archived", spam: "Spam", trash: "Trash", failed: "Relay failed" };
 /** The tabs above the messages, kept in `?view=`. "unread" is the inbox folder with a filter. */
-const TABS = [["inbox", "Inbox"], ["unread", "Unread"], ["all", "All"], ["archived", "Archived"]] as const;
+const TABS = [["inbox", "Inbox"], ["unread", "Unread"]] as const;
 type Tab = (typeof TABS)[number][0];
 
-type BulkAction = "read" | "unread" | "delete" | "spam" | "not_spam" | "archive" | "unarchive";
+type BulkAction = "read" | "unread" | "delete" | "trash" | "restore" | "spam" | "not_spam" | "archive" | "unarchive";
+
+/** What puts a move back, for the Undo on its toast. */
+const UNDO: Partial<Record<BulkAction, BulkAction>> = { trash: "restore", archive: "unarchive", spam: "not_spam" };
 
 /** Where a message's failing relays go, as the replay endpoint names them. */
 const failingTargets = (m: MessageRecord) => [
@@ -40,10 +41,10 @@ export default function MailPage() {
   const [params, setParams] = useSearchParams();
   const here = readPath(pathname).view;
   const view = here && here !== "insights" ? here : "messages";
-  // Only Messages has tabs: Starred, Spam and Relay failed are already their own places.
+  // Only Messages has tabs: Starred, Archived, Spam, Trash and Relay failed are already their own places.
   const tabbed = view === "messages";
   const tab: Tab = (tabbed && TABS.find(([v]) => v === params.get("view"))?.[0]) || "inbox";
-  const folder: Folder = !tabbed ? view : tab === "unread" ? "inbox" : tab;
+  const folder: Folder = !tabbed ? view : "inbox";
   const selected = params.get("m");
   const inboxesQuery = useInboxes();
   const all = inboxesQuery.data;
@@ -62,8 +63,10 @@ export default function MailPage() {
   // "Select" mode rings every avatar, so it's plain that tapping one picks it.
   const [selecting, setSelecting] = useState(false);
   const [confirmBulk, setConfirmBulk] = useState(false);
+  // Emptying Trash asks twice, in the button itself: the first press turns it into the confirmation.
+  const [armEmpty, setArmEmpty] = useState(false);
   const [retrying, setRetrying] = useState(false);
-  useEffect(() => { setSearch(""); setDebounced(""); setPicked(new Set()); setSelecting(false); }, [pathname]);
+  useEffect(() => { setSearch(""); setDebounced(""); setPicked(new Set()); setSelecting(false); setArmEmpty(false); }, [pathname]);
   useEffect(() => { setPicked(new Set()); setSelecting(false); }, [tab]);
 
   const filters = useMemo(
@@ -91,8 +94,26 @@ export default function MailPage() {
 
   const keep: Record<string, string> = tab === "inbox" ? {} : { view: tab };
   const open = (id: string | null) => setParams(id ? { ...keep, m: id } : keep, { replace: !id });
+  // Beside the list there is room to read, so the first message is open already rather than an empty pane. (On a phone the
+  // list is the whole screen, and stays so until one is picked.)
+  const [wide, setWide] = useState(() => window.matchMedia("(min-width: 768px)").matches);
+  useEffect(() => {
+    const q = window.matchMedia("(min-width: 768px)");
+    const on = () => setWide(q.matches);
+    q.addEventListener("change", on);
+    return () => q.removeEventListener("change", on);
+  }, []);
+  const first = messages[0]?.id;
+  useEffect(() => {
+    if (wide && !selected && first && !list.isPlaceholderData) setParams({ ...keep, m: first }, { replace: true });
+  }, [wide, selected, first, list.isPlaceholderData]); // eslint-disable-line react-hooks/exhaustive-deps
   const markAll = useApiMutation(() => api("/messages/read-all", { method: "POST", body: { inbox: inboxId } }), MAIL_KEYS);
   const bulk = useApiMutation((v: { ids: string[]; action: BulkAction }) => api<{ count: number }>("/messages/bulk", { method: "POST", body: v }), MAIL_KEYS);
+  const empty = useApiMutation(() => api<{ count: number }>("/messages/empty-trash", { method: "POST", body: { inbox: inboxId } }), MAIL_KEYS);
+  const runEmpty = async () => {
+    setArmEmpty(false);
+    try { const r = await empty.mutateAsync(undefined as never); open(null); toast.success(`${r.count} deleted for good`); } catch (e) { toast.error((e as Error).message); }
+  };
   const clear = () => { setPicked(new Set()); setSelecting(false); };
   const runBulk = async (action: BulkAction) => {
     const ids = [...picked];
@@ -100,12 +121,18 @@ export default function MailPage() {
       // The server takes at most 200 at a time, so a long selection goes in batches.
       let count = 0;
       for (let i = 0; i < ids.length; i += 200) count += (await bulk.mutateAsync({ ids: ids.slice(i, i + 200), action })).count;
-      if ((action === "delete" || action === "spam" || action === "not_spam" || action === "archive" || action === "unarchive") && selected && picked.has(selected)) open(null);
+      if (action !== "read" && action !== "unread" && selected && picked.has(selected)) open(null);
       clear();
-      if (action === "spam") toast.success(`${count} moved to Spam`);
+      const back = UNDO[action];
+      const undo = back ? { action: { label: "Undo", onClick: async () => {
+        try { for (let i = 0; i < ids.length; i += 200) await bulk.mutateAsync({ ids: ids.slice(i, i + 200), action: back }); } catch (e) { toast.error((e as Error).message); }
+      } } } : {};
+      if (action === "spam") toast.success(`${count} moved to Spam`, undo);
       else if (action === "not_spam") toast.success(`${count} moved to the inbox`, count < ids.length ? { description: "Failed signature checks stay in Spam." } : undefined);
-      else if (action === "archive" || action === "unarchive") toast.success(action === "archive" ? `${ids.length} archived` : `${ids.length} moved to the inbox`);
-      else toast.success(action === "delete" ? `${ids.length} deleted` : `${ids.length} marked as ${action}`);
+      else if (action === "archive" || action === "unarchive") toast.success(action === "archive" ? `${ids.length} archived` : `${ids.length} moved to the inbox`, undo);
+      else if (action === "trash") toast.success(`${ids.length} moved to Trash`, undo);
+      else if (action === "restore") toast.success(`${ids.length} restored`);
+      else toast.success(action === "delete" ? `${ids.length} deleted for good` : `${ids.length} marked as ${action}`);
     } catch (e) { toast.error((e as Error).message); }
   };
   /** Sends the picked messages again to just the places they didn't reach, one at a time. */
@@ -136,8 +163,10 @@ export default function MailPage() {
   const refreshing = inboxesQuery.isFetching;
   useEffect(() => { if (inboxId && all && !inbox && !refreshing) navigate("/mail", { replace: true }); }, [inboxId, all, inbox, refreshing, navigate]);
 
-  // Spam used to be a tab here; links to it still work.
-  if (params.get("view") === "spam") return <Navigate to={pathFor("spam", inboxId) + (selected ? `?m=${selected}` : "")} replace />;
+  // Spam, Archived and All used to be tabs here; links to them still work. (All was the same list as Inbox.)
+  const oldTab = params.get("view");
+  if (oldTab === "spam" || oldTab === "archived") return <Navigate to={pathFor(oldTab, inboxId) + (selected ? `?m=${selected}` : "")} replace />;
+  if (oldTab === "all") return <Navigate to={pathFor("messages", inboxId) + (selected ? `?m=${selected}` : "")} replace />;
 
   const title = TITLES[view];
   const noInboxes = all && inboxes.length === 0;
@@ -157,7 +186,6 @@ export default function MailPage() {
                 {title}
                 {tabbed && unreadTotal > 0 && <span className="ml-2 text-[13px] font-normal text-muted-foreground">{countLabel(unreadTotal)} unread</span>}
               </h1>
-              <SendTest inboxes={inboxes} inbox={inbox} onSent={(id) => { if (!tabbed || (inboxId && inboxId !== id)) navigate(pathFor("messages", inboxId && id)); }} />
               <IconAction label="Select messages" onClick={() => setSelecting(true)}><ListChecks /></IconAction>
               {tabbed && (
                 <IconAction label="Mark all as read" disabled={markAll.isPending || unreadTotal === 0} onClick={async () => { try { await markAll.mutateAsync(undefined as never); toast.success("All marked as read"); } catch (e) { toast.error((e as Error).message); } }}><CheckCheck /></IconAction>
@@ -166,15 +194,18 @@ export default function MailPage() {
             </div>
             <div role="toolbar" aria-label="Selected messages" className={cn(swap, "rounded-xl bg-foreground pr-1 pl-3 text-background", !picking && "invisible translate-y-full opacity-0")}>
               <span className="min-w-0 flex-1 truncate text-sm font-semibold">{picked.size > 0 ? `${picked.size} selected` : "Select"}</span>
-              <IconAction className={onDark} label="Select all loaded" onClick={() => setPicked(new Set(messages.filter((m) => folder === "spam" || m.status === "received").map((m) => m.id)))}><ListChecks /></IconAction>
+              <IconAction className={onDark} label="Select all loaded" onClick={() => setPicked(new Set(messages.filter((m) => folder === "spam" || folder === "trash" || m.status === "received").map((m) => m.id)))}><ListChecks /></IconAction>
               {folder === "failed" && <IconAction className={onDark} label="Retry" disabled={idle} onClick={() => void retryPicked()}>{retrying ? <Loader2 className="animate-spin" /> : <RotateCw />}</IconAction>}
-              {folder !== "spam" && <IconAction className={onDark} label="Mark as read" disabled={idle} onClick={() => void runBulk("read")}><MailOpen /></IconAction>}
-              {folder !== "spam" && <IconAction className={onDark} label="Mark as unread" disabled={idle} onClick={() => void runBulk("unread")}><Mail /></IconAction>}
-              {folder !== "spam" && <IconAction className={onDark} label="Mark as spam" disabled={idle} onClick={() => void runBulk("spam")}><ShieldAlert /></IconAction>}
-              {folder !== "spam" && folder !== "archived" && <IconAction className={onDark} label="Archive" disabled={idle} onClick={() => void runBulk("archive")}><Archive /></IconAction>}
+              {folder === "trash" && <IconAction className={onDark} label="Restore" disabled={idle} onClick={() => void runBulk("restore")}><RotateCcw /></IconAction>}
+              {folder !== "spam" && folder !== "trash" && <IconAction className={onDark} label="Mark as read" disabled={idle} onClick={() => void runBulk("read")}><MailOpen /></IconAction>}
+              {folder !== "spam" && folder !== "trash" && <IconAction className={onDark} label="Mark as unread" disabled={idle} onClick={() => void runBulk("unread")}><Mail /></IconAction>}
+              {folder !== "spam" && folder !== "trash" && <IconAction className={onDark} label="Mark as spam" disabled={idle} onClick={() => void runBulk("spam")}><ShieldAlert /></IconAction>}
+              {folder !== "spam" && folder !== "archived" && folder !== "trash" && <IconAction className={onDark} label="Archive" disabled={idle} onClick={() => void runBulk("archive")}><Archive /></IconAction>}
               {folder === "archived" && <IconAction className={onDark} label="Move to inbox" disabled={idle} onClick={() => void runBulk("unarchive")}><ArchiveRestore /></IconAction>}
               {folder === "spam" && <IconAction className={onDark} label="Not spam" disabled={idle} onClick={() => void runBulk("not_spam")}><ShieldCheck /></IconAction>}
-              <IconAction className={onDark} label="Delete selected" disabled={idle} onClick={() => setConfirmBulk(true)}><Trash2 /></IconAction>
+              {folder === "trash"
+                ? <IconAction className={onDark} label="Delete forever" disabled={idle} onClick={() => setConfirmBulk(true)}><Trash2 /></IconAction>
+                : <IconAction className={onDark} label="Move to Trash" disabled={idle} onClick={() => void runBulk("trash")}><Trash2 /></IconAction>}
               <IconAction className={onDark} label="Clear selection" onClick={clear}><X /></IconAction>
             </div>
           </div>
@@ -184,13 +215,23 @@ export default function MailPage() {
             <InputGroupInput placeholder={`Search ${(inbox?.name ?? (view === "messages" ? "all inboxes" : title)).toLowerCase()}`} value={search} onChange={(e) => setSearch(e.target.value)} aria-label="Search messages" />
           </InputGroup>
           <Fold open={!!inbox}>{stripFor && <InboxStrip inbox={stripFor} />}</Fold>
+          {(view === "trash" || view === "spam") && (
+            <div className="mt-2.5 flex items-center gap-2">
+              <p className="min-w-0 flex-1 text-xs text-muted-foreground">{view === "trash" ? "Deleted for good after 30 days." : "Spam is never relayed."}</p>
+              {view === "trash" && messages.length > 0 && (
+                <Button variant={armEmpty ? "destructive" : "outline"} size="sm" className={cn("shrink-0", !armEmpty && "text-destructive hover:text-destructive")} disabled={empty.isPending} onBlur={() => setArmEmpty(false)} onClick={() => void (armEmpty ? runEmpty() : setArmEmpty(true))}>
+                  {armEmpty ? "Confirm: delete all forever" : "Empty Trash"}
+                </Button>
+              )}
+            </div>
+          )}
         </div>
 
         <div ref={scroller} className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto" role="list">
           {list.isLoading && <MessageSkeletons />}
           {list.error && <p className="p-6 text-center text-sm text-destructive">{list.error.message}</p>}
           {shown.map(({ item: m, leaving }, i) => (
-            <MessageRow key={m.id} m={m} index={i} grows={settled.current} leaving={leaving} active={m.id === selected} inboxName={inboxId ? undefined : inboxes.find((x) => x.id === m.inbox_id)?.name}
+            <MessageRow key={m.id} m={m} index={i} grows={settled.current} leaving={leaving} active={m.id === selected}
               checked={picked.has(m.id)} selecting={picking} onCheck={() => togglePick(m.id)} onOpen={() => open(m.id)} onStar={() => star.mutate({ id: m.id, starred: !m.starred })} />
           ))}
           {!list.isLoading && !list.isPlaceholderData && !list.error && messages.length === 0 && <EmptyState folder={folder} inbox={inbox} searching={!!debounced || unreadOnly} noInboxes={!!noInboxes} />}
@@ -204,8 +245,8 @@ export default function MailPage() {
 
       <AlertDialog open={confirmBulk} onOpenChange={setConfirmBulk}>
         <AlertDialogContent>
-          <AlertDialogHeader><AlertDialogTitle>Delete {picked.size} {picked.size === 1 ? "message" : "messages"}?</AlertDialogTitle><AlertDialogDescription>They're removed from your database for good. Email copies that were already sent aren't affected.</AlertDialogDescription></AlertDialogHeader>
-          <AlertDialogFooter><AlertDialogCancel>Cancel</AlertDialogCancel><AlertDialogAction onClick={() => void runBulk("delete")}>Delete</AlertDialogAction></AlertDialogFooter>
+          <AlertDialogHeader><AlertDialogTitle>Delete {picked.size} {picked.size === 1 ? "message" : "messages"} for good?</AlertDialogTitle><AlertDialogDescription>They're removed from your database and can't be restored. Email copies that were already sent aren't affected.</AlertDialogDescription></AlertDialogHeader>
+          <AlertDialogFooter><AlertDialogCancel>Cancel</AlertDialogCancel><AlertDialogAction onClick={() => void runBulk("delete")}>Delete forever</AlertDialogAction></AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
 
@@ -225,31 +266,6 @@ function Fold({ open, children }: { open: boolean; children: React.ReactNode }) 
     <div className={cn("grid transition-[grid-template-rows,opacity,visibility] duration-400 ease-fluid", open ? "grid-rows-[1fr]" : "invisible grid-rows-[0fr] opacity-0")}>
       <div className="min-h-0 overflow-hidden"><div className="pt-2.5">{children}</div></div>
     </div>
-  );
-}
-
-/** Puts a sample message in an inbox. Looking at all of them, it asks which: a test is really relayed. */
-function SendTest({ inboxes, inbox, onSent }: { inboxes: InboxWithStats[]; inbox?: InboxWithStats; onSent: (inboxId: string) => void }) {
-  const send = useApiMutation((id: string) => api<{ forwarded: boolean }>(`/inboxes/${id}/send-test`, { method: "POST" }), MAIL_KEYS);
-  const only = inbox ?? (inboxes.length === 1 ? inboxes[0] : undefined);
-  if (!inboxes.length) return null;
-  const run = async (id: string) => {
-    try {
-      const r = await send.mutateAsync(id);
-      toast.success(r.forwarded ? "Test message added, and a copy was emailed" : "Test message added to the inbox");
-    } catch (e) { toast.warning("The test message is in the inbox, but a copy didn't go through", { description: (e as Error).message }); }
-    onSent(id);
-  };
-  const button = <Button variant="ghost" size="sm" className="shrink-0 px-2 text-primary hover:text-primary" disabled={send.isPending} onClick={only ? () => void run(only.id) : undefined}>{send.isPending && <Loader2 className="animate-spin" />}Send test</Button>;
-  if (only) return button;
-  return (
-    <DropdownMenu>
-      <DropdownMenuTrigger asChild>{button}</DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="w-52">
-        <DropdownMenuLabel>Send a test to</DropdownMenuLabel>
-        {inboxes.map((i) => <DropdownMenuItem key={i.id} onSelect={() => void run(i.id)}><InboxDot id={i.id} paused={i.status === "paused"} /><span className="truncate">{i.name}</span></DropdownMenuItem>)}
-      </DropdownMenuContent>
-    </DropdownMenu>
   );
 }
 
@@ -276,7 +292,8 @@ function EmptyState({ folder, inbox, searching, noInboxes }: { folder: Folder; i
   else if (folder === "starred") { title = "No starred messages"; text = "Star a message to find it again quickly."; }
   else if (folder === "failed") { title = "Nothing failed"; text = "Messages whose email copy or webhook did not go through show up here."; }
   else if (folder === "archived") { title = "Nothing archived"; text = "Archive a message to move it out of the inbox without deleting it."; }
-  else if (inbox) { title = "No messages yet"; text = "Send one from your site, or send a test from here."; }
+  else if (folder === "trash") { title = "Trash is empty"; text = "Deleted messages wait here for 30 days, then are deleted for good."; }
+  else if (inbox) { title = "No messages yet"; text = "Send one from your site, or send a test from the inbox's settings."; }
   else { text = "Messages from all your inboxes show up here."; }
   return (
     <div className="rise flex flex-col items-center gap-2 px-6 py-14 text-center">

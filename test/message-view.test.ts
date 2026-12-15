@@ -1,7 +1,7 @@
 import { createHmac } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { githubView, payloadStats, scalarFacts, searchPayload, sourceOf, toData, type Fields } from "../shared/message-view";
-import { displaySubject, severityOf, snippetOf } from "../src/lib/message";
+import { formatOf, previewOf as listPreview } from "../src/lib/message";
 import type { MessageRecord } from "../shared/types";
 import { previewOf } from "../worker/storage";
 import { viewRow, type SourceRow } from "../worker/view";
@@ -61,8 +61,8 @@ describe("GitHub events", () => {
     const long = nested({ action: "opened", issue: { ...issue, body: "word ".repeat(2000) }, repository, sender });
     const preview = previewOf(long);
     const m = msg(preview, { event: "github:issues", subject: "New message" });
-    expect(snippetOf(m)).toMatch(/word word/);
-    expect(displaySubject(m)).toContain("Crash on start");
+    expect(githubView(m).body).toMatch(/word word/);
+    expect(githubView(m).title).toContain("Crash on start");
   });
 
   it("is given a subject when it arrives, with the type recorded", async () => {
@@ -91,7 +91,6 @@ describe("what the message page shows about an event", () => {
     expect(v.title).toBe("Pull request merged: #142 Add retry queue");
     expect(v.status).toEqual({ label: "merged", tone: "success" });
     expect(v.summary).toEqual({ kind: "pull_request", head: "relay-retries", base: "main", author: "mira", mergedBy: "alex", additions: 312, deletions: 48, files: 9, commits: 4, comments: 3, reviewComments: 7 });
-    expect(severityOf(msg(nested({ action: "closed", pull_request, repository }), { event: "github:pull_request" }))).toEqual({ label: "merged", tone: "success" });
   });
 
   it("lists a push's commits with their short ids, authors and files", () => {
@@ -149,7 +148,25 @@ describe("the payload viewer", () => {
 });
 
 describe("list rows", () => {
-  it("never shows a blob of JSON", () => {
-    expect(snippetOf(msg(nested({ status: "ok", body: { a: 1 } })))).toBe("status: ok · body {…}");
+  // A row says what arrived by its format alone, never who sent it.
+  const row = (payload: [string, string][], content_type: string | null, inbox_kind = "webhook") => ({ payload, content_type, inbox_kind }) as never;
+
+  it("shows a JSON body's first plain fields, and never a blob of JSON", () => {
+    expect(listPreview(msg(nested({ status: "ok", body: { a: 1 }, n: 3, x: true, y: "late" }), { content_type: "json" }))).toBe("status: ok · n: 3 · x: true");
+    expect(listPreview(msg(nested({ body: { a: 1 }, list: [1] }), { content_type: "json" }))).toBe("2 keys");
+  });
+
+  it("shows a form's first fields", () => {
+    expect(listPreview(row([["name", "Ada"], ["email", "ada@example.com"], ["message", "Hello\nthere"], ["a", "1"], ["b", "2"]], "form", "form"))).toBe("name: Ada · email: ada@example.com · message: Hello there · a: 1");
+  });
+
+  it("shows plain text line by line", () => {
+    expect(listPreview(row([["text", "deploy finished\n\n  in 41s  "]], "text"))).toBe("deploy finished · in 41s");
+  });
+
+  it("tells the format of a message stored before it was recorded", () => {
+    expect(formatOf(row([["text", "hi"]], null))).toBe("text");
+    expect(formatOf(row([["a", "1"]], null, "form"))).toBe("form");
+    expect(formatOf(row([["a", "1"]], null))).toBe("json");
   });
 });

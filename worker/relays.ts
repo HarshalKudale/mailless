@@ -270,7 +270,7 @@ export async function claimDue(env: Env, limit: number, now = Date.now()): Promi
   return (await env.DB.prepare(
     `UPDATE relay_jobs SET next_attempt_at = ? WHERE rowid IN (
        SELECT j.rowid FROM relay_jobs j CROSS JOIN messages m ON m.id = j.message_id
-       WHERE j.next_attempt_at <= ? AND j.manual = 0 AND m.status = 'received' ORDER BY j.next_attempt_at LIMIT ?
+       WHERE j.next_attempt_at <= ? AND j.manual = 0 AND m.status = 'received' AND m.trashed_at IS NULL ORDER BY j.next_attempt_at LIMIT ?
      ) RETURNING message_id, relay_id, type, name, attempts, base_url`,
   ).bind(now + LEASE_MS, now, limit).all<DueJob>()).results;
 }
@@ -282,7 +282,7 @@ export async function claimDue(env: Env, limit: number, now = Date.now()): Promi
 export async function claimOne(env: Env, messageId: string, relayId: string, now = Date.now(), early = 0): Promise<DueJob | null> {
   return env.DB.prepare(
     `UPDATE relay_jobs SET next_attempt_at = ? WHERE message_id = ? AND relay_id = ? AND next_attempt_at <= ? AND manual = 0
-       AND EXISTS (SELECT 1 FROM messages m WHERE m.id = relay_jobs.message_id AND m.status = 'received')
+       AND EXISTS (SELECT 1 FROM messages m WHERE m.id = relay_jobs.message_id AND m.status = 'received' AND m.trashed_at IS NULL)
      RETURNING message_id, relay_id, type, name, attempts, base_url`,
   ).bind(now + LEASE_MS, messageId, relayId, now + early).first<DueJob>();
 }

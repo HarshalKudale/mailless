@@ -42,6 +42,8 @@ export interface EmailRelay {
   refuse(env: Env, to: string[]): Promise<string[]>;
   /** The account's addresses, for choosing one as a relay: each says whether it can be used now, and why not. */
   choices(env: Env): Promise<EmailChoice[]>;
+  /** The address email goes out from, for the dashboard to say so. */
+  from?(env: Env): string;
 }
 
 /** Something an account's owner may want to hear about at once. Test messages are never one. */
