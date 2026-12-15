@@ -30,7 +30,10 @@ export function AddRelay({ inbox, emails, destinations, onClose }: { inbox: Inbo
   const refused = instance?.refused ?? {};
   const managed = !!instance?.email.managed;
   const note = useUiExtension()?.paidNote ?? "Not on your plan";
-  const [type, setType] = useState<Type>("email");
+  // What the plan leaves out (with accounts) is disabled, and the first thing it allows is chosen to begin with.
+  const refusedFor = (id: Type) => (id === "email" ? refused.email : refused[`relay:${id}`]);
+  const [picked, setType] = useState<Type | null>(null);
+  const type: Type = picked ?? TYPES.find(([id]) => !refusedFor(id))?.[0] ?? "email";
   const [cfg, setCfg] = useState<Record<string, string>>({});
   const [name, setName] = useState("");
   const [sender, setSender] = useState(() => inboxToDraft(inbox));
@@ -71,7 +74,7 @@ export function AddRelay({ inbox, emails, destinations, onClose }: { inbox: Inbo
     </label>
   );
   const shown = problem && !["url", "token", "chat_id", "topic", "server", "secret", "address"].includes(problem.field ?? "") ? problem : null;
-  const why = Object.entries(refused).find(([k]) => k.startsWith("relay:"))?.[1];
+  const why = TYPES.map(([id]) => refusedFor(id)).find(Boolean);
 
   return (
     <Drawer open onClose={onClose} title="Add a relay"
@@ -82,7 +85,7 @@ export function AddRelay({ inbox, emails, destinations, onClose }: { inbox: Inbo
       <form id="add-relay" onSubmit={submit} className="flex flex-col gap-6">
         <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3" role="group" aria-label="Type">
           {TYPES.map(([id, title, hint]) => {
-            const off = !!refused[`relay:${id}`];
+            const off = !!refusedFor(id);
             return (
               <button key={id} type="button" aria-pressed={type === id} disabled={off} onClick={() => { setType(id); setCfg({}); setName(""); setProblem(null); }} className={cn(choiceTile(type === id), "px-3.5 py-3 disabled:cursor-default disabled:opacity-45")}>
                 <span className="block font-semibold">{title}</span><span className="text-[13px] text-muted-foreground">{off ? note : hint}</span>
