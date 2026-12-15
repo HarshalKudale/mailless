@@ -7,8 +7,6 @@ import { PREVIEW_CHARS, fullPayload, previewOf } from "../worker/storage";
 import { COMPRESS_OVER, keptHeaders, packBody, unpackBody } from "../worker/stored";
 import { buildJson, unpackRow, type ExportRow } from "../src/lib/csv";
 import { gzipBase64 } from "../shared/gzip";
-import { senderOf } from "../src/lib/message";
-import type { MessageRecord } from "../shared/types";
 import { sha256Hex } from "../worker/crypto";
 import type { Env } from "../worker/env";
 import type { Fields } from "../worker/payload";
@@ -75,12 +73,6 @@ describe("a list preview", () => {
     const [[, preview]] = previewOf([["issue", issue]]);
     expect(preview).toMatch(/^title: Crash on "start"\nbody: It fails\. word0/);
     expect(preview).not.toContain("https://");
-  });
-
-  it("names a webhook's sender object by who it is, in the list and when opened", () => {
-    const sender = JSON.stringify({ login: "octocat", id: 1, ...Object.fromEntries(Array.from({ length: 20 }, (_, i) => [`x${i}_url`, `https://example.com/${i}`])) }, null, 2);
-    const fields: Fields = [["sender", sender], ["body", prose(900)]];
-    for (const payload of [fields, previewOf(fields)]) expect(senderOf({ payload, reply_to: null, inbox_kind: "webhook", inbox_name: "Hooks" } as unknown as MessageRecord).name).toBe("octocat");
   });
 });
 

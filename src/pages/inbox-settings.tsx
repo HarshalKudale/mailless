@@ -111,11 +111,11 @@ export default function InboxSettings() {
           <ConnectPanel key={m.id} inbox={m} keys={data!.keys} baseUrl={baseUrl} postBase={postBase} fresh={fresh} setFresh={(p) => setFresh((f) => ({ ...f, ...p }))} />
         </TabsContent>
         <TabsContent value="rules" className="space-y-5"><RulesTab key={m.id} inbox={m} rules={rules} targets={targets} onRelays={() => setParams({ tab: "relays" }, { replace: true })} /></TabsContent>
-        <TabsContent value="relays" className="space-y-5"><RelaysTab key={m.id} inbox={m} targets={targets} rules={rules} /></TabsContent>
+        <TabsContent value="relays" className="space-y-5"><RelaysTab key={m.id} inbox={m} targets={targets} rules={rules} d={d} set={set} /></TabsContent>
         <TabsContent value="settings" className="space-y-5"><SettingsTab key={m.id} inbox={m} d={d} set={set} onDelete={() => setConfirmDelete(true)} /></TabsContent>
       </Tabs>
 
-      {dirty && tab === "settings" && (
+      {dirty && (tab === "settings" || tab === "relays") && (
         <div className="rise sticky bottom-4 z-10 flex items-center justify-between gap-3 rounded-2xl border bg-card py-2.5 pr-2.5 pl-4 shadow-lg max-sm:flex-col max-sm:items-stretch max-sm:p-3">
           <span className="text-muted-foreground" role="status">You have unsaved changes.</span>
           <div className="flex gap-2 max-sm:grid max-sm:grid-cols-2">

@@ -16,7 +16,7 @@ export default function Insights() {
     <>
       <PageHeader
         title={`Insights · ${inbox?.name ?? "All inboxes"}`}
-        description="How much came in, what spam protection caught, and how email copies went."
+        description="How much came in, what was blocked, and how every relay did. Times are UTC."
         actions={<><Segmented label="Time range" value={range} onChange={setRange} options={RANGES} /><ThemeToggle /></>}
       />
       <AnalyticsPanel range={range} inboxId={inboxId} />

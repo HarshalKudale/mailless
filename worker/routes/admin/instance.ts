@@ -42,7 +42,7 @@ instance.get("/instance", async (c) => {
     sign_out_everywhere: mode === "password" || (mode === "accounts" && !!env.EXTENSION?.signOutEverywhere),
     post_base: env.INGEST_HOST ? `https://${env.INGEST_HOST.toLowerCase()}` : `${new URL(c.req.url).origin}/v1/in`,
     default_retention_days: usage?.retention_limit_days ? Math.min(usage.retention_limit_days, (await getDefaultRetention(env)) || usage.retention_limit_days) : await getDefaultRetention(env),
-    email: { managed: !!env.EXTENSION?.email },
+    email: { managed: !!env.EXTENSION?.email, ...(env.EXTENSION?.email?.from ? { from: env.EXTENSION.email.from(env) } : {}) },
     cloudflare: { configured: !env.EXTENSION && (await providerConfigured(env, "cloudflare")) },
     resend: await resendStatus(env),
     inboxes: count?.n ?? 0,

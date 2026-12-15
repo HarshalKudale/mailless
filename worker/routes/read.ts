@@ -55,7 +55,7 @@ readApi.get("/:slug/messages", async (c) => {
   const a = await authorize(c);
   if (a instanceof Response) return a;
   const q = c.req.query();
-  const where = ["mapping_id = ?", "status = 'received'"];
+  const where = ["mapping_id = ?", "status = 'received'", "trashed_at IS NULL"];
   const args: unknown[] = [a.inbox.id];
   if (q.unread === "1" || q.unread === "true") where.push("read_at IS NULL");
   if (q.before) {
@@ -74,7 +74,7 @@ readApi.get("/:slug/messages", async (c) => {
 readApi.get("/:slug/messages/:id", async (c) => {
   const a = await authorize(c);
   if (a instanceof Response) return a;
-  const r = await c.env.DB.prepare(`SELECT ${COLUMNS} FROM messages WHERE id = ? AND mapping_id = ? AND status = 'received'`).bind(c.req.param("id"), a.inbox.id).first<Row>();
+  const r = await c.env.DB.prepare(`SELECT ${COLUMNS} FROM messages WHERE id = ? AND mapping_id = ? AND status = 'received' AND trashed_at IS NULL`).bind(c.req.param("id"), a.inbox.id).first<Row>();
   return r ? done({ message: await shape(c.env, r, a.inbox) }) : fail(404, "not_found", "Message not found.");
 });
 
@@ -83,7 +83,7 @@ readApi.patch("/:slug/messages/:id", async (c) => {
   if (a instanceof Response) return a;
   const body = (await c.req.json().catch(() => null)) as { read?: unknown } | null;
   if (typeof body?.read !== "boolean") return fail(400, "validation", "Send {\"read\": true} or {\"read\": false}.");
-  const res = await c.env.DB.prepare(`UPDATE messages SET read_at = ${body.read ? "COALESCE(read_at, ?)" : "NULL"} WHERE id = ? AND mapping_id = ? AND status = 'received'`)
+  const res = await c.env.DB.prepare(`UPDATE messages SET read_at = ${body.read ? "COALESCE(read_at, ?)" : "NULL"} WHERE id = ? AND mapping_id = ? AND status = 'received' AND trashed_at IS NULL`)
     .bind(...(body.read ? [Date.now()] : []), c.req.param("id"), a.inbox.id)
     .run();
   return res.meta.changes ? done({}) : fail(404, "not_found", "Message not found.");

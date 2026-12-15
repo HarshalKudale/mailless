@@ -29,12 +29,13 @@ function random(seed: number) {
 }
 
 const FOLDERS: [string, string][] = [
-  ["inbox", "status = 'received' AND archived_at IS NULL"],
-  ["archived", "status = 'received' AND archived_at IS NOT NULL"],
-  ["all", "status = 'received'"],
-  ["starred", "status = 'received' AND starred = 1"],
-  ["spam", "status <> 'received'"],
-  ["failed", "status = 'received' AND id IN (SELECT message_id FROM relay_jobs WHERE state = 'failed')"],
+  ["inbox", "status = 'received' AND archived_at IS NULL AND trashed_at IS NULL"],
+  ["archived", "status = 'received' AND archived_at IS NOT NULL AND trashed_at IS NULL"],
+  ["all", "status = 'received' AND trashed_at IS NULL"],
+  ["starred", "status = 'received' AND starred = 1 AND trashed_at IS NULL"],
+  ["spam", "status <> 'received' AND trashed_at IS NULL"],
+  ["failed", "status = 'received' AND trashed_at IS NULL AND id IN (SELECT message_id FROM relay_jobs WHERE state = 'failed')"],
+  ["trash", "trashed_at IS NOT NULL"],
 ];
 
 describe("the message list", () => {
@@ -43,14 +44,14 @@ describe("the message list", () => {
     const ids: string[] = [];
     for (const name of ["One", "Two", "Three"]) ids.push((await w.dash("/inboxes", "POST", { name, mode: "server" })).inbox.id);
     const rnd = random(7);
-    const add = w.raw.prepare("INSERT INTO messages (id, mapping_id, status, payload, subject, read_at, archived_at, starred, created_at) VALUES (?, ?, ?, '[]', ?, ?, ?, ?, ?)");
+    const add = w.raw.prepare("INSERT INTO messages (id, mapping_id, status, payload, subject, read_at, archived_at, starred, trashed_at, created_at) VALUES (?, ?, ?, '[]', ?, ?, ?, ?, ?, ?)");
     const job = w.raw.prepare("INSERT INTO relay_jobs (message_id, relay_id, type, name, state, updated_at) VALUES (?, 'd1', 'webhook', 'Hook', ?, 1)");
     for (let i = 0; i < 400; i++) {
       // Most of it in one inbox, as when one form is busy and the others are quiet.
       const inbox = ids[rnd() < 0.8 ? 0 : rnd() < 0.5 ? 1 : 2];
       const status = rnd() < 0.2 ? "filtered" : "received";
       const id = `m${String(i).padStart(4, "0")}`;
-      add.run(id, inbox, status, rnd() < 0.3 ? `needle ${i}` : `hay ${i}`, rnd() < 0.6 ? 1 : null, rnd() < 0.2 ? 1 : null, rnd() < 0.1 ? 1 : 0, 1_000_000 + i * 1000);
+      add.run(id, inbox, status, rnd() < 0.3 ? `needle ${i}` : `hay ${i}`, rnd() < 0.6 ? 1 : null, rnd() < 0.2 ? 1 : null, rnd() < 0.1 ? 1 : 0, rnd() < 0.1 ? 5 : null, 1_000_000 + i * 1000);
       if (rnd() < 0.1) job.run(id, rnd() < 0.6 ? "failed" : "sent");
     }
     // A failing relay that is then sent clears the mark; the triggers keep it up to date.
@@ -79,7 +80,7 @@ describe("the message list", () => {
         }
       }
     }
-    expect(await listed("folder=inbox&search=needle")).toEqual(expected("status = 'received' AND archived_at IS NULL AND subject LIKE 'needle%'", ""));
+    expect(await listed("folder=inbox&search=needle")).toEqual(expected("status = 'received' AND archived_at IS NULL AND trashed_at IS NULL AND subject LIKE 'needle%'", ""));
   });
 
   it("counts each folder in the sidebar, up to a cap, and every message only when asked", async () => {
@@ -88,6 +89,9 @@ describe("the message list", () => {
     const add = w.raw.prepare("INSERT INTO messages (id, mapping_id, status, payload, read_at, created_at) VALUES (?, ?, ?, '[]', ?, ?)");
     for (let i = 0; i < STAT_CAP + 5; i++) add.run(`s${i}`, id, "filtered", null, i);
     for (let i = 0; i < 3; i++) add.run(`r${i}`, id, "received", i === 0 ? 1 : null, 10_000 + i);
+    // A message in Trash counts nowhere.
+    add.run("t0", id, "received", null, 20_000);
+    w.raw.prepare("UPDATE messages SET trashed_at = 1 WHERE id = 't0'").run();
     const stats = async (q = "") => (await w.dash<{ inboxes: InboxWithStats[] }>(`/inboxes${q}`)).inboxes[0].stats;
     expect(await stats()).toMatchObject({ total: null, unread: 2, spam: STAT_CAP, relay_failed: 0, last_at: 10_002 });
     expect(await stats("?totals=1")).toMatchObject({ total: 3 });

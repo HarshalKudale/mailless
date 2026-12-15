@@ -3,6 +3,7 @@ import { purgeCounters } from "./ratelimit";
 import { getDefaultRetention } from "./settings";
 import { emptyTrash } from "./bodies";
 import { resealStored } from "./secret-box";
+import { purgeTrashed } from "./trashed";
 
 let lastCheck = 0;
 
@@ -26,10 +27,12 @@ export async function maybeRunMaintenance(env: Env): Promise<void> {
 
 /** True if there is more still to delete (only an extension's clean-up works in steps). */
 export async function retentionPurge(env: Env): Promise<boolean> {
+  // What has been in Trash for 30 days goes first, whatever retention says.
+  const moreTrash = await purgeTrashed(env);
   if (env.EXTENSION) {
     const more = await env.EXTENSION.purge(env);
     await purgeCounters(env);
-    return more === true;
+    return more === true || moreTrash;
   }
   const def = await getDefaultRetention(env);
   const now = Date.now();
@@ -43,5 +46,5 @@ export async function retentionPurge(env: Env): Promise<boolean> {
       .bind(now - def * 86400_000).run();
   }
   await purgeCounters(env);
-  return false;
+  return moreTrash;
 }

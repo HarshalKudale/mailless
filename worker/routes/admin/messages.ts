@@ -6,6 +6,7 @@ import type { Env } from "../../env";
 import type { MessageRecord } from "../../../shared/types";
 import { ownedBy, ownedMessages, rowToInbox, type InboxRow, type InternalInbox } from "../../inboxes";
 import { markSpam, releaseSpam } from "../../spam";
+import { emptyOwnTrash, setTrashed } from "../../trashed";
 import { EMAIL_RELAY, availableRelays, canForward, originalFor, retryByHand } from "../../relays";
 import { loadForRelay } from "../../messages";
 import { MissingBodyError } from "../../bodies";
@@ -18,7 +19,7 @@ import { err, notIncluded, slices, ownMessageIds } from "./shared";
 export const messages = new Hono<{ Bindings: Env }>();
 
 type MessageRow = SourceRow & {
-  id: string; inbox_id: string; read_at: number | null; starred: number; archived_at: number | null;
+  id: string; inbox_id: string; read_at: number | null; starred: number; archived_at: number | null; trashed_at: number | null;
   error_message: string | null; forward_status: MessageRecord["forward_status"]; forward_to: string; forward_error_code: string | null; forward_error_message: string | null;
   forward_held: number; deliveries: string;
   email_id: string | null; visitor_hash: string | null; country: string | null; origin: string | null; user_agent: string | null;
@@ -26,7 +27,7 @@ type MessageRow = SourceRow & {
 };
 
 const MESSAGE_COLUMNS =
-  "m.id, m.mapping_id AS inbox_id, m.status, m.is_test, m.read_at, m.starred, m.archived_at, m.error_code, m.error_message, m.subject, m.reply_to, m.payload, " +
+  "m.id, m.mapping_id AS inbox_id, m.status, m.is_test, m.read_at, m.starred, m.archived_at, m.trashed_at, m.error_code, m.error_message, m.subject, m.reply_to, m.payload, " +
   "m.headers, m.body, m.body_gz, m.body_key, m.body_size, m.forward_status, m.forward_to, m.forward_error_code, m.forward_error_message, m.forward_held, m.deliveries, m.email_id, m.visitor_hash, m.country, m.origin, m.user_agent, " +
   "m.auth_via, m.content_type, m.event, m.duration_ms, m.created_at, mp.name AS inbox_name, mp.slug AS inbox_slug, mp.kind AS inbox_kind";
 const MESSAGE_FROM = "FROM messages m JOIN mappings mp ON mp.id = m.mapping_id";
@@ -44,7 +45,7 @@ async function toRecords(env: Env, rows: MessageRow[], opts: { preview?: boolean
   const parse = <T>(s: string, fallback: T): T => { try { return JSON.parse(s) as T; } catch { return fallback; } };
   const [inboxes, jobs] = await Promise.all([allInboxes(env), jobsFor(env, rows.map((r) => r.id))]);
   return Promise.all(rows.map(async (r) => {
-    const { read_at, archived_at, headers, body: _body, body_gz: _gz, body_key: _key, body_size: _size, payload_gz: _packed, ...rest } = r;
+    const { read_at, archived_at, trashed_at, headers, body: _body, body_gz: _gz, body_key: _key, body_size: _size, payload_gz: _packed, ...rest } = r;
     void _body; void _gz; void _key; void _size; void _packed;
     const view = (opts.preview ? storedPreview(r) : null) ?? (await viewRow(env, r, inboxes.get(r.inbox_id)!));
     return {
@@ -52,7 +53,7 @@ async function toRecords(env: Env, rows: MessageRow[], opts: { preview?: boolean
       ...(opts.headers ? { headers: parseHeaders(headers) } : {}),
       subject: view.subject, reply_to: view.reply_to, content_type: view.content_type, event: view.event,
       payload: opts.preview ? previewOf(view.fields) : view.fields,
-      archived: archived_at !== null, is_test: !!r.is_test, read: read_at !== null, starred: !!r.starred,
+      archived: archived_at !== null, trashed: trashed_at !== null, trashed_at, is_test: !!r.is_test, read: read_at !== null, starred: !!r.starred,
       ...withJobs({ forward_status: r.forward_status, forward_to: parse<string[]>(r.forward_to, []), forward_held: !!r.forward_held, forward_error_code: r.forward_error_code, forward_error_message: r.forward_error_message, deliveries: parse<MessageRecord["deliveries"]>(r.deliveries, []) }, jobs.get(r.id)),
     };
   }));
@@ -77,23 +78,26 @@ function searchClause(term: string, m = "m"): { sql: string; args: string[] } {
  * account. A partial index's own condition is repeated word for word, which is how SQLite knows it may use it.
  */
 function folderOf(folder: string, unread: boolean): { index: string; where: (m: string) => string[] } {
-  const received = (m: string) => [`${m}.status = 'received'`];
+  const live = (m: string) => `${m}.trashed_at IS NULL`;
+  const received = (m: string) => [`${m}.status = 'received'`, live(m)];
   const read = (m: string) => (unread ? [`${m}.read_at IS NULL`] : []);
   switch (folder) {
-    case "spam": return { index: "idx_messages_spam", where: (m) => [`${m}.status <> 'received'`, ...read(m)] };
+    case "spam": return { index: "idx_messages_spam", where: (m) => [`${m}.status <> 'received'`, live(m), ...read(m)] };
     case "starred": return { index: "idx_messages_starred", where: (m) => [...received(m), `${m}.starred = 1`, ...read(m)] };
     case "failed": return { index: "idx_messages_failed", where: (m) => [...received(m), `${m}.relay_failed = 1`, ...read(m)] };
     case "archived": return { index: "idx_messages_mapping_created", where: (m) => [...received(m), `${m}.archived_at IS NOT NULL`, ...read(m)] };
     case "all": return { index: "idx_messages_mapping_created", where: (m) => [...received(m), ...read(m)] };
+    // Spam and accepted messages alike, whatever was done to them before they were deleted.
+    case "trash": return { index: "idx_messages_trash", where: (m) => [`${m}.trashed_at IS NOT NULL`, ...read(m)] };
     default: return unread
-      ? { index: "idx_messages_unread_inbox", where: (m) => [`${m}.read_at IS NULL`, `${m}.status = 'received'`, `${m}.archived_at IS NULL`] }
+      ? { index: "idx_messages_unread_inbox", where: (m) => [`${m}.read_at IS NULL`, `${m}.status = 'received'`, `${m}.archived_at IS NULL`, live(m)] }
       : { index: "idx_messages_mapping_created", where: (m) => [...received(m), `${m}.archived_at IS NULL`] };
   }
 }
 
 /**
  * Folders: `inbox` (accepted and not archived, default), `archived`, `all` (both), `starred`, `spam` (filtered + honeypot),
- * `failed` (a relay is failing). Optionally limited to one inbox.
+ * `failed` (a relay is failing), `trash` (deleted, kept 30 days). Anything in Trash is in no other folder. Optionally limited to one inbox.
  *
  * A page is the newest `limit` messages across the account's inboxes. None of them can be older than the newest
  * `limit + 1` of any one inbox, so that inbox's (limit + 1)th newest is a floor: each inbox is read down to the floor and no
@@ -141,7 +145,7 @@ messages.get("/messages/:id", async (c) => {
 /** Mark read/unread, star/unstar, archive, or move into and out of Spam. */
 messages.patch("/messages/:id", async (c) => {
   const id = c.req.param("id");
-  const body = (await c.req.json().catch(() => null)) as { read?: unknown; starred?: unknown; spam?: unknown; archived?: unknown } | null;
+  const body = (await c.req.json().catch(() => null)) as { read?: unknown; starred?: unknown; spam?: unknown; archived?: unknown; trashed?: unknown } | null;
   const sets: string[] = [];
   const args: unknown[] = [];
   if (body?.read !== undefined) {
@@ -160,7 +164,8 @@ messages.patch("/messages/:id", async (c) => {
     if (body.archived) args.push(Date.now());
   }
   if (body?.spam !== undefined && typeof body.spam !== "boolean") return err(c, 400, "validation", "spam must be true or false", "spam");
-  if (sets.length === 0 && body?.spam === undefined) return err(c, 400, "nothing_to_save", "Nothing to change.");
+  if (body?.trashed !== undefined && typeof body.trashed !== "boolean") return err(c, 400, "validation", "trashed must be true or false", "trashed");
+  if (sets.length === 0 && body?.spam === undefined && body?.trashed === undefined) return err(c, 400, "nothing_to_save", "Nothing to change.");
   // Each write here carries its own owner clause as well as the route's check in ../admin.ts: a second lock on the same door.
   const mine = ownedMessages(c.env);
   const row = await c.env.DB.prepare(`SELECT status, error_code FROM messages WHERE id = ? AND ${mine.sql}`).bind(id, ...mine.args).first<{ status: string; error_code: string | null }>();
@@ -169,6 +174,7 @@ messages.patch("/messages/:id", async (c) => {
     return err(c, 400, "not_rescuable", "This request failed its signature check, so its content can't be trusted. It stays in Spam.", "spam");
   }
   if (sets.length) await c.env.DB.prepare(`UPDATE messages SET ${sets.join(", ")} WHERE id = ? AND ${mine.sql}`).bind(...args, id, ...mine.args).run();
+  if (body?.trashed !== undefined) await setTrashed(c.env, [id], body.trashed);
   if (body?.spam === true) await markSpam(c.env, [id]);
   if (body?.spam === false) await releaseSpam(c.env, [id]);
   return c.json({ ok: true });
@@ -192,11 +198,13 @@ messages.post("/messages/bulk", async (c) => {
     case "star": await each((m) => `UPDATE messages SET starred = 1 WHERE status = 'received' AND id IN (${m})`); break;
     case "archive": await each((m) => `UPDATE messages SET archived_at = COALESCE(archived_at, ?) WHERE status = 'received' AND id IN (${m})`, now); break;
     case "unarchive": await each((m) => `UPDATE messages SET archived_at = NULL WHERE id IN (${m})`); break;
+    case "trash": await setTrashed(c.env, ids, true, now); break;
+    case "restore": await setTrashed(c.env, ids, false); break;
     case "delete": await each((m) => `DELETE FROM messages WHERE id IN (${m})`); break;
     // These answer with how many actually moved: failed signature checks can't be released.
     case "spam": return c.json({ ok: true, count: await markSpam(c.env, ids) });
     case "not_spam": return c.json({ ok: true, count: await releaseSpam(c.env, ids) });
-    default: return err(c, 400, "validation", "action must be read, unread, star, archive, unarchive, delete, spam or not_spam.", "action");
+    default: return err(c, 400, "validation", "action must be read, unread, star, archive, unarchive, trash, restore, delete, spam or not_spam.", "action");
   }
   return c.json({ ok: true, count: ids.length });
 });
@@ -211,7 +219,7 @@ messages.get("/export", async (c) => {
   if (refused) return refused;
   const q = c.req.query();
   const mine = ownedMessages(c.env, "m.mapping_id");
-  const where: string[] = [mine.sql];
+  const where: string[] = [mine.sql, "m.trashed_at IS NULL"];
   const args: unknown[] = [...mine.args];
   const folder = q.folder ?? "inbox";
   if (folder === "inbox") where.push("m.status = 'received'");
@@ -256,10 +264,17 @@ messages.post("/messages/read-all", async (c) => {
   const body = (await c.req.json().catch(() => null)) as { inbox?: unknown } | null;
   const inbox = typeof body?.inbox === "string" && body.inbox ? body.inbox : null;
   const mine = ownedMessages(c.env);
-  await c.env.DB.prepare(`UPDATE messages SET read_at = ? WHERE read_at IS NULL AND status = 'received' AND ${mine.sql}${inbox ? " AND mapping_id = ?" : ""}`)
+  await c.env.DB.prepare(`UPDATE messages SET read_at = ? WHERE read_at IS NULL AND status = 'received' AND trashed_at IS NULL AND ${mine.sql}${inbox ? " AND mapping_id = ?" : ""}`)
     .bind(...[Date.now(), ...mine.args, ...(inbox ? [inbox] : [])])
     .run();
   return c.json({ ok: true });
+});
+
+/** Deletes everything in Trash for good, for all inboxes or one. */
+messages.post("/messages/empty-trash", async (c) => {
+  const body = (await c.req.json().catch(() => null)) as { inbox?: unknown } | null;
+  const inbox = typeof body?.inbox === "string" && body.inbox ? body.inbox : undefined;
+  return c.json({ ok: true, count: await emptyOwnTrash(c.env, inbox) });
 });
 
 messages.delete("/messages/:id", async (c) => {
@@ -279,6 +294,7 @@ messages.post("/messages/:id/forward", async (c) => {
   const m = await loadForRelay(c.env, c.req.param("id")).catch((e: Error) => e);
   if (m instanceof Error) return err(c, 502, "body_unavailable", m instanceof MissingBodyError ? m.message : "The message couldn't be fetched from R2. Try again.");
   if (!m) return err(c, 404, "not_found", "Message not found");
+  if (m.trashed) return err(c, 400, "not_forwardable", "This message is in Trash. Restore it to relay it.");
   if (m.status !== "received") return err(c, 400, "not_forwardable", "Only messages in the inbox can be relayed, not spam.");
   if (!canForward(c.env, m.inbox)) return err(c, 400, "forwarding_off", "The email relay isn't set up for this inbox. Turn it on in the inbox's Relay tab.");
   const email = (await availableRelays(c.env, m.inbox, await failedEmail(c.env, m.id))).filter((p) => p.relay_id === EMAIL_RELAY);
@@ -297,6 +313,7 @@ messages.post("/messages/:id/replay", async (c) => {
   const m = await loadForRelay(c.env, c.req.param("id")).catch((e: Error) => e);
   if (m instanceof Error) return err(c, 502, "body_unavailable", m instanceof MissingBodyError ? m.message : "The message couldn't be fetched from R2. Try again.");
   if (!m) return err(c, 404, "not_found", "Message not found");
+  if (m.trashed) return err(c, 400, "not_forwardable", "This message is in Trash. Restore it to relay it.");
   if (m.status !== "received") return err(c, 400, "not_forwardable", "Only messages in the inbox can be relayed, not spam.");
   const relays = (await availableRelays(c.env, m.inbox, await failedEmail(c.env, m.id))).filter((p) => (target ? p.relay_id === target : !p.held && p.type === "webhook"));
   if (!relays.length) {

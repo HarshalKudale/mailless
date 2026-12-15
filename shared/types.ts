@@ -207,6 +207,9 @@ export interface MessageRecord {
   read: boolean;
   starred: boolean;
   archived: boolean;
+  /** In Trash: kept 30 days, then deleted. `trashed_at` is when it went there. */
+  trashed: boolean;
+  trashed_at: number | null;
   /** Selected request headers. Only on a single opened message. */
   headers?: Record<string, string>;
   /** Why a spam message was rejected. */
@@ -284,7 +287,7 @@ export interface InstanceInfo {
   post_base: string;
   default_retention_days: number;
   /** `managed`: with accounts, email goes out through the service's own relay, so there are no providers or domains to set up. */
-  email: { managed: boolean };
+  email: { managed: boolean; /** With `managed`: the address email goes out from. */ from?: string };
   /** Whether a domain has been written down to send from with Cloudflare. */
   cloudflare: { configured: boolean };
   /** `url`: where the key is used, when it is a server other than Resend. */
@@ -307,11 +310,33 @@ export interface Analytics {
   granularity: "hour" | "day";
   totals: { total: number; received: number; filtered: number; honeypot: number; forwarded: number; forward_failed: number };
   series: AnalyticsPoint[];
-  by_inbox: { inbox_id: string; name: string; slug: string; received: number; filtered: number; honeypot: number }[];
+  by_inbox: { inbox_id: string; name: string; slug: string; received: number; filtered: number; honeypot: number; relay_sent: number; relay_total: number }[];
   top_origins: { origin: string; count: number }[];
   top_countries: { country: string; count: number }[];
   errors: { code: string; count: number }[];
+  /** The period before this one, of the same length, for "up or down". */
+  previous: { total: number; received: number; blocked: number; visitors: number; relay_sent: number; relay_total: number; p95_ms: number | null };
+  /** `unique` visitor ids seen; `messages` is how many messages carried one (the rest, such as webhooks, have none). */
+  visitors: { unique: number; messages: number };
+  latency: { p50_ms: number | null; p95_ms: number | null };
+  /** Every send to a destination in the period. `total` is these three added up. */
+  relays: { sent: number; failed: number; waiting: number };
+  relay_health: RelayHealth[];
+  /** What failed most: one row per error and relay. */
+  relay_failures: { code: string; relay_id: string; type: string; name: string; count: number }[];
+  /** Messages by weekday (Monday first) and hour, UTC. */
+  heatmap: number[][];
+  /** Received messages by how they were posted, with the average body size in bytes. */
+  formats: { format: "json" | "form" | "text"; count: number; avg_size: number | null }[];
+  /** How senders proved themselves (`auth_via`). */
+  auth: { via: string; count: number }[];
+  /** Browsers and clients, from the user agent. */
+  agents: { name: string; count: number }[];
+  /** Messages in Trash now, whatever the period. */
+  trash: number;
 }
+
+export interface RelayHealth { relay_id: string; type: string; name: string; sent: number; failed: number; waiting: number }
 
 /** An address email copies may go to. Whether it works is found out per provider, by sending to it from one of its domains. */
 export interface DestinationAddress {

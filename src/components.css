@@ -636,3 +636,25 @@
     -webkit-text-fill-color: currentColor;
   }
 }
+
+/* The delivery trace: a line from one end of the view to the other, with a round node for each step: the first at the start,
+   the last at the end. Beside the list it runs across; in a narrow reader, down. */
+.tl { position: relative; display: flex; justify-content: space-between; gap: 16px; margin: 0; padding: 0; list-style: none; }
+.tl::before { content: ""; position: absolute; left: 0; right: 0; top: 10px; height: 2px; background: var(--border); }
+.tl > li { position: relative; min-width: 0; padding-top: 32px; text-align: center; }
+.tl > li:first-child { text-align: left; }
+.tl > li:last-child { text-align: right; }
+.tl .nd { position: absolute; top: 0; left: 50%; translate: -50% 0; z-index: 1; display: grid; place-items: center; width: 22px; height: 22px; border-radius: 99px; border: 2px solid var(--muted-foreground); background: var(--card); color: var(--muted-foreground); }
+.tl > li:first-child .nd { left: 0; translate: none; }
+.tl > li:last-child .nd { left: auto; right: 0; translate: none; }
+.tl .nd.ok { border-color: var(--ok); background: color-mix(in oklch, var(--ok) 14%, var(--card)); color: var(--ok); }
+.tl .nd.bad { border-color: var(--destructive); background: color-mix(in oklch, var(--destructive) 12%, var(--card)); color: var(--destructive); }
+@container (max-width: 639px) {
+  .tl { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0; }
+  .tl::before { display: none; }
+  .tl > li, .tl > li:first-child, .tl > li:last-child { padding: 0 0 20px 38px; min-height: 44px; text-align: left; }
+  .tl > li::before { content: ""; position: absolute; left: 10px; top: 24px; bottom: -2px; width: 2px; background: var(--border); }
+  .tl > li:last-child { padding-bottom: 0; }
+  .tl > li:last-child::before { display: none; }
+  .tl .nd, .tl > li:first-child .nd, .tl > li:last-child .nd { left: 0; right: auto; translate: none; }
+}

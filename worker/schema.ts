@@ -38,6 +38,7 @@ export const MIGRATIONS: { version: number; run: (db: D1Database) => Promise<voi
   { version: 17, run: addListIndexes },
   { version: 18, run: addSenderTests },
   { version: 19, run: addSenderTests },
+  { version: 20, run: addTrash },
 ];
 
 const VERSION_KEY = "schema_version";
@@ -395,6 +396,17 @@ export async function addListIndexes(db: D1Database): Promise<void> {
     db.prepare("CREATE INDEX IF NOT EXISTS idx_messages_failed ON messages(mapping_id, created_at DESC) WHERE relay_failed = 1"),
     db.prepare("DROP INDEX IF EXISTS idx_rate_counters_expires"),
   ]);
+}
+
+/**
+ * Version 20: Trash. Deleting from the dashboard moves a message here first; `trashed_at` is when. It is kept 30 days
+ * (maintenance.ts) or until it is deleted for good, and is in no other folder, count or relay while it is.
+ */
+export async function addTrash(db: D1Database): Promise<void> {
+  if (!(await columnsOf(db, "messages")).has("trashed_at")) {
+    await db.prepare("ALTER TABLE messages ADD COLUMN trashed_at INTEGER").run();
+  }
+  await db.prepare("CREATE INDEX IF NOT EXISTS idx_messages_trash ON messages(mapping_id, created_at DESC) WHERE trashed_at IS NOT NULL").run();
 }
 
 /**
