@@ -26,6 +26,10 @@ const ROW = "relative h-11 gap-3 rounded-[10px] px-[13px] transition-[translate,
 
 const label = (rail: boolean) => cn("min-w-0 flex-1 truncate transition-opacity duration-250", rail && "opacity-0");
 
+const INBOX_KEY = "postsink.inbox";
+const recalledInbox = () => { try { return sessionStorage.getItem(INBOX_KEY) ?? undefined; } catch { return undefined; } };
+const rememberInbox = (id?: string) => { try { if (id) sessionStorage.setItem(INBOX_KEY, id); else sessionStorage.removeItem(INBOX_KEY); } catch { /* storage unavailable: the choice just isn't kept */ } };
+
 /** The inbox whose messages everything below is about, or all of them. */
 function Switcher({ inboxes, inbox, rail, onPick }: { inboxes: InboxWithStats[]; inbox?: InboxWithStats; rail: boolean; onPick: (id?: string) => void }) {
   const { isMobile } = useSidebar();
@@ -83,7 +87,10 @@ export function AppSidebar() {
 
   const inboxes = data?.inboxes ?? [];
   const here = readPath(pathname);
-  const inbox = inboxes.find((i) => i.id === here.inbox);
+  // Settings and other pages that aren't about one inbox keep the one last chosen, instead of falling back to all of them.
+  const scoped = here.view !== null || pathname.startsWith("/inboxes/");
+  useEffect(() => { if (scoped) rememberInbox(here.inbox); }, [scoped, here.inbox]);
+  const inbox = inboxes.find((i) => i.id === (scoped ? here.inbox : recalledInbox()));
   const sum = (of: (i: InboxWithStats) => number) => (inbox ? [inbox] : inboxes).reduce((n, i) => n + of(i), 0);
   const counts: Partial<Record<View, number>> = { messages: sum((i) => i.stats.unread), spam: sum((i) => i.stats.spam), failed: sum((i) => i.stats.relay_failed ?? 0) };
   const at = NAV.findIndex(([view]) => view === here.view);

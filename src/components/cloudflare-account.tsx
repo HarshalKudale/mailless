@@ -1,14 +1,14 @@
 import { useEffect, useState } from "react";
-import { AlertTriangle, BarChart3, CheckCircle2, ExternalLink, Loader2, RefreshCw, Send, X } from "lucide-react";
+import { AlertTriangle, BarChart3, CheckCircle2, ExternalLink, Loader2, Send, X } from "lucide-react";
 import { Link } from "react-router-dom";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { About, Panel, PanelTable, Row, settingsButton, settingsField } from "@/components/settings-panel";
-import { api, fmtTime, useApiMutation, useDestinations, useDomains, useInstanceSoon, useSenderStats } from "@/lib/api";
+import { api, fmtTime, useApiMutation, useDestinations, useDomains, useSenderStats } from "@/lib/api";
 import { Drawer } from "@/components/inbox/drawer";
-import type { DestinationAddress, SendingDomain, TestFailure, TestState } from "@shared/types";
+import type { DestinationAddress, DnsRecordCheck, SendingDomain, TestFailure, TestState } from "@shared/types";
 import { cn } from "@/lib/utils";
 
 const SENDING_PAGE = "https://dash.cloudflare.com/?to=/:account/email-service/sending";
@@ -26,14 +26,51 @@ function TestBadge({ test }: { test: TestState }) {
     : <span className="font-semibold text-muted-foreground">Pending</span>;
 }
 
-/** What went wrong with the last test, and the page in Cloudflare that fixes it. */
-function Failure({ failure }: { failure: TestFailure }) {
+/** The three states: Pending, Tested, or Error (a failed test), which opens what went wrong and how to fix it. */
+function StatusCell({ test, name, onError }: { test: TestState; name: string; onError: () => void }) {
+  if (test.status !== "tested" && test.failure) return <Button size="sm" className="bg-destructive text-white hover:bg-destructive/90" aria-label={`Error details for ${name}`} onClick={onError}>Error</Button>;
+  return <TestBadge test={test} />;
+}
+
+/** What to do about a failed test, in order. */
+function stepsFor(f: TestFailure): string[] {
+  switch (f.kind) {
+    case "not_onboarded": return ["Onboard the domain under Email Sending in Cloudflare.", "Send the test again."];
+    case "not_ready": return ["Finish the domain's Email Sending setup in Cloudflare.", "Send the test again."];
+    case "email_unverified": return ["Open the address in Cloudflare and confirm the email it sent.", "Send the test again."];
+    case "not_owned": return ["Use a domain from your own Cloudflare account.", "Send the test again."];
+    case "limit": return ["Cloudflare's sending limit was reached. Try again later."];
+    default: return ["Send the test again."];
+  }
+}
+
+/** The error of a failed test: what it is, how to fix it, the records to add, and the Cloudflare page that fixes it. */
+function ErrorDrawer({ name, failure, records, onClose, onRetry }: { name: string; failure: TestFailure; records: DnsRecordCheck[]; onClose: () => void; onRetry: () => void }) {
   const link = failure.link ? LINKS[failure.link] : null;
   return (
-    <div role="alert" className="mt-1.5 flex flex-col items-start gap-2 text-[13px] text-destructive">
-      <span className="flex gap-1.5"><AlertTriangle className="mt-0.5 size-3.5 shrink-0" aria-hidden /><span>{failure.message}</span></span>
-      {link && <Button asChild size="sm" variant="outline"><a href={link.href} target="_blank" rel="noreferrer">{link.label} <ExternalLink /></a></Button>}
-    </div>
+    <Drawer open onClose={onClose} title={name} footer={<>
+      <Button variant="outline" className={settingsButton} onClick={onClose}>Close</Button>
+      <Button variant="outline" className={settingsButton} onClick={onRetry}>Send test again</Button>
+    </>}>
+      <section role="alert" className="flex flex-col gap-1.5">
+        <h3 className="font-semibold text-destructive">Error</h3>
+        <p className="break-words">{failure.message}</p>
+        {failure.at > 0 && <p className="text-[13px] text-muted-foreground">Tried {fmtTime(failure.at)}</p>}
+      </section>
+      <section className="flex flex-col gap-1.5">
+        <h3 className="font-semibold">How to fix it</h3>
+        <ol className="list-decimal space-y-1 pl-5">{stepsFor(failure).map((t) => <li key={t}>{t}</li>)}</ol>
+      </section>
+      {records.length > 0 && (
+        <section className="flex flex-col gap-2">
+          <h3 className="font-semibold">Records to add</h3>
+          {records.map((r) => (
+            <div key={r.record} className="rounded-xl border px-4 py-3 font-mono text-xs break-all"><b>{r.record}</b> · TXT · {r.name}<br />{r.status === "wrong" ? <>found <i>{r.found}</i>, needs </> : null}{r.expected}</div>
+          ))}
+        </section>
+      )}
+      {link && <Button asChild className={cn(settingsButton, "self-start")}><a href={link.href} target="_blank" rel="noreferrer">{link.label} <ExternalLink /></a></Button>}
+    </Drawer>
   );
 }
 
@@ -64,7 +101,7 @@ function SendTest({ title, text, ask, addresses, onClose, run }: {
           <label className="flex flex-col gap-1.5 text-sm font-medium">Send it to
             <Input type="email" required list="test-recipients" autoComplete="off" placeholder="you@example.com" className={settingsField} value={to} onChange={(e) => setTo(e.target.value)} />
             <datalist id="test-recipients">{addresses.map((a) => <option key={a} value={a} />)}</datalist>
-            <span className="text-[13px] font-normal text-muted-foreground">An address you can read. On Workers Free it has to be verified in Cloudflare.</span>
+            <span className="text-[13px] font-normal text-muted-foreground">An address you can read. Workers Free needs it verified in Cloudflare.</span>
           </label>
         )}
         <AlertDialogFooter>
@@ -93,13 +130,11 @@ function Figure({ label, children }: { label: string; children: React.ReactNode 
 function StatsDrawer({ kind, name, test, onClose }: { kind: "domain" | "email"; name: string; test: TestState; onClose: () => void }) {
   const { data, isLoading, error } = useSenderStats(kind, name);
   const s = data?.stats;
-  const link = test.failure?.link ? LINKS[test.failure.link] : null;
   return (
     <Drawer open onClose={onClose} title={name} footer={<Button variant="outline" className={settingsButton} onClick={onClose}>Close</Button>}>
       <section className="flex flex-col gap-1.5">
         <h3 className="font-semibold">Status</h3>
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-1"><TestBadge test={test} />{test.at && <span className="text-[13px] text-muted-foreground">{test.status === "tested" ? "Last delivered" : "Last tried"} {fmtTime(test.at)}</span>}</div>
-        {test.failure && <Failure failure={test.failure} />}
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">{test.status !== "tested" && test.failure ? <span className="font-semibold text-destructive">Error</span> : <TestBadge test={test} />}{test.at && <span className="text-[13px] text-muted-foreground">{test.status === "tested" ? "Last delivered" : "Last tried"} {fmtTime(test.at)}</span>}</div>
       </section>
       {isLoading && <p className="flex items-center gap-2 text-muted-foreground"><Loader2 className="size-4 animate-spin" /> Counting…</p>}
       {error && <p className="flex items-center gap-2 text-destructive"><AlertTriangle className="size-4" /> Couldn't load stats. {(error as Error).message}</p>}
@@ -142,12 +177,9 @@ function StatsDrawer({ kind, name, test, onClose }: { kind: "domain" | "email"; 
           {kind === "domain" && <p className="text-[13px] text-muted-foreground">Counted through the inboxes that send from this domain as they are set up now.</p>}
         </>
       )}
-      {link && <Button asChild variant="outline" className={cn(settingsButton, "self-start")}><a href={link.href} target="_blank" rel="noreferrer">{link.label} <ExternalLink /></a></Button>}
     </Drawer>
   );
 }
-
-const DNS_LABEL = { ready: "DNS ready", pending: "DNS records missing", unknown: "DNS couldn’t be checked" } as const;
 
 /**
  * The domains email is sent from. On its own you write them down and we look at their DNS; with a linked account they are the
@@ -162,8 +194,8 @@ export function SendingDomains() {
   const [del, setDel] = useState<SendingDomain | null>(null);
   const [testing, setTesting] = useState<SendingDomain | null>(null);
   const [stats, setStats] = useState<SendingDomain | null>(null);
+  const [errored, setErrored] = useState<SendingDomain | null>(null);
   const add = useApiMutation((domain: string) => api<{ domain: SendingDomain }>("/cloudflare/domains", { method: "POST", body: { domain } }), [["domains"], ["instance"]]);
-  const check = useApiMutation((domain: string) => api<{ domain: SendingDomain }>(`/cloudflare/domains/${encodeURIComponent(domain)}/check`, { method: "POST" }), [["domains"]]);
   const remove = useApiMutation((domain: string) => api(`/cloudflare/domains/${encodeURIComponent(domain)}`, { method: "DELETE" }), [["domains"], ["destinations"], ["instance"]]);
   const test = useApiMutation((v: { domain: string; email: string }) => api<{ tested: boolean; failure?: TestFailure }>(`/cloudflare/domains/${encodeURIComponent(v.domain)}/test`, { method: "POST", body: { email: v.email } }), [["domains"], ["destinations"]]);
 
@@ -174,9 +206,7 @@ export function SendingDomains() {
       <Panel>
         <Row>
           <About heading title="Domains" className="flex-[1_1_16rem]">
-            {worker
-              ? <>Domains your Cloudflare account has onboarded for Email Sending. Send a test from each one: an inbox can only use a domain once a test has been delivered. Cloudflare checks the domain is yours when it sends.</>
-              : <>Every domain in your Cloudflare account. To add or remove one, do it in Cloudflare and it shows up here. Send a test from each one: if it isn’t set up for Email Sending yet, the test says so and links to where to do it.</>}
+            Send a test from each domain. Only tested ones can be used by an inbox.
           </About>
           {worker && (
             <form className="flex flex-wrap gap-2 max-sm:w-full max-sm:flex-nowrap" onSubmit={async (e) => {
@@ -196,34 +226,17 @@ export function SendingDomains() {
         {isLoading && <Row className="justify-start text-muted-foreground"><Loader2 className="size-4 animate-spin" /> Getting your domains…</Row>}
         {error && <Row className="justify-start text-destructive"><AlertTriangle className="size-4" /> Couldn't load domains. {(error as Error).message}</Row>}
         {data && (
-          <PanelTable className="max-sm:[&_tbody_th]:col-span-1 max-sm:[&_tbody_th]:self-center" head={[["Domain", "28%"], ["Status", "42%"], ["Stats", "10%"], ["", "20%"]]}>
+          <PanelTable head={[["Domain", "32%"], ["Status", "18%"], ["Stats", "14%"], ["", "36%"]]}>
             {domains.length === 0 && <tr><td colSpan={4} className="text-muted-foreground">{worker ? "No domains yet. Add the domain you send from." : "No domains found in this Cloudflare account."}</td></tr>}
             {domains.map((d) => {
-              const missing = d.dns?.records.filter((r) => r.required && r.status !== "ok") ?? [];
               return (
                 <tr key={d.name}>
-                  <th scope="row" className="font-medium break-all">{d.name}</th>
-                  <td data-label="Status">
-                    <TestBadge test={d.test} />
-                    {worker && d.dns && <span className="ml-2 text-[13px] text-muted-foreground">{DNS_LABEL[d.dns.state]}</span>}
-                    {d.test.failure && <Failure failure={d.test.failure} />}
-                    {worker && d.dns && d.dns.state !== "ready" && (
-                      <details className="mt-1.5 text-[13px] text-muted-foreground">
-                        <summary className="cursor-pointer">{d.dns.state === "unknown" ? "DNS couldn’t be asked" : `${missing.length} record${missing.length === 1 ? "" : "s"} to add`}</summary>
-                        <ul className="mt-1.5 space-y-1.5 font-mono text-xs">
-                          {missing.map((r) => <li key={r.record} className="break-all"><b>{r.record}</b> · TXT · {r.name}<br />{r.status === "wrong" ? <>found <i>{r.found}</i>, needs </> : null}{r.expected}</li>)}
-                        </ul>
-                        <p className="mt-1.5">Cloudflare adds these when you onboard the domain under Email Sending.</p>
-                      </details>
-                    )}
-                  </td>
+                  <th scope="row" className="font-medium break-words">{d.name}</th>
+                  <td data-label="Status"><StatusCell test={d.test} name={d.name} onError={() => setErrored(d)} /></td>
                   <td data-label="Stats"><Button variant="outline" className="h-11 rounded-[10px] px-3.5 font-semibold" onClick={() => setStats(d)}><BarChart3 /> Stats</Button></td>
-                  <td className="max-sm:col-start-2 max-sm:row-start-1 max-sm:justify-self-end">
-                    <div className="flex gap-2">
+                  <td className="max-sm:col-span-full">
+                    <div className="flex gap-2 max-sm:[&>:first-child]:flex-1">
                       <Button variant="outline" className="h-11 rounded-[10px] px-3.5 font-semibold" onClick={() => setTesting(d)}><Send /> Send test</Button>
-                      {worker && <Button variant="outline" className="size-11 rounded-[10px]" aria-label={`Check ${d.name}'s DNS again`} disabled={check.isPending} onClick={async () => {
-                        try { const r = await check.mutateAsync(d.name); toast[r.domain.dns?.state === "ready" ? "success" : "message"](r.domain.dns?.state === "ready" ? `${d.name}'s DNS is ready` : `${d.name} still has records to add`); } catch (e) { toast.error((e as Error).message); }
-                      }}>{check.isPending && check.variables === d.name ? <Loader2 className="animate-spin" /> : <RefreshCw />}</Button>}
                       {worker && <Button variant="outline" className="size-11 rounded-[10px]" aria-label={`Remove ${d.name}`} onClick={() => setDel(d)}><X /></Button>}
                     </div>
                   </td>
@@ -234,11 +247,17 @@ export function SendingDomains() {
         )}
       </Panel>
 
+      {errored && (() => {
+        const d = domains.find((x) => x.name === errored.name) ?? errored;
+        const failure = d.test.failure;
+        if (!failure || d.test.status === "tested") return null;
+        return <ErrorDrawer name={d.name} failure={failure} records={d.dns?.records.filter((r) => r.required && r.status !== "ok") ?? []} onClose={() => setErrored(null)} onRetry={() => { setErrored(null); setTesting(d); }} />;
+      })()}
       {stats && <StatsDrawer kind="domain" name={stats.name} test={domains.find((d) => d.name === stats.name)?.test ?? stats.test} onClose={() => setStats(null)} />}
       {testing && (
         <SendTest
           title={`Send a test from ${testing.name}`}
-          text={`PostSink sends a short email from postsink@${testing.name}. If it is delivered, the domain and the address it went to are both tested.`}
+          text={`Sends a short email from postsink@${testing.name}. If it arrives, the domain and the address are both tested.`}
           ask addresses={known} onClose={() => setTesting(null)}
           run={(email) => test.mutateAsync({ domain: testing.name, email })}
         />
@@ -264,12 +283,11 @@ export function SendingDomains() {
 export function SendingAddresses() {
   const { data, isLoading, error, refetch } = useDestinations();
   const { data: domainList } = useDomains();
-  const { data: instance } = useInstanceSoon();
-  const linked = instance?.instance.cloudflare.mode === "oauth";
   const [email, setEmail] = useState("");
   const [del, setDel] = useState<DestinationAddress | null>(null);
   const [testing, setTesting] = useState<DestinationAddress | null>(null);
   const [stats, setStats] = useState<DestinationAddress | null>(null);
+  const [errored, setErrored] = useState<DestinationAddress | null>(null);
   const add = useApiMutation((e: string) => api("/cloudflare/destinations", { method: "POST", body: { email: e } }), [["destinations"]]);
   const remove = useApiMutation((id: string) => api(`/cloudflare/destinations/${encodeURIComponent(id)}`, { method: "DELETE" }), [["destinations"]]);
   const test = useApiMutation((id: string) => api<{ tested: boolean; failure?: TestFailure }>(`/cloudflare/destinations/${encodeURIComponent(id)}/test`, { method: "POST" }), [["destinations"], ["domains"]]);
@@ -289,8 +307,7 @@ export function SendingAddresses() {
       <Panel>
         <Row>
           <About heading title="Emails" className="flex-[1_1_16rem]">
-            {linked ? "Verified addresses from your Cloudflare account, and any you add here." : "The addresses copies go to."}{" "}
-            Send a test to each one: an inbox can only send to an address once a test has been delivered. On Workers Free, Cloudflare only delivers to addresses verified in its dashboard.
+            Send a test to each address. Only tested ones can be used by an inbox. Workers Free needs them verified in Cloudflare.
           </About>
           <form className="flex flex-wrap gap-2 max-sm:w-full max-sm:flex-nowrap" onSubmit={async (e) => {
             e.preventDefault();
@@ -303,19 +320,15 @@ export function SendingAddresses() {
         {isLoading && <Row className="justify-start text-muted-foreground"><Loader2 className="size-4 animate-spin" /> Getting your addresses…</Row>}
         {error && <Row className="justify-start text-destructive"><AlertTriangle className="size-4" /> Couldn't load addresses. {(error as Error).message}</Row>}
         {data && (
-          <PanelTable className="max-sm:[&_tbody_th]:col-span-1 max-sm:[&_tbody_th]:self-center" head={[["Address", "30%"], ["Status", "40%"], ["Stats", "10%"], ["", "20%"]]}>
+          <PanelTable head={[["Address", "36%"], ["Status", "18%"], ["Stats", "14%"], ["", "32%"]]}>
             {data.addresses.length === 0 && <tr><td colSpan={4} className="text-muted-foreground">No addresses yet.</td></tr>}
             {data.addresses.map((a) => (
               <tr key={a.id}>
-                <th scope="row" className="font-medium break-all">{a.email}</th>
-                <td data-label="Status">
-                  <TestBadge test={a.test} />
-                  {a.source === "cloudflare" && a.test.status !== "tested" && <span className="ml-2 text-[13px] text-muted-foreground">{a.verified ? "Verified in Cloudflare" : "Waiting for verification"}</span>}
-                  {a.test.failure && <Failure failure={a.test.failure} />}
-                </td>
+                <th scope="row" className="font-medium break-words">{a.email}</th>
+                <td data-label="Status"><StatusCell test={a.test} name={a.email} onError={() => setErrored(a)} /></td>
                 <td data-label="Stats"><Button variant="outline" className="h-11 rounded-[10px] px-3.5 font-semibold" onClick={() => setStats(a)}><BarChart3 /> Stats</Button></td>
-                <td className="max-sm:col-start-2 max-sm:row-start-1 max-sm:justify-self-end">
-                  <div className="flex gap-2">
+                <td className="max-sm:col-span-full">
+                  <div className="flex gap-2 max-sm:[&>:first-child]:flex-1">
                     <Button variant="outline" className="h-11 rounded-[10px] px-3.5 font-semibold" disabled={!fromDomain} title={fromDomain ? undefined : "Send a test from a domain first"} onClick={() => setTesting(a)}><Send /> Send test</Button>
                     {a.source === "added" && <Button variant="outline" className="size-11 rounded-[10px]" aria-label={`Remove ${a.email}`} onClick={() => setDel(a)}><X /></Button>}
                   </div>
@@ -324,14 +337,20 @@ export function SendingAddresses() {
             ))}
           </PanelTable>
         )}
-        {data && data.addresses.length > 0 && !fromDomain && <Row className="text-[13px] text-muted-foreground">An address is tested from a domain that already works. Send a test from a domain above first, to one of these addresses.</Row>}
+        {data && data.addresses.length > 0 && !fromDomain && <Row className="text-[13px] text-muted-foreground">Send a test from a domain above first.</Row>}
       </Panel>
 
+      {errored && (() => {
+        const a = data?.addresses.find((x) => x.id === errored.id) ?? errored;
+        const failure = a.test.failure;
+        if (!failure || a.test.status === "tested") return null;
+        return <ErrorDrawer name={a.email} failure={failure} records={[]} onClose={() => setErrored(null)} onRetry={() => { setErrored(null); setTesting(a); }} />;
+      })()}
       {stats && <StatsDrawer kind="email" name={stats.email} test={data?.addresses.find((x) => x.id === stats.id)?.test ?? stats.test} onClose={() => setStats(null)} />}
       {testing && (
         <SendTest
           title={`Send a test to ${testing.email}`}
-          text={`PostSink sends a short email from postsink@${fromDomain} to ${testing.email}. If it is delivered, the address is tested.`}
+          text={`Sends a short email from postsink@${fromDomain} to ${testing.email}. If it arrives, the address is tested.`}
           ask={false} addresses={[]} onClose={() => setTesting(null)}
           run={() => test.mutateAsync(testing.id)}
         />

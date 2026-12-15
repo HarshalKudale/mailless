@@ -374,7 +374,7 @@ export default function SettingsPage() {
     usage: ["Your account", "Usage", `What you have used of your ${capital(usage?.name ?? "")} plan.`],
     defaults: ["Every inbox", "Inbox defaults", "Applies to all inboxes unless one says otherwise."],
     export: ["Every inbox", "Data export", "Download your messages to keep, or to open in a spreadsheet."],
-    cloudflare: ["Shared by all inboxes", i.cloudflare.mode === "worker" ? "Cloudflare Worker" : "Cloudflare", i.cloudflare.mode === "worker" ? "Email copies go out through this Worker. Write down the domains it sends from and the addresses it sends to, then send a test from each: only tested ones can be used by an inbox." : "Connect once here. Only needed for email copies; inboxes work without it."],
+    cloudflare: ["Shared by all inboxes", i.cloudflare.mode === "worker" ? "Cloudflare Worker" : "Cloudflare", i.cloudflare.mode === "worker" ? "Add the domains it sends from and the addresses it sends to. Only tested ones can be used by an inbox." : "Connect once here. Only needed for email copies; inboxes work without it."],
     resend: ["Shared by all inboxes", "Resend", "Another way to send email copies. Connect once here, optional."],
   };
   const [scope, title, lead] = heads[section];
@@ -399,7 +399,7 @@ export default function SettingsPage() {
       <div className="flex h-full flex-col @[720px]:flex-row">
         <SectionNav groups={groups} current={section} />
         <div className="min-w-0 flex-1 px-4 pt-5 pb-10 @[720px]:px-10 @[720px]:pt-7 @[720px]:pb-14">
-          <div key={section} className="flex max-w-[760px] flex-col gap-5 leading-normal">
+          <div key={section} className={cn("flex flex-col gap-5 leading-normal", section === "cloudflare" ? "max-w-[1080px]" : "max-w-[990px]")}>
             <header className="rise flex flex-col gap-1.5">
               <span className="self-start rounded-full bg-tint px-2.5 py-0.5 text-xs font-semibold">{scope}</span>
               <h1 className="text-[28px] leading-tight font-bold tracking-[-0.025em]">{title}</h1>

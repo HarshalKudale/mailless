@@ -85,7 +85,7 @@ export default function InboxSettings() {
 
   const quiet = cn(settingsButton, "px-3 font-medium text-muted-foreground max-sm:border-border max-sm:bg-card max-sm:px-1.5 max-sm:text-foreground");
   return (
-    <div className="max-w-[960px] space-y-5">
+    <div className="max-w-[1250px] space-y-5">
       <PageHeader
         title={<span className="flex flex-wrap items-center gap-2.5">{m.name}
           <span className="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium tracking-normal"><span className={cn("size-[7px] rounded-full", m.status === "active" ? "bg-ok" : "bg-muted-foreground")} />{m.status === "active" ? "Active" : "Paused"}</span></span>}
