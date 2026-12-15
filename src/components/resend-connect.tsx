@@ -6,32 +6,13 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { About, ConnectorHead, Panel, Row, settingsButton, settingsField } from "@/components/settings-panel";
-import { api, ApiError, useApiMutation, useInstanceSoon, useResendDomains } from "@/lib/api";
+import { ProviderDomains } from "@/components/email-setup";
+import { api, ApiError, useApiMutation, useInstanceSoon } from "@/lib/api";
 import { cn } from "@/lib/utils";
 
 const KEYS_PAGE = "https://resend.com/api-keys";
 /** Resend keys are "re_" plus about thirty characters, so the check starts by itself once that much is pasted. */
 const looksWhole = (k: string, url = "") => (url.trim() ? k.length >= 20 : k.startsWith("re_") && k.length >= 30);
-
-function SendingDomains() {
-  const { data, isLoading, error } = useResendDomains();
-  const list = data?.domains ?? [];
-  const note = isLoading ? "Loading…"
-    : error ? <span className="text-destructive">{(error as Error).message}</span>
-    : !data?.domains_readable ? "This key can only send email, so PostSink can't list your domains. You'll type the sender domain when you set up an inbox."
-    : list.length === 0 ? <>No domains yet. Add and verify one in <a className="underline underline-offset-4" href="https://resend.com/domains" target="_blank" rel="noreferrer">Resend</a>.</>
-    : "You can only send from verified ones.";
-  return (
-    <Row>
-      <About title="Sending domains" className="flex-[1_1_14rem]">{note}</About>
-      {list.length > 0 && (
-        <div className="flex flex-wrap gap-2">
-          {list.map((d) => <code key={d.name} className={cn("rounded-lg border px-2.5 py-1 font-mono text-[12.5px]", !d.verified && "border-dashed text-muted-foreground")}>{d.name}{!d.verified && ", not verified"}</code>)}
-        </div>
-      )}
-    </Row>
-  );
-}
 
 function Step({ n, title, text, children }: { n: number; title: ReactNode; text?: string; children?: ReactNode }) {
   return (
@@ -62,7 +43,7 @@ export function ResendConnect({ returnTo }: { returnTo: string | null }) {
   const [done, setDone] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const run = useRef(0);
-  const disconnect = useApiMutation(() => api("/resend/key", { method: "DELETE" }), [["instance"], ["resend-domains"]]);
+  const disconnect = useApiMutation(() => api("/resend/key", { method: "DELETE" }), [["instance"], ["domains"]]);
 
   const submit = async (value: string) => {
     const k = value.trim();
@@ -73,7 +54,7 @@ export function ResendConnect({ returnTo }: { returnTo: string | null }) {
       await api("/resend/key", { method: "PUT", body: { key: k, url: custom ? url.trim() : "" } });
       if (run.current !== id) return;
       setKey(""); setUrl(""); setCustom(false); setDone(!!returnTo);
-      await Promise.all(["instance", "resend-domains"].map((x) => qc.invalidateQueries({ queryKey: [x] })));
+      await Promise.all(["instance", "domains"].map((x) => qc.invalidateQueries({ queryKey: [x] })));
       setReplacing(false);
       if (!returnTo) toast.success("Connected");
     } catch (e) {
@@ -115,7 +96,6 @@ export function ResendConnect({ returnTo }: { returnTo: string | null }) {
         {showConnected ? (
           <>
             {instance?.instance.resend.url && <Row><About title="API address">Calls go to this address instead of Resend.</About><code className="font-mono text-[12.5px] break-all">{instance.instance.resend.url}</code></Row>}
-            <SendingDomains />
             {fromEnv && <Row className="bg-muted/60 text-muted-foreground"><p>This key comes from the <code className="font-mono text-[13px]">RESEND_API_KEY</code> Worker secret, so it can only be changed there.</p></Row>}
           </>
         ) : (
@@ -124,7 +104,7 @@ export function ResendConnect({ returnTo }: { returnTo: string | null }) {
             <Step n={1} title="Create an API key" text="Resend opens in a new tab.">
               <Button asChild variant="outline" className={settingsButton}><a href={KEYS_PAGE} target="_blank" rel="noreferrer">Create API key on Resend <ExternalLink /></a></Button>
             </Step>
-            <Step n={2} title="Choose its access" text="Full access lets PostSink list your domains. Sending access works too." />
+            <Step n={2} title="Choose its access" text="Full access lets PostSink list your domains. With sending access you add them yourself." />
             {custom ? (
               <Row className="justify-start">
                 <label htmlFor="resend-url" className="flex-[1_1_9rem] font-semibold">API address<span className="block font-normal text-muted-foreground">Where to send requests, for a server that works like Resend. Leave empty for Resend.</span></label>
@@ -150,11 +130,7 @@ export function ResendConnect({ returnTo }: { returnTo: string | null }) {
           </>
         )}
       </Panel>
-      <Panel>
-        <Row>
-          <About title="When to use Resend">It sends to any address from a domain you've verified with it, so there are no addresses to confirm one by one. Each inbox chooses which connector sends its copies.</About>
-        </Row>
-      </Panel>
+      {showConnected && <ProviderDomains provider="resend" />}
     </>
   );
 }

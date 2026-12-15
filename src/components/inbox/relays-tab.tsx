@@ -20,6 +20,8 @@ const MARKS = { email: "@", discord: "D", slack: "S", telegram: "T", ntfy: "n", 
 export function RelaysTab({ inbox, targets, rules }: { inbox: Inbox; targets: Target[]; rules: Rule[] }) {
   const [adding, setAdding] = useState(false);
   const emails = targets.filter((t) => t.type === "email").length;
+  // With accounts email goes out from the service's own address: there is no sender to choose.
+  const managed = !!useInstance().data?.instance.email.managed;
   return (
     <>
       <Panel>
@@ -30,7 +32,7 @@ export function RelaysTab({ inbox, targets, rules }: { inbox: Inbox; targets: Ta
         {!targets.length && <Row className="text-muted-foreground">No relays yet. Messages stay in this inbox.</Row>}
         {targets.map((t) => <TargetRow key={t.id} inbox={inbox} target={t} named={rules.filter((r) => (r.action.type === "route_to" || r.action.type === "suppress") && r.action.target_ids.includes(t.id)).length} />)}
       </Panel>
-      <SenderPanel inbox={inbox} />
+      {!managed && <SenderPanel inbox={inbox} />}
       <p className="text-[13px] text-muted-foreground">Dropped, spam and archived messages are never relayed. A failed relay is retried at once, after 5 minutes and after 30 more.</p>
       {adding && <AddRelay inbox={inbox} emails={emails} destinations={targets.length - emails} onClose={() => setAdding(false)} />}
     </>
@@ -109,7 +111,6 @@ function SenderPanel({ inbox }: { inbox: Inbox }) {
   const chosen = back === "cloudflare" || back === "resend" ? back : null;
   const [edit, setEdit] = useState<Draft | null>(() => (chosen ? { ...inboxToDraft(inbox), forward_provider: chosen } : null));
   const connected = useConnected(inbox.forward_provider);
-  const cloudflareMode = useInstance().data?.instance.cloudflare.mode;
   const save = useApiMutation((body: unknown) => api(`/inboxes/${inbox.id}`, { method: "PATCH", body }), [["inbox", inbox.id], ...MAIL_KEYS]);
 
   const done = async () => {
@@ -126,7 +127,7 @@ function SenderPanel({ inbox }: { inbox: Inbox }) {
       <Row>
         <About heading title="Email sender" className="flex-[1_1_20rem]">
           {inbox.sender_email
-            ? <>Sent with {providerName(cloudflareMode, inbox.forward_provider)} from <b className="break-all text-foreground">{inbox.sender_email}</b>. Used by every email relay above.{!connected && ` ${providerName(cloudflareMode, inbox.forward_provider)} isn’t connected.`}</>
+            ? <>Sent with {providerName(inbox.forward_provider)} from <b className="break-all text-foreground">{inbox.sender_email}</b>. Used by every email relay above.{!connected && ` ${providerName(inbox.forward_provider)} isn’t connected.`}</>
             : "Choose the domain and name email relays are sent from. Only a domain that has had a test delivered can be chosen."}
         </About>
         <Button variant="outline" className={settingsButton} aria-expanded={!!edit} disabled={save.isPending} onClick={() => (edit ? void done() : setEdit(inboxToDraft(inbox)))}>

@@ -1,13 +1,11 @@
-import { useState } from "react";
 import { Link } from "react-router-dom";
 import { Button } from "@/components/ui/button";
 import { Globe, KeyRound, Loader2 } from "lucide-react";
-import { Input } from "@/components/ui/input";
 import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { InputGroup, InputGroupAddon, InputGroupInput, InputGroupText } from "@/components/ui/input-group";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { useDomains, useResendDomains } from "@/lib/api";
+import { useDomains } from "@/lib/api";
 import { DEFAULT_FILTERS, type Filters, type ForwardProvider, type Inbox, type InboxKind, type InboxMode, type MatchMode, type MatchRule } from "@shared/types";
 import { cn } from "@/lib/utils";
 
@@ -93,55 +91,25 @@ export function ModeField({ d, set }: SectionProps) {
   );
 }
 
-const OTHER = "__other__";
-
-/** The domains an inbox can send from, as the chosen provider sees them. */
-function useSenderDomains(provider: ForwardProvider) {
-  const cf = useDomains();
-  const rs = useResendDomains();
-  if (provider === "resend") {
-    const verified = rs.data?.domains.filter((x) => x.verified).map((x) => x.name) ?? [];
-    const others = rs.data?.domains.filter((x) => !x.verified).map((x) => x.name) ?? [];
-    return { isLoading: rs.isLoading, ready: verified, others, readableList: !!rs.data?.configured && !!rs.data.domains_readable, readyLabel: "Verified in Resend", othersLabel: "Not verified yet", only: false };
-  }
-  // Only a domain that has had a test delivered can be chosen, and nothing else may be typed in its place.
-  const ready = cf.data?.domains.filter((x) => x.test.status === "tested").map((x) => x.name) ?? [];
-  return { isLoading: cf.isLoading, ready, others: [] as string[], readableList: true, readyLabel: "Tested", othersLabel: "", only: true };
-}
-
-/** Where copies come from. The same two fields for every provider; only the list of domains offered depends on who sends. */
+/** Where copies come from: a domain that has had a test delivered with the chosen provider, and the name before the @. */
 export function SenderSection({ d, set }: SectionProps) {
-  const { isLoading, ready, others, readableList, readyLabel, othersLabel, only } = useSenderDomains(d.forward_provider);
-  const options = [...ready, ...others];
-  const listed = readableList && options.length > 0;
-  const known = options.includes(d.sender_domain);
-  const [typing, setTyping] = useState(false);
-  const showInput = !only && (!listed || typing || (!!d.sender_domain && !known));
+  const { data, isLoading } = useDomains();
+  const ready = data?.domains.filter((x) => x.provider === d.forward_provider && x.test.status === "tested").map((x) => x.name) ?? [];
 
   return (
     <FieldGroup>
       <Field>
         <FieldLabel htmlFor="sender-domain">Send copies from</FieldLabel>
-        {isLoading ? <div className="flex items-center gap-2 text-sm text-muted-foreground"><Loader2 className="size-4 animate-spin" /> Loading your domains…</div> : (
-          <>
-            {only && !listed && (
-              <p className="flex flex-wrap items-center gap-x-3 gap-y-2 text-sm text-muted-foreground">
-                No domain has been tested yet.
-                <Button asChild size="sm" variant="outline"><Link to="/settings?tab=cloudflare">Test a domain in Account settings</Link></Button>
-              </p>
-            )}
-            {listed && (
-              <Select value={showInput ? OTHER : d.sender_domain} onValueChange={(v) => { if (v === OTHER) { setTyping(true); set({ sender_domain: "" }); } else { setTyping(false); set({ sender_domain: v }); } }}>
-                <SelectTrigger id="sender-domain"><SelectValue placeholder="Choose a domain" /></SelectTrigger>
-                <SelectContent>
-                  {ready.length > 0 && <SelectGroup><SelectLabel>{readyLabel}</SelectLabel>{ready.map((x) => <SelectItem key={x} value={x}>{x}</SelectItem>)}</SelectGroup>}
-                  {others.length > 0 && <SelectGroup><SelectLabel>{othersLabel}</SelectLabel>{others.map((z) => <SelectItem key={z} value={z}>{z}</SelectItem>)}</SelectGroup>}
-                  {!only && <SelectItem value={OTHER}>Another domain…</SelectItem>}
-                </SelectContent>
-              </Select>
-            )}
-            {showInput && <Input id={listed ? undefined : "sender-domain"} placeholder="example.com" value={d.sender_domain} onChange={(e) => set({ sender_domain: e.target.value.trim().toLowerCase().replace(/^@/, "") })} className={listed ? "mt-2" : undefined} />}
-          </>
+        {isLoading ? <div className="flex items-center gap-2 text-sm text-muted-foreground"><Loader2 className="size-4 animate-spin" /> Loading your domains…</div> : ready.length === 0 ? (
+          <p className="flex flex-wrap items-center gap-x-3 gap-y-2 text-sm text-muted-foreground">
+            No domain has been tested with {d.forward_provider === "resend" ? "Resend" : "Cloudflare"} yet.
+            <Button asChild size="sm" variant="outline"><Link to="/settings?tab=providers">Test a domain in Account settings</Link></Button>
+          </p>
+        ) : (
+          <Select value={d.sender_domain} onValueChange={(v) => set({ sender_domain: v })}>
+            <SelectTrigger id="sender-domain"><SelectValue placeholder="Choose a domain" /></SelectTrigger>
+            <SelectContent><SelectGroup><SelectLabel>Tested</SelectLabel>{ready.map((x) => <SelectItem key={x} value={x}>{x}</SelectItem>)}</SelectGroup></SelectContent>
+          </Select>
         )}
       </Field>
       <Field>

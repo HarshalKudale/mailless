@@ -283,10 +283,6 @@ export interface InstanceInfo {
   /** Where inboxes take messages: an inbox's address is this, a slash and its id. */
   post_base: string;
   default_retention_days: number;
-  /**
-   * `worker`: PostSink on its own, sending through the Worker's own binding from the domains and addresses written down in
-   * settings. `oauth`: an account whose Cloudflare is linked, sending through it. `configured`: there is something to send from.
-   */
   /** `managed`: with accounts, email goes out through the service's own relay, so there are no providers or domains to set up. */
   email: { managed: boolean };
   /** Whether a domain has been written down to send from with Cloudflare. */
