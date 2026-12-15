@@ -37,6 +37,7 @@ export const MIGRATIONS: { version: number; run: (db: D1Database) => Promise<voi
   { version: 16, run: addPhoneDevices },
   { version: 17, run: addListIndexes },
   { version: 18, run: addSenderTests },
+  { version: 19, run: addSenderTests },
 ];
 
 const VERSION_KEY = "schema_version";
@@ -397,14 +398,17 @@ export async function addListIndexes(db: D1Database): Promise<void> {
 }
 
 /**
- * Version 18: Account settings now tests each sending domain and address, and an inbox may only use tested ones. What has already
+ * Versions 18 and 19 (the second also reads relay jobs, which 18 missed): Account settings now tests each sending domain and address, and an inbox may only use tested ones. What has already
  * delivered a relayed email is proof enough, so it starts out tested instead of every account having to test what works:
  * the domain an inbox sent from and the addresses it sent to, read from the messages that went out. Those addresses are also
  * written into the owner's list, so they show up with who uses them. Whatever is already recorded is kept; nothing is removed.
  * Inboxes that have sent nothing are left alone, and keep working until their forwarding is changed.
  */
 export async function addSenderTests(db: D1Database): Promise<void> {
-  const sent = await db
+  type Sent = { owner: string; sender: string; recipient: string; at: number };
+  const none = () => ({ results: [] as never[] });
+  // Messages from before relay jobs recorded who they went to on the message itself.
+  const recorded = await db
     .prepare(
       `SELECT m.user_id AS owner, lower(m.sender_email) AS sender, lower(j.value) AS recipient, MAX(msg.created_at) AS at
        FROM messages msg
@@ -414,11 +418,27 @@ export async function addSenderTests(db: D1Database): Promise<void> {
          AND (msg.forward_status = 'sent' OR EXISTS (SELECT 1 FROM relay_jobs r WHERE r.message_id = msg.id AND r.relay_id = 'email' AND r.state = 'sent'))
        GROUP BY m.user_id, lower(m.sender_email), lower(j.value)`,
     )
-    .all<{ owner: string; sender: string; recipient: string; at: number }>()
-    .catch(() => ({ results: [] as { owner: string; sender: string; recipient: string; at: number }[] }));
+    .all<Sent>()
+    .catch(none);
+  // Every email since then is a relay job, named for the addresses it went to ("a@x.com, b@y.com").
+  const jobs = await db
+    .prepare(
+      `SELECT m.user_id AS owner, lower(m.sender_email) AS sender, j.name AS names, MAX(msg.created_at) AS at
+       FROM relay_jobs j
+       JOIN messages msg ON msg.id = j.message_id
+       JOIN mappings m ON m.id = msg.mapping_id
+       WHERE j.relay_id = 'email' AND j.state = 'sent' AND m.forward_provider = 'cloudflare' AND m.sender_email LIKE '%@%'
+       GROUP BY m.user_id, lower(m.sender_email), j.name`,
+    )
+    .all<{ owner: string; sender: string; names: string; at: number }>()
+    .catch(none);
+  const sentAll: Sent[] = [
+    ...recorded.results,
+    ...jobs.results.flatMap((r) => r.names.split(",").map((n) => n.trim().toLowerCase()).filter((n) => /^[^\s@,]+@[^\s@,]+\.[^\s@,]+$/.test(n)).map((recipient) => ({ owner: r.owner, sender: r.sender, recipient, at: r.at }))),
+  ];
   type Outcome = { ok: true; at: number };
   const byOwner = new Map<string, { d: Record<string, Outcome>; e: Record<string, Outcome> }>();
-  for (const r of sent.results) {
+  for (const r of sentAll) {
     const o = byOwner.get(r.owner) ?? { d: {}, e: {} };
     const domain = r.sender.slice(r.sender.lastIndexOf("@") + 1);
     o.d[domain] = { ok: true, at: Math.max(o.d[domain]?.at ?? 0, r.at) };

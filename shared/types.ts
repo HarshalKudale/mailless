@@ -324,9 +324,28 @@ export interface DestinationAddress {
   source: "cloudflare" | "added";
   created: string | null;
   verified_at: string | null;
-  /** Names of inboxes currently forwarding to this address. */
-  used_by: string[];
   test: TestState;
+}
+
+/** One inbox's share of what went through a domain or an address. */
+export interface SenderStatsInbox {
+  id: string;
+  name: string;
+  /** Whether it is sending email copies at all right now. */
+  forwarding: boolean;
+  sent: number;
+  failed: number;
+  last_at: number | null;
+}
+
+/** What a sending domain or an address has done, worked out from the messages stored. Counts are emails, not recipients. */
+export interface SenderStats {
+  sent: number;
+  failed: number;
+  sent_30d: number;
+  last_sent_at: number | null;
+  last_failure: { at: number; code: string | null; message: string } | null;
+  inboxes: SenderStatsInbox[];
 }
 
 /** Why a test send failed, in terms of what to do about it. */
