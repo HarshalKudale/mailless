@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { forwardingProblem } from "../worker/forwarding";
 import { bustCaches } from "../worker/cf-api";
-import { addDomain } from "../worker/sender-setup";
+import { addDomain, testDomain } from "../worker/sender-setup";
 import { parseInboxInput, type InternalInbox } from "../worker/inboxes";
 import { migrate } from "../worker/schema";
 import type { Env } from "../worker/env";
@@ -22,11 +22,17 @@ afterEach(() => vi.unstubAllGlobals());
 async function env(): Promise<Env> {
   const { d1 } = sqliteD1();
   await migrate(d1);
-  return { DB: d1 } as unknown as Env;
+  return { DB: d1, EMAIL: { send: async () => ({ messageId: "m" }) } } as unknown as Env;
+}
+
+/** A domain and an address that have each had a test delivered. */
+async function ready(e: Env, domain = "example.com", to = "me@example.com") {
+  await addDomain(e, domain);
+  await testDomain(e, domain, to);
 }
 
 const on = { name: "Portfolio", mode: "server", forward_enabled: true, sender_email: "contact@example.com" };
-const input = (to: string[]) => parseInboxInput({ ...on, forward_to: to });
+const input = (to: string[], sender = "contact@example.com") => parseInboxInput({ ...on, sender_email: sender, forward_to: to });
 const existing = (to: string[]) => ({ ...input(to), id: "i1" }) as unknown as InternalInbox;
 
 describe("what forwarding needs from the Cloudflare Worker", () => {
@@ -40,18 +46,37 @@ describe("what forwarding needs from the Cloudflare Worker", () => {
     expect(p?.message).toMatch(/Account settings → Cloudflare Worker/);
   });
 
-  it("is satisfied by a domain written down, whatever its DNS says", async () => {
+  it("only sends from a domain that has had a test delivered", async () => {
     const e = await env();
-    await addDomain(e, "example.com"); // DNS found nothing
+    await addDomain(e, "example.com"); // written down, not tested
+    expect(await forwardingProblem(e, input(["me@example.com"]))).toMatchObject({ code: "sender_untested", field: "sender_email" });
+    await testDomain(e, "example.com", "me@example.com");
     expect(await forwardingProblem(e, input(["me@example.com"]))).toBeNull();
+    // A tested domain doesn't make another one usable.
+    expect(await forwardingProblem(e, input(["me@example.com"], "contact@other.org"))).toMatchObject({ code: "sender_untested" });
   });
 
-  it("never checks the addresses: Cloudflare says so on the send, and the failed copy shows it", async () => {
+  it("only sends to addresses that have had a test delivered, and says which have not", async () => {
     const e = await env();
-    await addDomain(e, "example.com");
+    await ready(e);
+    const p = await forwardingProblem(e, input(["me@example.com", "new@example.com", "never-added@example.com"]));
+    expect(p).toMatchObject({ code: "recipient_untested", field: "forward_to", missing: ["new@example.com", "never-added@example.com"] });
+  });
+
+  it("only checks addresses that are new, so an unrelated edit is never blocked", async () => {
+    const e = await env();
+    await ready(e);
+    const before = existing(["me@example.com"]);
+    expect(await forwardingProblem(e, input(["me@example.com"]), before)).toBeNull();
+    expect((await forwardingProblem(e, input(["me@example.com", "new@example.com"]), before))?.missing).toEqual(["new@example.com"]);
+  });
+
+  it("never looks anything up: what is tested is already known", async () => {
+    const e = await env();
+    await ready(e);
     fetched = [];
-    expect(await forwardingProblem(e, input(["anyone@elsewhere.org", "not-verified@gmail.com"]))).toBeNull();
-    expect(fetched).toEqual([]); // not even a lookup
+    await forwardingProblem(e, input(["me@example.com"]));
+    expect(fetched).toEqual([]);
   });
 
   it("never blocks an inbox that already forwards when nothing about forwarding changed, even with no domain listed", async () => {

@@ -131,11 +131,18 @@ describe("email goes out only through the owner's own connection", () => {
   const relay = (provider: "cloudflare" | "resend") => ({ forward_enabled: true, forward_provider: provider, forward_to: ["me@example.com"], sender_email: "hello@example.com" });
   type W = Awaited<ReturnType<typeof accounts>>;
   const sends = (w: W, path: string) => w.net.calls.filter((c) => c.url.endsWith(path));
+  /** What an inbox needs before it may send: its domain and address have each had a test delivered. */
+  const tested = async (w: W, who: Someone) => {
+    const r = await who.api("/cloudflare/domains/example.com/test", "POST", { email: "me@example.com" });
+    expect(r.body, r.text).toMatchObject({ ok: true, tested: true });
+    w.net.calls.length = 0;
+  };
 
   it("Cloudflare: the REST API with the account's linked token, never the Worker's binding", async () => {
     const w = await accounts();
     const alice = w.user("alice-id");
     w.linked.set("alice-id", "connected");
+    await tested(w, alice);
     const inbox = await inboxFor(alice, relay("cloudflare"));
     await w.send(inbox.slug, inbox.key, { name: "Ada", message: "hi" });
     const [sent] = sends(w, "/email/sending/send");
@@ -151,6 +158,7 @@ describe("email goes out only through the owner's own connection", () => {
     const alice = w.user("alice-id");
     w.linked.set("alice-id", "connected");
     expect((await alice.api("/instance")).body.instance.cloudflare).toMatchObject({ mode: "oauth", oauth_available: true, configured: true });
+    await tested(w, alice);
     const inbox = await inboxFor(alice, relay("cloudflare"));
     await w.send(inbox.slug, inbox.key, { message: "hi" });
     expect(sends(w, "/email/sending/send")[0].auth).toBe("Bearer linked-alice-id");
@@ -189,6 +197,34 @@ describe("email goes out only through the owner's own connection", () => {
     w.net.calls.length = 0;
     expect(await sweepRelays(w.env)).toBe(1);
     expect(sends(w, "/emails").map((c) => c.auth)).toEqual([`Bearer ${ALICE_RESEND}`]);
+  });
+
+  it("an inbox can't send through a domain or to an address that hasn't had a test delivered", async () => {
+    const w = await accounts();
+    const alice = w.user("alice-id");
+    w.linked.set("alice-id", "connected");
+    const inbox = await inboxFor(alice);
+    const untested = await alice.api(`/inboxes/${inbox.id}`, "PATCH", relay("cloudflare"));
+    expect([untested.status, untested.body.error.code]).toEqual([400, "sender_untested"]);
+    // Testing the domain to an address tests both, and then the inbox may use them.
+    await tested(w, alice);
+    expect((await alice.api(`/inboxes/${inbox.id}`, "PATCH", relay("cloudflare"))).status).toBe(200);
+    const other = await alice.api(`/inboxes/${inbox.id}`, "PATCH", { ...relay("cloudflare"), forward_to: ["me@example.com", "new@example.com"] });
+    expect(other.body).toMatchObject({ error: { code: "recipient_untested" }, missing: ["new@example.com"] });
+    // Bob has tested nothing, whatever Alice has.
+    w.linked.set("bob-id", "connected");
+    const bobs = await inboxFor(w.user("bob-id"));
+    expect((await w.user("bob-id").api(`/inboxes/${bobs.id}`, "PATCH", relay("cloudflare"))).body.error.code).toBe("sender_untested");
+  });
+
+  it("tests send real email, so only a few go out a minute", async () => {
+    const w = await accounts();
+    const alice = w.user("alice-id");
+    w.linked.set("alice-id", "connected");
+    const codes: number[] = [];
+    for (let i = 0; i < 8; i++) codes.push((await alice.api("/cloudflare/domains/example.com/test", "POST", { email: "me@example.com" })).status);
+    expect(codes).toEqual([200, 200, 200, 200, 200, 200, 429, 429]);
+    expect(w.net.calls.filter((c) => c.url.endsWith("/email/sending/send"))).toHaveLength(6);
   });
 
   it("an account may use a Resend-compatible server by its public address, and sends there with its own key", async () => {

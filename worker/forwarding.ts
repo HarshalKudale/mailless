@@ -1,11 +1,13 @@
 import type { Env } from "./env";
 import type { InboxInput, InternalInbox } from "./inboxes";
-import { cloudflareConfigured, workerMode } from "./sender-setup";
+import { cloudflareConfigured, testedDomains, untestedAddresses, workerMode } from "./sender-setup";
 import { resendConfigured } from "./resend-api";
 
 export interface ForwardingProblem {
-  code: "forwarding_needs_cloudflare" | "forwarding_needs_resend";
-  field: "forward_to";
+  code: "forwarding_needs_cloudflare" | "forwarding_needs_resend" | "sender_untested" | "recipient_untested";
+  field: "forward_to" | "sender_email";
+  /** The addresses that have had no test delivered. */
+  missing?: string[];
   message: string;
 }
 
@@ -18,8 +20,9 @@ const sameSet = (a: string[], b: string[]) => a.length === b.length && a.every((
  * - Nothing about forwarding changed (same service, addresses and sender): nothing to check, so an unrelated edit to an
  *   inbox that already forwards is never blocked. Switching service re-checks everything.
  * - Resend: needs its API key. It sends to any address from a domain verified in Resend.
- * - Cloudflare: needs a sender domain to send from (one written down in settings, or the linked account's). Addresses are
- *   not checked here: on Workers Free, Cloudflare only sends to verified ones and says so when a send is refused.
+ * - Cloudflare: needs a sender domain to send from (one written down in settings, or the linked account's), and the domain and
+ *   every new address have to have had a test email delivered (sender-setup.ts). That is the only check: whether the domain is
+ *   yours, or an address is verified on Workers Free, is what the test found out.
  */
 export async function forwardingProblem(env: Env, input: InboxInput, existing?: InternalInbox): Promise<ForwardingProblem | null> {
   if (!input.forward_enabled) return null;
@@ -35,7 +38,22 @@ export async function forwardingProblem(env: Env, input: InboxInput, existing?: 
     };
   }
 
-  if (await cloudflareConfigured(env)) return null;
+  if (await cloudflareConfigured(env)) {
+    const domain = input.sender_email.split("@")[1]?.toLowerCase() ?? "";
+    if (!domain || !(await testedDomains(env)).includes(domain)) {
+      return {
+        code: "sender_untested", field: "sender_email",
+        message: `${domain || "The sender's domain"} hasn't had a test email delivered yet. Send one under Account settings → ${workerMode(env) ? "Cloudflare Worker" : "Cloudflare"}, then choose it again.`,
+      };
+    }
+    const already = existing?.forward_enabled && sameProvider ? existing.forward_to : [];
+    const missing = await untestedAddresses(env, input.forward_to.filter((a) => !already.includes(a)));
+    if (!missing.length) return null;
+    return {
+      code: "recipient_untested", field: "forward_to", missing,
+      message: `${missing.join(", ")} ${missing.length === 1 ? "hasn't" : "haven't"} had a test email delivered yet. Send one under Account settings → ${workerMode(env) ? "Cloudflare Worker" : "Cloudflare"}.`,
+    };
+  }
   return {
     code: "forwarding_needs_cloudflare",
     field: "forward_to",

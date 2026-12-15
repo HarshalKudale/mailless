@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { forwardingProblem } from "../worker/forwarding";
 import { bustCaches } from "../worker/cf-api";
-import { addDomain } from "../worker/sender-setup";
+import { addDomain, testDomain } from "../worker/sender-setup";
 import { bustResendCache, clearResendKey, inspectResendKey, parseResendUrl, resendStatus, saveResendKey, sendViaResend, ResendError } from "../worker/resend-api";
 import { parseInboxInput, type InternalInbox } from "../worker/inboxes";
 import { migrate } from "../worker/schema";
@@ -100,6 +100,8 @@ describe("the forwarding rule per provider", () => {
     vi.stubGlobal("fetch", async () => json(200, { Status: 0 })); // DNS has nothing: the domain is still written down
     expect((await forwardingProblem(e, on("cloudflare", ["me@gmail.com"]), existing("resend", ["me@gmail.com"])))?.code).toBe("forwarding_needs_cloudflare");
     await addDomain(e, "example.com");
+    expect((await forwardingProblem(e, on("cloudflare", ["me@gmail.com"]), existing("resend", ["me@gmail.com"])))?.code).toBe("sender_untested"); // written down isn't enough
+    await testDomain({ ...e, EMAIL: { send: async () => ({ messageId: "m" }) } } as unknown as Env, "example.com", "me@gmail.com");
     expect(await forwardingProblem(e, on("cloudflare", ["me@gmail.com"]), existing("resend", ["me@gmail.com"]))).toBeNull();
   });
 

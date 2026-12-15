@@ -326,6 +326,23 @@ export interface DestinationAddress {
   verified_at: string | null;
   /** Names of inboxes currently forwarding to this address. */
   used_by: string[];
+  test: TestState;
+}
+
+/** Why a test send failed, in terms of what to do about it. */
+export interface TestFailure {
+  kind: "not_owned" | "not_onboarded" | "not_ready" | "email_unverified" | "limit" | "refused" | "other";
+  message: string;
+  /** A page in the Cloudflare dashboard that fixes it: Email Sending (onboard a domain) or Email Routing (verify an address). */
+  link: "onboard" | "verify_email" | null;
+  at: number;
+}
+
+/** Only a domain or address that has had a test email delivered may be used by an inbox. */
+export interface TestState {
+  status: "tested" | "pending";
+  at: number | null;
+  failure?: TestFailure;
 }
 
 /** One DNS record Cloudflare Email Sending expects on a domain, and what is there. */
@@ -356,6 +373,7 @@ export interface SendingDomain {
   enabled: boolean;
   /** Only for a domain written down in settings. */
   dns?: DnsCheck;
+  test: TestState;
 }
 
 export const RESERVED_FIELDS = ["cf-turnstile-response", "_redirect"] as const;

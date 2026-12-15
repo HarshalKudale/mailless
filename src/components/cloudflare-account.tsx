@@ -1,48 +1,108 @@
 import { useEffect, useState } from "react";
-import { AlertTriangle, ExternalLink, Loader2, RefreshCw, X } from "lucide-react";
+import { AlertTriangle, CheckCircle2, ExternalLink, Loader2, RefreshCw, Send, X } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { About, Panel, PanelTable, Row, settingsButton, settingsField } from "@/components/settings-panel";
 import { api, useApiMutation, useDestinations, useDomains, useInstanceSoon } from "@/lib/api";
-import type { DestinationAddress, SendingDomain } from "@shared/types";
+import type { DestinationAddress, SendingDomain, TestFailure, TestState } from "@shared/types";
 import { cn } from "@/lib/utils";
 
 const SENDING_PAGE = "https://dash.cloudflare.com/?to=/:account/email-service/sending";
 const ROUTING_PAGE = "https://dash.cloudflare.com/?to=/:account/email/routing/addresses";
 
-const DNS_LABEL = { ready: "Ready", pending: "Waiting for DNS", unknown: "Couldn’t check" } as const;
+const LINKS = {
+  onboard: { href: SENDING_PAGE, label: "Onboard in Cloudflare" },
+  verify_email: { href: ROUTING_PAGE, label: "Verify it in Cloudflare" },
+} as const;
 
-/** What a domain's status says, from what is known about it. */
-function domainStatus(d: SendingDomain): { text: string; tone: "ok" | "wait" } {
-  if (d.source === "cloudflare") return d.enabled ? { text: "Ready to send", tone: "ok" } : { text: "Not set up for sending", tone: "wait" };
-  const state = d.dns?.state ?? "unknown";
-  return { text: DNS_LABEL[state], tone: state === "ready" ? "ok" : "wait" };
+/** Whether a test has been delivered. Only a tested domain or address can be chosen by an inbox. */
+function TestBadge({ test }: { test: TestState }) {
+  return test.status === "tested"
+    ? <span className="inline-flex items-center gap-1.5 font-semibold text-ok"><CheckCircle2 className="size-4" aria-hidden /> Tested</span>
+    : <span className="font-semibold text-muted-foreground">Pending</span>;
 }
 
+/** What went wrong with the last test, and the page in Cloudflare that fixes it. */
+function Failure({ failure }: { failure: TestFailure }) {
+  const link = failure.link ? LINKS[failure.link] : null;
+  return (
+    <div role="alert" className="mt-1.5 flex flex-col items-start gap-2 text-[13px] text-destructive">
+      <span className="flex gap-1.5"><AlertTriangle className="mt-0.5 size-3.5 shrink-0" aria-hidden /><span>{failure.message}</span></span>
+      {link && <Button asChild size="sm" variant="outline"><a href={link.href} target="_blank" rel="noreferrer">{link.label} <ExternalLink /></a></Button>}
+    </div>
+  );
+}
+
+/** Asks where to send a test to, then sends it. A failed test is shown on the row it was about, and as a message here. */
+function SendTest({ title, text, ask, addresses, onClose, run }: {
+  title: string; text: string; ask: boolean; addresses: string[]; onClose: () => void;
+  run: (to: string) => Promise<{ tested: boolean; failure?: TestFailure }>;
+}) {
+  const [to, setTo] = useState(addresses[0] ?? "");
+  const [busy, setBusy] = useState(false);
+  const go = async () => {
+    setBusy(true);
+    try {
+      const r = await run(to.trim().toLowerCase());
+      if (r.tested) toast.success("Test email delivered");
+      else toast.error(r.failure?.message ?? "The test email couldn't be sent.");
+      onClose();
+    } catch (e) { toast.error((e as Error).message); } finally { setBusy(false); }
+  };
+  return (
+    <AlertDialog open onOpenChange={(o) => !o && !busy && onClose()}>
+      <AlertDialogContent>
+        <AlertDialogHeader>
+          <AlertDialogTitle>{title}</AlertDialogTitle>
+          <AlertDialogDescription>{text}</AlertDialogDescription>
+        </AlertDialogHeader>
+        {ask && (
+          <label className="flex flex-col gap-1.5 text-sm font-medium">Send it to
+            <Input type="email" required list="test-recipients" autoComplete="off" placeholder="you@example.com" className={settingsField} value={to} onChange={(e) => setTo(e.target.value)} />
+            <datalist id="test-recipients">{addresses.map((a) => <option key={a} value={a} />)}</datalist>
+            <span className="text-[13px] font-normal text-muted-foreground">An address you can read. On Workers Free it has to be verified in Cloudflare.</span>
+          </label>
+        )}
+        <AlertDialogFooter>
+          <AlertDialogCancel disabled={busy}>Cancel</AlertDialogCancel>
+          <AlertDialogAction disabled={busy || (ask && !to.trim())} onClick={(e) => { e.preventDefault(); void go(); }}>{busy && <Loader2 className="animate-spin" />}Send test</AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
+  );
+}
+
+const DNS_LABEL = { ready: "DNS ready", pending: "DNS records missing", unknown: "DNS couldn’t be checked" } as const;
+
 /**
- * The domains email is sent from. On its own you write them down and we look at their DNS; whether the domain is yours is
- * Cloudflare's to say when the first message goes out. With a linked account they are the account's, and managed there.
+ * The domains email is sent from. On its own you write them down and we look at their DNS; with a linked account they are the
+ * account's, and managed there. Either way a domain is pending until a test email from it has been delivered, and only then
+ * can an inbox send from it. Whether the domain is yours is Cloudflare's to say, when the test goes out.
  */
 export function SendingDomains() {
   const { data, isLoading, error } = useDomains();
+  const { data: addressList } = useDestinations();
   const worker = data?.mode !== "oauth";
   const [name, setName] = useState("");
   const [del, setDel] = useState<SendingDomain | null>(null);
+  const [testing, setTesting] = useState<SendingDomain | null>(null);
   const add = useApiMutation((domain: string) => api<{ domain: SendingDomain }>("/cloudflare/domains", { method: "POST", body: { domain } }), [["domains"], ["instance"]]);
   const check = useApiMutation((domain: string) => api<{ domain: SendingDomain }>(`/cloudflare/domains/${encodeURIComponent(domain)}/check`, { method: "POST" }), [["domains"]]);
-  const remove = useApiMutation((domain: string) => api(`/cloudflare/domains/${encodeURIComponent(domain)}`, { method: "DELETE" }), [["domains"], ["instance"]]);
+  const remove = useApiMutation((domain: string) => api(`/cloudflare/domains/${encodeURIComponent(domain)}`, { method: "DELETE" }), [["domains"], ["destinations"], ["instance"]]);
+  const test = useApiMutation((v: { domain: string; email: string }) => api<{ tested: boolean; failure?: TestFailure }>(`/cloudflare/domains/${encodeURIComponent(v.domain)}/test`, { method: "POST", body: { email: v.email } }), [["domains"], ["destinations"]]);
 
   const domains = data?.domains ?? [];
+  const known = (addressList?.addresses ?? []).slice().sort((a, b) => Number(b.test.status === "tested") - Number(a.test.status === "tested")).map((a) => a.email);
   return (
     <>
       <Panel>
         <Row>
           <About heading title="Domains" className="flex-[1_1_16rem]">
             {worker
-              ? <>Domains your Cloudflare account has onboarded for Email Sending. We look at their DNS; Cloudflare checks the domain is yours when a message is sent.</>
-              : <>The domains in your Cloudflare account. To add or remove one, do it in Cloudflare and it shows up here.</>}
+              ? <>Domains your Cloudflare account has onboarded for Email Sending. Send a test from each one: an inbox can only use a domain once a test has been delivered. Cloudflare checks the domain is yours when it sends.</>
+              : <>The domains in your Cloudflare account. To add or remove one, do it in Cloudflare and it shows up here. Send a test from each one before an inbox uses it.</>}
           </About>
           {worker && (
             <form className="flex flex-wrap gap-2 max-sm:w-full max-sm:flex-nowrap" onSubmit={async (e) => {
@@ -50,7 +110,7 @@ export function SendingDomains() {
               try {
                 const r = await add.mutateAsync(name.trim().toLowerCase());
                 setName("");
-                if (r.domain.dns?.state === "ready") toast.success(`${r.domain.name} is ready`);
+                if (r.domain.dns?.state === "ready") toast.success(`${r.domain.name} added. Send a test next.`);
                 else toast.message(`${r.domain.name} added`, { description: "Its DNS records weren’t all found yet. See what’s missing below." });
               } catch (err) { toast.error((err as Error).message); }
             }}>
@@ -62,36 +122,36 @@ export function SendingDomains() {
         {isLoading && <Row className="justify-start text-muted-foreground"><Loader2 className="size-4 animate-spin" /> Getting your domains…</Row>}
         {error && <Row className="justify-start text-destructive"><AlertTriangle className="size-4" /> Couldn't load domains. {(error as Error).message}</Row>}
         {data && (
-          <PanelTable className="max-sm:[&_tbody_th]:col-span-1 max-sm:[&_tbody_th]:self-center" head={worker ? [["Domain", "38%"], ["DNS", "42%"], ["", "20%"]] : [["Domain", "55%"], ["Status", "45%"]]}>
-            {domains.length === 0 && <tr><td colSpan={worker ? 3 : 2} className="text-muted-foreground">{worker ? "No domains yet. Add the domain you send from." : "No domains found in this Cloudflare account."}</td></tr>}
+          <PanelTable className="max-sm:[&_tbody_th]:col-span-1 max-sm:[&_tbody_th]:self-center" head={[["Domain", "34%"], ["Status", "46%"], ["", "20%"]]}>
+            {domains.length === 0 && <tr><td colSpan={3} className="text-muted-foreground">{worker ? "No domains yet. Add the domain you send from." : "No domains onboarded for Email Sending in this Cloudflare account."}</td></tr>}
             {domains.map((d) => {
-              const s = domainStatus(d);
               const missing = d.dns?.records.filter((r) => r.required && r.status !== "ok") ?? [];
               return (
                 <tr key={d.name}>
                   <th scope="row" className="font-medium break-all">{d.name}</th>
-                  <td data-label={worker ? "DNS" : "Status"}>
-                    <span className={cn("font-semibold", s.tone === "ok" ? "text-ok" : "text-muted-foreground")}>{s.text}</span>
+                  <td data-label="Status">
+                    <TestBadge test={d.test} />
+                    {worker && d.dns && <span className="ml-2 text-[13px] text-muted-foreground">{DNS_LABEL[d.dns.state]}</span>}
+                    {d.test.failure && <Failure failure={d.test.failure} />}
                     {worker && d.dns && d.dns.state !== "ready" && (
-                      <details className="mt-1 text-[13px] text-muted-foreground">
+                      <details className="mt-1.5 text-[13px] text-muted-foreground">
                         <summary className="cursor-pointer">{d.dns.state === "unknown" ? "DNS couldn’t be asked" : `${missing.length} record${missing.length === 1 ? "" : "s"} to add`}</summary>
                         <ul className="mt-1.5 space-y-1.5 font-mono text-xs">
                           {missing.map((r) => <li key={r.record} className="break-all"><b>{r.record}</b> · TXT · {r.name}<br />{r.status === "wrong" ? <>found <i>{r.found}</i>, needs </> : null}{r.expected}</li>)}
                         </ul>
-                        <p className="mt-1.5">Cloudflare adds these when you onboard the domain under Email Sending. <a className="inline-flex items-center gap-1 underline underline-offset-2" href={SENDING_PAGE} target="_blank" rel="noreferrer">Open Email Sending <ExternalLink className="size-3" /></a></p>
+                        <p className="mt-1.5">Cloudflare adds these when you onboard the domain under Email Sending.</p>
                       </details>
                     )}
                   </td>
-                  {worker && (
-                    <td className="max-sm:col-start-2 max-sm:row-start-1 max-sm:justify-self-end">
-                      <div className="flex gap-2">
-                        <Button variant="outline" className="size-11 rounded-[10px]" aria-label={`Check ${d.name} again`} disabled={check.isPending} onClick={async () => {
-                          try { const r = await check.mutateAsync(d.name); toast[r.domain.dns?.state === "ready" ? "success" : "message"](r.domain.dns?.state === "ready" ? `${d.name} is ready` : `${d.name} still has records to add`); } catch (e) { toast.error((e as Error).message); }
-                        }}>{check.isPending && check.variables === d.name ? <Loader2 className="animate-spin" /> : <RefreshCw />}</Button>
-                        <Button variant="outline" className="size-11 rounded-[10px]" aria-label={`Remove ${d.name}`} onClick={() => setDel(d)}><X /></Button>
-                      </div>
-                    </td>
-                  )}
+                  <td className="max-sm:col-start-2 max-sm:row-start-1 max-sm:justify-self-end">
+                    <div className="flex gap-2">
+                      <Button variant="outline" className="h-11 rounded-[10px] px-3.5 font-semibold" onClick={() => setTesting(d)}><Send /> Send test</Button>
+                      {worker && <Button variant="outline" className="size-11 rounded-[10px]" aria-label={`Check ${d.name}'s DNS again`} disabled={check.isPending} onClick={async () => {
+                        try { const r = await check.mutateAsync(d.name); toast[r.domain.dns?.state === "ready" ? "success" : "message"](r.domain.dns?.state === "ready" ? `${d.name}'s DNS is ready` : `${d.name} still has records to add`); } catch (e) { toast.error((e as Error).message); }
+                      }}>{check.isPending && check.variables === d.name ? <Loader2 className="animate-spin" /> : <RefreshCw />}</Button>}
+                      {worker && <Button variant="outline" className="size-11 rounded-[10px]" aria-label={`Remove ${d.name}`} onClick={() => setDel(d)}><X /></Button>}
+                    </div>
+                  </td>
                 </tr>
               );
             })}
@@ -99,11 +159,19 @@ export function SendingDomains() {
         )}
       </Panel>
 
+      {testing && (
+        <SendTest
+          title={`Send a test from ${testing.name}`}
+          text={`PostSink sends a short email from postsink@${testing.name}. If it is delivered, the domain and the address it went to are both tested.`}
+          ask addresses={known} onClose={() => setTesting(null)}
+          run={(email) => test.mutateAsync({ domain: testing.name, email })}
+        />
+      )}
       <AlertDialog open={!!del} onOpenChange={(o) => !o && setDel(null)}>
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>Remove {del?.name}?</AlertDialogTitle>
-            <AlertDialogDescription>It leaves this list. Inboxes already sending from it keep their sender, and nothing changes in Cloudflare.</AlertDialogDescription>
+            <AlertDialogDescription>It leaves this list and has to be tested again if you add it back. Inboxes already sending from it keep their sender, and nothing changes in Cloudflare.</AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter><AlertDialogCancel>Cancel</AlertDialogCancel>
             <AlertDialogAction onClick={async () => { if (del) { try { await remove.mutateAsync(del.name); toast.success("Domain removed"); } catch (e) { toast.error((e as Error).message); } setDel(null); } }}>Remove</AlertDialogAction></AlertDialogFooter>
@@ -114,17 +182,21 @@ export function SendingDomains() {
 }
 
 /**
- * The addresses email copies go to. Nothing here is checked: on Workers Free, Cloudflare only sends to addresses verified in
- * its dashboard, and when a copy is refused for that the failed copy says so. A linked account's verified addresses are listed too.
+ * The addresses email copies go to. Like a domain, an address is pending until a test email has been delivered to it. A linked
+ * account's verified addresses are listed too, and need the same test.
  */
 export function SendingAddresses() {
   const { data, isLoading, error, refetch } = useDestinations();
+  const { data: domainList } = useDomains();
   const { data: instance } = useInstanceSoon();
   const linked = instance?.instance.cloudflare.mode === "oauth";
   const [email, setEmail] = useState("");
   const [del, setDel] = useState<DestinationAddress | null>(null);
+  const [testing, setTesting] = useState<DestinationAddress | null>(null);
   const add = useApiMutation((e: string) => api("/cloudflare/destinations", { method: "POST", body: { email: e } }), [["destinations"]]);
   const remove = useApiMutation((id: string) => api(`/cloudflare/destinations/${encodeURIComponent(id)}`, { method: "DELETE" }), [["destinations"]]);
+  const test = useApiMutation((id: string) => api<{ tested: boolean; failure?: TestFailure }>(`/cloudflare/destinations/${encodeURIComponent(id)}/test`, { method: "POST" }), [["destinations"], ["domains"]]);
+  const fromDomain = domainList?.domains.find((d) => d.test.status === "tested")?.name;
 
   // An address is confirmed from its owner's mailbox, so look again when they come back from there.
   const waiting = data?.addresses.some((a) => a.verified === false);
@@ -141,8 +213,7 @@ export function SendingAddresses() {
         <Row>
           <About heading title="Emails" className="flex-[1_1_16rem]">
             {linked ? "Verified addresses from your Cloudflare account, and any you add here." : "The addresses copies go to."}{" "}
-            Added ones aren’t checked. On Workers Free, Cloudflare only sends to addresses verified in its dashboard, and a copy to any other fails with a message saying so.{" "}
-            <a className="inline-flex items-center gap-1 underline underline-offset-2" href={ROUTING_PAGE} target="_blank" rel="noreferrer">Verify one in Cloudflare <ExternalLink className="size-3" /></a>
+            Send a test to each one: an inbox can only send to an address once a test has been delivered. On Workers Free, Cloudflare only delivers to addresses verified in its dashboard.
           </About>
           <form className="flex flex-wrap gap-2 max-sm:w-full max-sm:flex-nowrap" onSubmit={async (e) => {
             e.preventDefault();
@@ -155,28 +226,44 @@ export function SendingAddresses() {
         {isLoading && <Row className="justify-start text-muted-foreground"><Loader2 className="size-4 animate-spin" /> Getting your addresses…</Row>}
         {error && <Row className="justify-start text-destructive"><AlertTriangle className="size-4" /> Couldn't load addresses. {(error as Error).message}</Row>}
         {data && (
-          <PanelTable className="max-sm:[&_tbody_th]:col-span-1 max-sm:[&_tbody_th]:self-center" head={[["Address", "40%"], ["Status", "18%"], ["Used by", "27%"], ["Remove", "15%"]]}>
+          <PanelTable className="max-sm:[&_tbody_th]:col-span-1 max-sm:[&_tbody_th]:self-center" head={[["Address", "34%"], ["Status", "34%"], ["Used by", "14%"], ["", "18%"]]}>
             {data.addresses.length === 0 && <tr><td colSpan={4} className="text-muted-foreground">No addresses yet.</td></tr>}
             {data.addresses.map((a) => (
               <tr key={a.id}>
                 <th scope="row" className="font-medium break-all">{a.email}</th>
-                <td data-label="Status" className={cn("font-semibold", a.verified ? "text-ok" : "text-muted-foreground")}>{a.verified === null ? "Not checked" : a.verified ? "Verified" : "Waiting"}</td>
+                <td data-label="Status">
+                  <TestBadge test={a.test} />
+                  {a.source === "cloudflare" && a.test.status !== "tested" && <span className="ml-2 text-[13px] text-muted-foreground">{a.verified ? "Verified in Cloudflare" : "Waiting for verification"}</span>}
+                  {a.test.failure && <Failure failure={a.test.failure} />}
+                </td>
                 <td data-label="Used by" className="text-muted-foreground">{a.used_by.length ? a.used_by.join(", ") : "Not used"}</td>
                 <td className="max-sm:col-start-2 max-sm:row-start-1 max-sm:justify-self-end">
-                  {a.source === "added" ? <Button variant="outline" className="size-11 rounded-[10px]" aria-label={`Remove ${a.email}`} onClick={() => setDel(a)}><X /></Button> : <span className="text-[13px] text-muted-foreground">In Cloudflare</span>}
+                  <div className="flex gap-2">
+                    <Button variant="outline" className="h-11 rounded-[10px] px-3.5 font-semibold" disabled={!fromDomain} title={fromDomain ? undefined : "Send a test from a domain first"} onClick={() => setTesting(a)}><Send /> Send test</Button>
+                    {a.source === "added" && <Button variant="outline" className="size-11 rounded-[10px]" aria-label={`Remove ${a.email}`} onClick={() => setDel(a)}><X /></Button>}
+                  </div>
                 </td>
               </tr>
             ))}
           </PanelTable>
         )}
+        {data && data.addresses.length > 0 && !fromDomain && <Row className="text-[13px] text-muted-foreground">An address is tested from a domain that already works. Send a test from a domain above first, to one of these addresses.</Row>}
       </Panel>
 
+      {testing && (
+        <SendTest
+          title={`Send a test to ${testing.email}`}
+          text={`PostSink sends a short email from postsink@${fromDomain} to ${testing.email}. If it is delivered, the address is tested.`}
+          ask={false} addresses={[]} onClose={() => setTesting(null)}
+          run={() => test.mutateAsync(testing.id)}
+        />
+      )}
       <AlertDialog open={!!del} onOpenChange={(o) => !o && setDel(null)}>
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>Remove {del?.email}?</AlertDialogTitle>
             <AlertDialogDescription>
-              {del?.used_by.length ? <>Inboxes <b>{del.used_by.join(", ")}</b> still forward to it. Taking it off this list changes nothing for them. </> : "It leaves this list. Nothing changes in Cloudflare."}
+              {del?.used_by.length ? <>Inboxes <b>{del.used_by.join(", ")}</b> still forward to it. Taking it off this list changes nothing for them, but it has to be tested again if you add it back. </> : "It leaves this list and has to be tested again if you add it back. Nothing changes in Cloudflare."}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter><AlertDialogCancel>Cancel</AlertDialogCancel>

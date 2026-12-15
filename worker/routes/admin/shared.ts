@@ -83,7 +83,7 @@ export async function checkForwarding(c: Context<{ Bindings: Env }>, input: Inbo
   try {
     const p = await forwardingProblem(c.env, input, existing);
     if (!p) return null;
-    return c.json({ ok: false, error: { code: p.code, message: p.message, field: p.field } }, 400);
+    return c.json({ ok: false, error: { code: p.code, message: p.message, field: p.field }, ...(p.missing ? { missing: p.missing } : {}) }, 400);
   } catch (e) {
     return cfError(c, e);
   }

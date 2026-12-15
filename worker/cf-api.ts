@@ -33,7 +33,7 @@ interface Caches {
   link?: { at: number; state: "none" | "connected" | "dead" };
   zones?: { at: number; zones: Zone[] };
   account?: { id: string; name: string | null };
-  domains?: { at: number; domains: SendingDomain[] };
+  domains?: { at: number; domains: CfDomain[] };
 }
 
 /** Per user: one tenant's domains or account must never answer for another. */
@@ -154,7 +154,8 @@ export async function resolveAccount(env: Env): Promise<{ id: string; name: stri
 }
 
 /** A verified destination address of the linked account. */
-export type CfAddress = Omit<DestinationAddress, "used_by" | "source">;
+export type CfAddress = Omit<DestinationAddress, "used_by" | "source" | "test">;
+export type CfDomain = Omit<SendingDomain, "test">;
 
 interface RawAddress {
   id?: string;
@@ -186,7 +187,7 @@ export async function listDestinations(env: Env): Promise<CfAddress[]> {
 }
 
 /** Sending-enabled domains across the zones this token can see. */
-export async function listSendingDomains(env: Env): Promise<SendingDomain[]> {
+export async function listSendingDomains(env: Env): Promise<CfDomain[]> {
   const cache = cacheOf(env);
   if (cache.domains && Date.now() - cache.domains.at < 60_000) return cache.domains.domains;
   const zones = (await listZones(env)).slice(0, 40); // stay well under the 50-subrequest Free-plan cap
@@ -197,7 +198,7 @@ export async function listSendingDomains(env: Env): Promise<SendingDomain[]> {
       ),
     ),
   );
-  const domains: SendingDomain[] = [];
+  const domains: CfDomain[] = [];
   for (const r of results) if (r.status === "fulfilled") domains.push(...r.value);
   domains.sort((a, b) => a.name.localeCompare(b.name));
   cache.domains = { at: Date.now(), domains };
@@ -233,7 +234,12 @@ export async function sendViaCloudflare(env: Env, m: Parameters<SendEmailBinding
     return { messageId: r.result?.message_id ?? "" };
   } catch (e) {
     if (!(e instanceof CfApiError)) throw e;
-    if (e.code === 10208) throw fail("E_RECIPIENT_PLAN_RESTRICTED", e.message);
+    // Cloudflare's own numbers, as the Workers binding names them (developers.cloudflare.com/email-service, REST error codes).
+    const named: Record<number, string> = {
+      10208: "E_RECIPIENT_PLAN_RESTRICTED", 10204: "E_SENDER_DOMAIN_NOT_CONFIGURED", 10203: "E_SENDER_DOMAIN_NOT_CONFIGURED",
+      10206: "E_EMAIL_SENDING_NOT_READY", 10205: "E_RECIPIENT_SUPPRESSED", 10207: "E_ACCOUNT_SUSPENDED",
+    };
+    if (e.code !== undefined && named[e.code]) throw fail(named[e.code], e.message);
     if (e.status === 429) throw fail("E_RATE_LIMIT_EXCEEDED", e.message);
     if (e.status === 401 || e.status === 403) throw fail("E_CF_REFUSED", e.message);
     throw fail(`E_CF_${e.code ?? e.status}`, e.message);

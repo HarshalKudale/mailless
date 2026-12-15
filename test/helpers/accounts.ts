@@ -24,6 +24,7 @@ export function internet(more?: (url: URL, body: string) => Response | undefined
     if (other) return other;
     if (u.host === "api.cloudflare.com") {
       if (u.pathname.endsWith("/zones")) return Response.json({ success: true, result: [{ id: "z", name: "example.com", account: { id: ACCOUNT, name: "A" } }] });
+      if (u.pathname.endsWith("/email/sending/subdomains")) return Response.json({ success: true, result: [{ name: "example.com", enabled: true }] });
       if (u.pathname.endsWith("/email/sending/send")) return Response.json({ success: true, result: { message_id: "cf-rest-1", delivered: ["x"] } });
       return Response.json({ success: true, result: [] });
     }

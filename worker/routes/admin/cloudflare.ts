@@ -7,6 +7,7 @@ import { ownedBy } from "../../inboxes";
 import { isEmail } from "../../filters";
 import * as cfApi from "../../cf-api";
 import * as setup from "../../sender-setup";
+import { hit } from "../../ratelimit";
 import { err, cfError } from "./shared";
 
 export const cloudflare = new Hono<{ Bindings: Env }>();
@@ -37,6 +38,30 @@ cloudflare.post("/cloudflare/domains", async (c) => {
 cloudflare.post("/cloudflare/domains/:name/check", async (c) => {
   try {
     return c.json({ ok: true, domain: await setup.recheckDomain(c.env, c.req.param("name")) });
+  } catch (e) {
+    return failure(c, e);
+  }
+});
+
+/** Tests send real email, so they are rationed. */
+async function tooManyTests(c: Parameters<typeof err>[0] & { env: Env }) {
+  const { count } = await hit(c.env, `relaytest:${c.env.TENANT ?? "own"}`, 60, 6);
+  return count > 6 ? err(c, 429, "too_many_tests", "That's a lot of test emails. Wait a minute, then try again.") : null;
+}
+
+/** Sends a test from this domain to an address, and says what happened. A failed test is an answer, not an error. */
+cloudflare.post("/cloudflare/domains/:name/test", async (c) => {
+  const body = (await c.req.json().catch(() => null)) as { email?: unknown } | null;
+  try {
+    return (await tooManyTests(c)) ?? c.json({ ok: true, ...(await setup.testDomain(c.env, c.req.param("name"), typeof body?.email === "string" ? body.email : "")) });
+  } catch (e) {
+    return failure(c, e);
+  }
+});
+
+cloudflare.post("/cloudflare/destinations/:id/test", async (c) => {
+  try {
+    return (await tooManyTests(c)) ?? c.json({ ok: true, ...(await setup.testAddressDelivery(c.env, decodeURIComponent(c.req.param("id")))) });
   } catch (e) {
     return failure(c, e);
   }

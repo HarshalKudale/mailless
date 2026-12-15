@@ -1,6 +1,5 @@
 import { ExternalLink } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { SenderSetupRow } from "@/components/cloudflare-prereqs";
 import { ConfigureProvider } from "@/components/configure-provider";
 import { SenderSection, type Draft } from "@/components/inbox-form";
 import { choiceTile } from "@/components/settings-panel";
@@ -49,7 +48,7 @@ export function SenderFields({ d, set }: { d: Draft; set: (patch: Partial<Draft>
       {!connected ? <ConfigureProvider provider={provider} /> : (
         <>
           <SenderSection d={d} set={set} />
-          {provider === "cloudflare" ? <SenderSetupRow domain={d.sender_domain} /> : <ResendDomainNote domain={d.sender_domain} />}
+          {provider === "resend" && <ResendDomainNote domain={d.sender_domain} />}
         </>
       )}
     </div>

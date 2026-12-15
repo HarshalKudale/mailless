@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { addAddress, addDomain, checkDns, cloudflareConfigured, listAddresses, listDomains, recheckDomain, removeAddress, removeDomain, SetupError } from "../worker/sender-setup";
+import { addAddress, addDomain, checkDns, classifyFailure, cloudflareConfigured, listAddresses, listDomains, recheckDomain, removeAddress, removeDomain, SetupError, testAddressDelivery, testDomain, testedDomains, untestedAddresses } from "../worker/sender-setup";
 import { bustCaches } from "../worker/cf-api";
 import { migrate } from "../worker/schema";
 import type { Env } from "../worker/env";
@@ -7,27 +7,41 @@ import { sqliteD1 } from "./helpers/d1";
 
 /** DNS, as DNS-over-HTTPS answers it: TXT records by name. A name that isn't listed has none; `down` makes every lookup fail. */
 let dns: Record<string, string[]>;
+/** Name servers by name; a name that isn't listed has none (a subdomain answers nothing, and its parent does). */
+let ns: Record<string, string[]>;
 let down: boolean;
 let asked: string[];
 beforeEach(() => {
   bustCaches();
   dns = {};
+  ns = {};
   down = false;
   asked = [];
   vi.stubGlobal("fetch", async (input: string | URL) => {
     const u = new URL(String(input));
     asked.push(u.searchParams.get("name") ?? u.href);
     if (down) return new Response("no", { status: 503 });
-    const records = dns[u.searchParams.get("name") ?? ""] ?? [];
-    return Response.json({ Status: 0, Answer: records.map((data) => ({ type: 16, data: `"${data}"` })) });
+    const name = u.searchParams.get("name") ?? "";
+    if (u.searchParams.get("type") === "NS") return Response.json({ Status: 0, Answer: (ns[name] ?? []).map((data) => ({ type: 2, data })) });
+    return Response.json({ Status: 0, Answer: (dns[name] ?? []).map((data) => ({ type: 16, data: `"${data}"` })) });
   });
 });
 afterEach(() => vi.unstubAllGlobals());
 
+/** The Worker's `send_email` binding: what it is given, and what it says (a Cloudflare error code, or nothing). */
+let sent: { to: string[]; from: { email: string; name: string } | string }[];
+let refuse: string | null;
 async function env(extra: Partial<Env> = {}): Promise<Env> {
   const { d1 } = sqliteD1();
   await migrate(d1);
-  return { DB: d1, ...extra } as unknown as Env;
+  sent = [];
+  refuse = null;
+  const EMAIL = { send: async (m: { to: string[]; from: { email: string; name: string } | string }) => {
+    sent.push(m);
+    if (refuse) throw Object.assign(new Error(`Cloudflare said ${refuse}`), { code: refuse });
+    return { messageId: "m-1" };
+  } };
+  return { DB: d1, EMAIL, ...extra } as unknown as Env;
 }
 
 const GOOD = { "example.com": ["v=spf1 include:_spf.mx.cloudflare.net ~all"], "cf2024-1._domainkey.example.com": ["v=DKIM1; h=sha256; k=rsa; p=MIIB"] };
@@ -159,7 +173,7 @@ describe("with a linked account", () => {
   it("reads the domains from the account, and they can't be written down here", async () => {
     cloudflare();
     const e = await linked();
-    expect((await listDomains(e)).domains).toEqual([{ name: "example.com", zone: "example.com", source: "cloudflare", enabled: true }]);
+    expect((await listDomains(e)).domains).toEqual([{ name: "example.com", zone: "example.com", source: "cloudflare", enabled: true, test: { status: "pending", at: null } }]);
     await expect(addDomain(e, "other.com")).rejects.toMatchObject({ code: "managed_in_cloudflare", status: 409 });
   });
 
@@ -181,6 +195,127 @@ describe("with a linked account", () => {
     expect((await listDomains(e)).domains).toEqual([]);
     expect(await listAddresses(e)).toEqual([]);
     expect(f).not.toHaveBeenCalled();
+  });
+});
+
+describe("sending a test", () => {
+  const CF = ["ada.ns.cloudflare.com", "bob.ns.cloudflare.com"];
+
+  it("sends from the domain to the address, and when it goes through both are tested", async () => {
+    const e = await env();
+    await addDomain(e, "example.com");
+    expect((await listDomains(e)).domains[0].test).toEqual({ status: "pending", at: null });
+    expect(await testDomain(e, "Example.com", "Me@Gmail.com")).toEqual({ tested: true });
+    expect(sent).toEqual([expect.objectContaining({ to: ["me@gmail.com"], from: { email: "postsink@example.com", name: "PostSink" } })]);
+    expect((await listDomains(e)).domains[0].test.status).toBe("tested");
+    expect(await listAddresses(e)).toEqual([expect.objectContaining({ email: "me@gmail.com", test: expect.objectContaining({ status: "tested" }) })]); // added for the test
+    expect(await testedDomains(e)).toEqual(["example.com"]);
+    expect(await untestedAddresses(e, ["me@gmail.com", "other@gmail.com"])).toEqual(["other@gmail.com"]);
+  });
+
+  it("tests another address from a domain that works, and won't without one", async () => {
+    const e = await env();
+    await addDomain(e, "example.com");
+    await addAddress(e, "second@gmail.com");
+    await expect(testAddressDelivery(e, "second@gmail.com")).rejects.toMatchObject({ code: "no_tested_domain", status: 409 });
+    expect(sent).toHaveLength(0);
+    await testDomain(e, "example.com", "me@gmail.com");
+    expect(await testAddressDelivery(e, "second@gmail.com")).toEqual({ tested: true });
+    expect(sent.at(-1)).toMatchObject({ to: ["second@gmail.com"], from: { email: "postsink@example.com" } });
+    expect((await listAddresses(e)).map((a) => `${a.email}:${a.test.status}`)).toEqual(["second@gmail.com:tested", "me@gmail.com:tested"]);
+    await expect(testAddressDelivery(e, "nobody@gmail.com")).rejects.toMatchObject({ code: "not_found" });
+  });
+
+  it("an unverified address on Workers Free is the address's problem, with a link to verify it", async () => {
+    const e = await env();
+    await addDomain(e, "example.com");
+    refuse = "E_RECIPIENT_PLAN_RESTRICTED";
+    const r = await testDomain(e, "example.com", "me@gmail.com");
+    expect(r).toMatchObject({ tested: false, failure: { kind: "email_unverified", link: "verify_email" } });
+    expect(r.failure!.message).toMatch(/me@gmail.com isn't a verified address/);
+    expect((await listDomains(e)).domains[0].test.status).toBe("pending");
+    expect((await listAddresses(e))[0].test).toMatchObject({ status: "pending", failure: { kind: "email_unverified" } });
+    refuse = null; // verified in Cloudflare since: the next test settles it
+    expect(await testAddressDelivery(e, "me@gmail.com").catch((x) => x.code)).toBe("no_tested_domain");
+    expect(await testDomain(e, "example.com", "me@gmail.com")).toEqual({ tested: true });
+    expect((await listAddresses(e))[0].test).toMatchObject({ status: "tested" });
+  });
+
+  it("a domain that isn't on Cloudflare's name servers isn't yours: not owned, with nothing to onboard", async () => {
+    const e = await env();
+    await addDomain(e, "notmine.org");
+    ns = { "notmine.org": ["ns1.someregistrar.net"] };
+    refuse = "E_SENDER_DOMAIN_NOT_AVAILABLE";
+    const r = await testDomain(e, "notmine.org", "me@gmail.com");
+    expect(r).toMatchObject({ tested: false, failure: { kind: "not_owned", link: null } });
+    expect(r.failure!.message).toMatch(/isn't on Cloudflare/);
+    expect((await listDomains(e)).domains[0].test).toMatchObject({ status: "pending", failure: { kind: "not_owned" } });
+  });
+
+  it("a domain on Cloudflare that it refuses is not onboarded, with a link to Email Sending", async () => {
+    const e = await env();
+    await addDomain(e, "example.com");
+    ns = { "example.com": CF };
+    refuse = "E_SENDER_DOMAIN_NOT_AVAILABLE";
+    const r = await testDomain(e, "example.com", "me@gmail.com");
+    expect(r).toMatchObject({ tested: false, failure: { kind: "not_onboarded", link: "onboard" } });
+    expect(r.failure!.message).toMatch(/different Cloudflare account/);
+    expect((await listAddresses(e))[0].test.status).toBe("pending"); // the address wasn't at fault
+  });
+
+  it("finds a subdomain's name servers on the domain above it", async () => {
+    const e = await env();
+    await addDomain(e, "mail.shop.example.com");
+    ns = { "example.com": CF }; // nothing at mail.shop.example.com or shop.example.com
+    refuse = "E_SENDER_DOMAIN_NOT_CONFIGURED";
+    expect((await testDomain(e, "mail.shop.example.com", "me@gmail.com")).failure).toMatchObject({ kind: "not_onboarded", link: "onboard" });
+    ns = {};
+    expect((await testDomain(e, "mail.shop.example.com", "me@gmail.com")).failure).toMatchObject({ kind: "not_owned" });
+  });
+
+  it("when DNS can't be asked it says not onboarded rather than guessing it isn't yours", async () => {
+    const e = await env();
+    await addDomain(e, "example.com");
+    down = true;
+    refuse = "E_SENDER_DOMAIN_NOT_AVAILABLE";
+    expect((await testDomain(e, "example.com", "me@gmail.com")).failure).toMatchObject({ kind: "not_onboarded" });
+  });
+
+  it("says when onboarding isn't finished, and passes other errors on as they are", async () => {
+    const e = await env();
+    await addDomain(e, "example.com");
+    refuse = "E_EMAIL_SENDING_NOT_READY";
+    expect((await testDomain(e, "example.com", "me@gmail.com")).failure).toMatchObject({ kind: "not_ready", link: "onboard" });
+    refuse = "E_DAILY_LIMIT_EXCEEDED";
+    expect((await testDomain(e, "example.com", "me@gmail.com")).failure).toMatchObject({ kind: "limit" });
+    refuse = "E_SOMETHING_NEW";
+    expect((await testDomain(e, "example.com", "me@gmail.com")).failure).toMatchObject({ kind: "other", message: "Cloudflare said E_SOMETHING_NEW" });
+  });
+
+  it("with a linked account the domain is already the account's, so a refusal is only ever not onboarded", async () => {
+    const e = await env({ TENANT: "alice" } as Partial<Env>);
+    expect(await classifyFailure(e, "E_SENDER_DOMAIN_NOT_AVAILABLE", "x", "example.com", "me@gmail.com")).toMatchObject({ kind: "not_onboarded", link: "onboard" });
+    expect(asked).toEqual([]); // no name-server lookup
+  });
+
+  it("refuses to test what isn't listed or an address that isn't one", async () => {
+    const e = await env();
+    await addDomain(e, "example.com");
+    await expect(testDomain(e, "other.com", "me@gmail.com")).rejects.toMatchObject({ code: "not_found" });
+    await expect(testDomain(e, "example.com", "not an address")).rejects.toMatchObject({ code: "invalid_email" });
+    expect(sent).toHaveLength(0);
+  });
+
+  it("forgets a test when the domain or address is removed", async () => {
+    const e = await env();
+    await addDomain(e, "example.com");
+    await testDomain(e, "example.com", "me@gmail.com");
+    await removeDomain(e, "example.com");
+    await removeAddress(e, "me@gmail.com");
+    await addDomain(e, "example.com");
+    await addAddress(e, "me@gmail.com");
+    expect((await listDomains(e)).domains[0].test.status).toBe("pending");
+    expect((await listAddresses(e))[0].test.status).toBe("pending");
   });
 });
 

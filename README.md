@@ -212,8 +212,13 @@ Add it per inbox, under *Inbox settings → Relays → Add relay → Email*. Cho
 Mail goes out through this Worker's own `send_email` binding, so there is no token to create and nothing to connect. You write down what you use, and Cloudflare itself refuses anything it shouldn't send.
 
 1. **Domains** (*Account settings → Cloudflare Worker*). Add the domain you send from, such as `example.com`. PostSink looks at its DNS (the SPF record with `include:_spf.mx.cloudflare.net`, and the `cf2024-1._domainkey` DKIM record that Cloudflare adds when you onboard the domain under *Email Sending*) and shows what is missing; **Check again** looks once more. The domain is kept whatever the answer, and PostSink never asks whether you own it: if you don't, Cloudflare refuses the first send and the failed copy says so.
-2. **Emails.** Add the addresses copies go to. They aren't checked either. On Workers Free, Cloudflare only sends to addresses verified in its dashboard (*Email Routing → Destination addresses*), so a copy to any other fails with a message saying that. On Workers Paid any address works. PostSink doesn't ask which plan you're on; the first send finds out.
-3. **From:** in *Inbox settings → Relays → Email sender*, pick one of your domains and a sender name (`contact@example.com`). The domain must be onboarded for *Email Sending* in the Cloudflare account this Worker runs in, and a `workers.dev` address can't be a sender.
+2. **Emails.** Add the addresses copies go to. They aren't checked when you add them.
+3. **Send a test.** Every domain and every address starts as *Pending*, and an inbox can only use one that has had a test email delivered. **Send test** on a domain sends a short email from `postsink@your-domain` to an address you pick (one from the list, or a new one, which is added); if it is delivered, both are *Tested*. **Send test** on another address then sends to it from a domain that already works. A test that fails says what to do, and shows a button to the right page in Cloudflare:
+   - **Not on Cloudflare:** the domain's name servers aren't Cloudflare's, so it can't be one of your domains here. Add it to your Cloudflare account first.
+   - **Not onboarded:** the domain is on Cloudflare, but Email Sending isn't set up for it in the account this Worker runs in (or it is in a different Cloudflare account). The button opens *Email Sending* to onboard it.
+   - **Address not verified:** on Workers Free, Cloudflare only sends to verified addresses. The button opens *Email Routing → Destination addresses*. PostSink doesn't ask which plan you're on; the test finds out.
+4. **From:** in *Inbox settings → Relays → Email sender*, choose a tested domain and a sender name (`contact@example.com`). It is shown whether or not an email relay exists yet. Only tested domains are listed, and a `workers.dev` address can't be a sender.
+5. **To:** *Add relay → Email* lists the addresses that have had a test delivered. A new relay receives nothing until a relay rule (the inbox's **Rules** tab) sends messages to it.
 
 #### With Resend
 
