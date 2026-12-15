@@ -12,9 +12,8 @@ export function scopedEnv(env: Env, accountId: string): Env {
   const scoped: Env = {
     ...env,
     TENANT: accountId,
-    CF_API_TOKEN: undefined,
-    CF_ACCOUNT_ID: undefined,
     RESEND_API_KEY: undefined,
+    RESEND_API_URL: undefined,
     DEFAULT_RETENTION_DAYS: undefined,
   };
   const email: SendEmailBinding = { send: (message) => sendViaCloudflare(scoped, message) };

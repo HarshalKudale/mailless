@@ -30,7 +30,6 @@ export interface Env {
   RELAY_QUEUE?: { send(body: unknown, opts?: { delaySeconds?: number }): Promise<void> };
 
   // Secrets
-  CF_API_TOKEN?: string;
   /** Optional: a second dashboard password, beside the one saved from the dashboard (auth.ts). */
   ADMIN_PASSWORD?: string;
   /**
@@ -43,6 +42,8 @@ export interface Env {
   MASTER_KEY_PREVIOUS?: string;
   /** Optional: use this Resend API key instead of connecting one from the dashboard. */
   RESEND_API_KEY?: string;
+  /** Optional: the address of a server that answers like Resend, for the key above. Without it the key goes to Resend. */
+  RESEND_API_URL?: string;
   /** Optional: the JSON key of a Firebase service account, which sends the phone app its notifications (push.ts). */
   FCM_SERVICE_ACCOUNT?: string;
   /** Optional: `{"apiKey", "appId", "messagingSenderId", "projectId"}` of that project's Android app. The phone app starts Firebase with it, so it needs no build of your own (fcm.ts). */
@@ -56,11 +57,8 @@ export interface Env {
   // Vars
   ACCESS_TEAM_DOMAIN?: string;
   ACCESS_AUD?: string;
-  CF_ACCOUNT_ID?: string;
   /** Only for local development and tests: point the Cloudflare API client at a fake. Leave unset in production. */
   CF_API_BASE?: string;
-  /** Only for local development and tests: point the Resend client at a fake. Leave unset in production. */
-  RESEND_API_BASE?: string;
   /** Only for local development and tests: send chat / push notifications to a fake. Leave unset in production. */
   NOTIFY_API_BASE?: string;
   DEFAULT_RETENTION_DAYS?: string;

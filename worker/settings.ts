@@ -1,5 +1,4 @@
 import type { Env } from "./env";
-import type { WorkersPlanSetting } from "../shared/types";
 
 /** Instance-level key/value settings stored in D1 (`settings` table). */
 export async function getSetting(env: Env, key: string): Promise<string | null> {
@@ -37,15 +36,3 @@ export async function setDefaultRetention(env: Env, days: number): Promise<void>
 /** Self-hosted: whether large messages go to the bound R2 bucket. */
 export const getUseR2 = async (env: Env): Promise<boolean> => (await getSetting(env, settingKey(env, "use_r2"))) === "1";
 export const setUseR2 = (env: Env, on: boolean): Promise<void> => setSetting(env, settingKey(env, "use_r2"), on ? "1" : "0");
-
-const PLAN_KEY = "workers_plan";
-
-/** `auto` (the default) follows what Cloudflare reports for the connected token; `free` / `paid` override it. */
-export async function getWorkersPlanSetting(env: Env): Promise<WorkersPlanSetting> {
-  const v = await getSetting(env, settingKey(env, PLAN_KEY));
-  return v === "free" || v === "paid" ? v : "auto";
-}
-
-export async function setWorkersPlanSetting(env: Env, plan: WorkersPlanSetting): Promise<void> {
-  await setSetting(env, settingKey(env, PLAN_KEY), plan);
-}

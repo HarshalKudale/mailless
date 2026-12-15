@@ -13,7 +13,7 @@ import type { Env } from "../worker/env";
 import type { Extension, Happened } from "../worker/extension";
 import { sqliteD1 } from "./helpers/d1";
 import { bigText, fakeR2 } from "./helpers/r2";
-import { ACCOUNT, ALICE_RESEND, ALICE_TOKEN, OPERATOR, ORIGIN, client, expectNoReach, inboxFor, internet, twoAccounts, type Someone } from "./helpers/accounts";
+import { ACCOUNT, ALICE_RESEND, OPERATOR, ORIGIN, client, expectNoReach, inboxFor, internet, twoAccounts, type Someone } from "./helpers/accounts";
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -59,7 +59,7 @@ async function accounts(extra: Partial<Env> = {}) {
   const operatorEmail = vi.fn(async () => ({ messageId: "operator" }));
   const env = {
     DB: d1, EXTENSION: ext.extension, EMAIL: { send: operatorEmail },
-    CF_API_TOKEN: OPERATOR.token, RESEND_API_KEY: OPERATOR.resend, CF_ACCOUNT_ID: "f".repeat(32),
+    RESEND_API_KEY: OPERATOR.resend,
     ...extra,
   } as unknown as Env;
   const app = createApp(ext.extension);
@@ -131,17 +131,23 @@ describe("email goes out only through the owner's own connection", () => {
   const relay = (provider: "cloudflare" | "resend") => ({ forward_enabled: true, forward_provider: provider, forward_to: ["me@example.com"], sender_email: "hello@example.com" });
   type W = Awaited<ReturnType<typeof accounts>>;
   const sends = (w: W, path: string) => w.net.calls.filter((c) => c.url.endsWith(path));
+  /** What an inbox needs before it may send: its domain and address have each had a test delivered. */
+  const tested = async (w: W, who: Someone) => {
+    const r = await who.api("/cloudflare/domains/example.com/test", "POST", { email: "me@example.com" });
+    expect(r.body, r.text).toMatchObject({ ok: true, tested: true });
+    w.net.calls.length = 0;
+  };
 
-  it("Cloudflare: the REST API with the account's token, never the Worker's binding", async () => {
+  it("Cloudflare: the REST API with the account's linked token, never the Worker's binding", async () => {
     const w = await accounts();
     const alice = w.user("alice-id");
-    expect((await alice.api("/cloudflare/token", "PUT", { token: ALICE_TOKEN })).status).toBe(200);
-    await alice.api("/settings", "PUT", { workers_plan: "paid" });
+    w.linked.set("alice-id", "connected");
+    await tested(w, alice);
     const inbox = await inboxFor(alice, relay("cloudflare"));
     await w.send(inbox.slug, inbox.key, { name: "Ada", message: "hi" });
     const [sent] = sends(w, "/email/sending/send");
     expect(sent.url).toContain(`/accounts/${ACCOUNT}/`);
-    expect(sent.auth).toBe(`Bearer ${ALICE_TOKEN}`);
+    expect(sent.auth).toBe("Bearer linked-alice-id");
     expect(JSON.parse(sent.body)).toMatchObject({ to: ["me@example.com"], from: { address: "hello@example.com", name: "Hooks" } });
     expect(w.operatorEmail).not.toHaveBeenCalled();
     expect(w.raw.prepare("SELECT state FROM relay_jobs").get()).toEqual({ state: "sent" });
@@ -151,17 +157,17 @@ describe("email goes out only through the owner's own connection", () => {
     const w = await accounts();
     const alice = w.user("alice-id");
     w.linked.set("alice-id", "connected");
-    await alice.api("/settings", "PUT", { workers_plan: "paid" });
-    expect((await alice.api("/instance")).body.instance.cloudflare).toMatchObject({ oauth_available: true, token_configured: true, token_source: "oauth" });
+    expect((await alice.api("/instance")).body.instance.cloudflare).toMatchObject({ mode: "oauth", oauth_available: true, configured: true });
+    await tested(w, alice);
     const inbox = await inboxFor(alice, relay("cloudflare"));
     await w.send(inbox.slug, inbox.key, { message: "hi" });
     expect(sends(w, "/email/sending/send")[0].auth).toBe("Bearer linked-alice-id");
 
     w.linked.set("alice-id", "dead");
     bustCaches();
-    expect((await alice.api("/instance")).body.instance.cloudflare).toMatchObject({ token_configured: false, token_unreadable: true });
+    expect((await alice.api("/instance")).body.instance.cloudflare).toMatchObject({ configured: false, unreadable: true });
 
-    expect((await alice.api("/cloudflare/token", "DELETE")).status).toBe(200);
+    expect((await alice.api("/cloudflare/connection", "DELETE")).status).toBe(200);
     expect(w.linked.size).toBe(0);
   });
 
@@ -191,6 +197,52 @@ describe("email goes out only through the owner's own connection", () => {
     w.net.calls.length = 0;
     expect(await sweepRelays(w.env)).toBe(1);
     expect(sends(w, "/emails").map((c) => c.auth)).toEqual([`Bearer ${ALICE_RESEND}`]);
+  });
+
+  it("an inbox can't send through a domain or to an address that hasn't had a test delivered", async () => {
+    const w = await accounts();
+    const alice = w.user("alice-id");
+    w.linked.set("alice-id", "connected");
+    const inbox = await inboxFor(alice);
+    const untested = await alice.api(`/inboxes/${inbox.id}`, "PATCH", relay("cloudflare"));
+    expect([untested.status, untested.body.error.code]).toEqual([400, "sender_untested"]);
+    // Testing the domain to an address tests both, and then the inbox may use them.
+    await tested(w, alice);
+    expect((await alice.api(`/inboxes/${inbox.id}`, "PATCH", relay("cloudflare"))).status).toBe(200);
+    const other = await alice.api(`/inboxes/${inbox.id}`, "PATCH", { ...relay("cloudflare"), forward_to: ["me@example.com", "new@example.com"] });
+    expect(other.body).toMatchObject({ error: { code: "recipient_untested" }, missing: ["new@example.com"] });
+    // Bob has tested nothing, whatever Alice has.
+    w.linked.set("bob-id", "connected");
+    const bobs = await inboxFor(w.user("bob-id"));
+    expect((await w.user("bob-id").api(`/inboxes/${bobs.id}`, "PATCH", relay("cloudflare"))).body.error.code).toBe("sender_untested");
+  });
+
+  it("tests send real email, so only a few go out a minute", async () => {
+    const w = await accounts();
+    const alice = w.user("alice-id");
+    w.linked.set("alice-id", "connected");
+    const codes: number[] = [];
+    for (let i = 0; i < 8; i++) codes.push((await alice.api("/cloudflare/domains/example.com/test", "POST", { email: "me@example.com" })).status);
+    expect(codes).toEqual([200, 200, 200, 200, 200, 200, 429, 429]);
+    expect(w.net.calls.filter((c) => c.url.endsWith("/email/sending/send"))).toHaveLength(6);
+  });
+
+  it("an account may use a Resend-compatible server by its public address, and sends there with its own key", async () => {
+    const w = await accounts();
+    const net = internet((u) => (u.host === "mail.example.org" ? Response.json(u.pathname.endsWith("/emails") ? { id: "ob-1" } : { data: [] }) : undefined));
+    const alice = w.user("alice-id");
+    for (const url of ["http://mail.example.org", "https://192.168.1.5", "https://localhost", "https://intranet"]) {
+      const r = await alice.api("/resend/key", "PUT", { key: "ob_" + "k".repeat(30), url });
+      expect([r.status, r.body.error.code], url).toEqual([400, "invalid_url"]);
+    }
+    expect((await alice.api("/resend/key", "PUT", { key: "ob_" + "k".repeat(30), url: "https://mail.example.org" })).status).toBe(200);
+    expect((await alice.api("/instance")).body.instance.resend).toMatchObject({ configured: true, url: "https://mail.example.org" });
+    expect((await w.user("bob-id").api("/instance")).body.instance.resend).toMatchObject({ configured: false, url: null }); // not Bob's
+    const inbox = await inboxFor(alice, relay("resend"));
+    await w.send(inbox.slug, inbox.key, { message: "hi" });
+    const sent = net.calls.filter((c) => c.url === "https://mail.example.org/emails");
+    expect(sent.map((c) => c.auth)).toEqual(["Bearer ob_" + "k".repeat(30)]);
+    expect(net.calls.some((c) => c.url.startsWith("https://api.resend.com"))).toBe(false);
   });
 });
 
@@ -400,10 +452,10 @@ describe("what an extension's plans leave out, and where it puts bodies", () => 
 describe("an extension's own pieces", () => {
   it("routes under the dashboard API are behind sign-in, and run as the account", async () => {
     const { extension } = standIn();
-    extension.routes = (app) => app.get("/api/admin/mine", (c) => c.json({ tenant: c.env.TENANT, operator: c.env.CF_API_TOKEN ?? null }));
+    extension.routes = (app) => app.get("/api/admin/mine", (c) => c.json({ tenant: c.env.TENANT, operator: c.env.RESEND_API_KEY ?? null }));
     const { d1 } = sqliteD1();
     await migrate(d1);
-    const { as } = client(createApp(extension), { DB: d1, EXTENSION: extension, CF_API_TOKEN: OPERATOR.token } as unknown as Env);
+    const { as } = client(createApp(extension), { DB: d1, EXTENSION: extension, RESEND_API_KEY: OPERATOR.resend } as unknown as Env);
     expect((await as("")("/mine")).status).toBe(401);
     expect((await as("who=alice-id")("/mine")).body).toEqual({ tenant: "alice-id", operator: null });
   });

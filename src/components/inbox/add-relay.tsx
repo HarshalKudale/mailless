@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { Link } from "react-router-dom";
 import { Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -8,7 +9,7 @@ import { ConfigureProvider } from "@/components/configure-provider";
 import { Drawer, drawerActions } from "@/components/inbox/drawer";
 import { SenderFields } from "@/components/inbox/sender-fields";
 import { inboxToDraft, senderEmail } from "@/components/inbox-form";
-import { api, ApiError, MAIL_KEYS, useApiMutation, useInstance } from "@/lib/api";
+import { api, ApiError, MAIL_KEYS, useApiMutation, useDestinations, useInstance } from "@/lib/api";
 import { useUiExtension } from "@/lib/extension";
 import { cn } from "@/lib/utils";
 import type { DestinationType, Inbox } from "@shared/types";
@@ -28,7 +29,6 @@ export function AddRelay({ inbox, emails, destinations, onClose }: { inbox: Inbo
   const refused = useInstance().data?.instance.refused ?? {};
   const note = useUiExtension()?.paidNote ?? "Not on your plan";
   const [type, setType] = useState<Type>("email");
-  const [mode, setMode] = useState<"all" | "rule_only">("all");
   const [cfg, setCfg] = useState<Record<string, string>>({});
   const [name, setName] = useState("");
   const [sender, setSender] = useState(() => inboxToDraft(inbox));
@@ -36,9 +36,12 @@ export function AddRelay({ inbox, emails, destinations, onClose }: { inbox: Inbo
 
   const keys = [["inbox", inbox.id], ["destinations"], ...MAIL_KEYS];
   const create = useApiMutation(() => type === "email"
-    ? api(`/inboxes/${inbox.id}/addresses`, { method: "POST", body: { address: cfg.address, mode, ...(inbox.sender_email ? {} : { sender_email: senderEmail(sender), forward_provider: sender.forward_provider }) } })
-    : api(`/inboxes/${inbox.id}/destinations`, { method: "POST", body: { type, name, mode, config: cfg } }), keys);
-  const verify = useApiMutation((email: string) => api("/cloudflare/destinations", { method: "POST", body: { email } }), [["destinations"]]);
+    ? api(`/inboxes/${inbox.id}/addresses`, { method: "POST", body: { address: cfg.address, mode: "rule_only", ...(inbox.sender_email ? {} : { sender_email: senderEmail(sender), forward_provider: sender.forward_provider }) } })
+    : api(`/inboxes/${inbox.id}/destinations`, { method: "POST", body: { type, name, mode: "rule_only", config: cfg } }), keys);
+  // Through Cloudflare an address has to have had a test delivered; Resend sends to any address.
+  const provider = inbox.sender_email ? inbox.forward_provider : sender.forward_provider;
+  const { data: known } = useDestinations();
+  const tested = (known?.addresses ?? []).filter((a) => a.test.status === "tested").map((a) => a.email);
 
   const set = (k: string, v: string) => { setCfg((c) => ({ ...c, [k]: v })); setProblem(null); };
   const full = type === "email" ? emails >= 10 : destinations >= 5;
@@ -87,7 +90,22 @@ export function AddRelay({ inbox, emails, destinations, onClose }: { inbox: Inbo
         </div>
         {why && <p className="-mt-3 text-[13px] text-muted-foreground">{why}</p>}
 
-        {type === "email" && text("address", "Send to", { type: "email", placeholder: "you@example.com" }, "On the Workers Free plan, Cloudflare only sends to addresses that have confirmed a link.")}
+        {type === "email" && provider === "resend" && text("address", "Send to", { type: "email", placeholder: "you@example.com" })}
+        {type === "email" && provider !== "resend" && (
+          <div className="flex flex-col gap-2">
+            <span className="font-medium">Send to</span>
+            {tested.length > 0 ? (
+              <div className="flex flex-wrap gap-2" role="group" aria-label="Send to">
+                {tested.map((a) => (
+                  <button key={a} type="button" aria-pressed={cfg.address === a} disabled={inbox.forward_to.includes(a)} onClick={() => set("address", a)} className={cn(choiceTile(cfg.address === a), "px-3.5 py-2.5 break-all disabled:cursor-default disabled:opacity-45")}>{a}</button>
+                ))}
+              </div>
+            ) : (
+              <p className="text-[13px] text-muted-foreground">No address has had a test delivered yet.</p>
+            )}
+            <span className="text-[13px] text-muted-foreground">Only addresses that have had a test email delivered are listed. <Link className="underline underline-offset-2" to="/settings?tab=cloudflare">Add or test one in Account settings</Link>.</span>
+          </div>
+        )}
         {(type === "discord" || type === "slack") && text("url", type === "discord" ? "Webhook URL" : "Incoming webhook URL",
           { type: "password", placeholder: type === "discord" ? "https://discord.com/api/webhooks/…" : "https://hooks.slack.com/services/…" }, "Stored encrypted and never shown again.")}
         {type === "webhook" && <>
@@ -117,26 +135,12 @@ export function AddRelay({ inbox, emails, destinations, onClose }: { inbox: Inbo
           </div>
         )}
 
-        <div className="flex flex-col gap-2.5">
-          <h3 className="font-semibold">What it receives</h3>
-          <div className="grid gap-2.5 sm:grid-cols-2">
-            {([["all", "Every message", "Unless a rule holds it back."], ["rule_only", "Only by rule", "Nothing until a rule sends to it."]] as const).map(([v, title, hint]) => (
-              <button key={v} type="button" aria-pressed={mode === v} onClick={() => setMode(v)} className={cn(choiceTile(mode === v), "px-3.5 py-3")}>
-                <span className="block font-semibold">{title}</span><span className="text-[13px] text-muted-foreground">{hint}</span>
-              </button>
-            ))}
-          </div>
-        </div>
+        <p className="text-[13px] text-muted-foreground">A new relay receives nothing until a relay rule sends messages to it. Add one under <Link className="underline underline-offset-2" to={`?tab=rules`} onClick={onClose}>Rules</Link>.</p>
 
         {full && <p className="text-[13px] text-muted-foreground">{type === "email" ? "10 addresses is the most per inbox." : "5 chat, push and webhook relays is the most per inbox."}</p>}
         {shown && <p className="text-[13px] text-destructive" role="alert">{shown.message}</p>}
-        {problem?.code === "unverified_recipient" && (
-          <Button type="button" variant="outline" className={cn(settingsButton, "self-start")} disabled={verify.isPending}
-            onClick={async () => { try { await verify.mutateAsync(cfg.address.trim().toLowerCase()); toast.success("Verification link sent", { description: "Open it, then press “Add relay” again." }); } catch (e) { toast.error((e as Error).message); } }}>
-            {verify.isPending && <Loader2 className="animate-spin" />}Send the verification link
-          </Button>
-        )}
         {(problem?.code === "forwarding_needs_cloudflare" || problem?.code === "forwarding_needs_resend") && <ConfigureProvider provider={problem.code === "forwarding_needs_resend" ? "resend" : "cloudflare"} />}
+        {(problem?.code === "sender_untested" || problem?.code === "recipient_untested") && <Button asChild variant="outline" className={cn(settingsButton, "self-start")}><Link to="/settings?tab=cloudflare">Open Account settings to send a test</Link></Button>}
       </form>
     </Drawer>
   );

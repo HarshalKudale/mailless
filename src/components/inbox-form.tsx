@@ -1,4 +1,6 @@
 import { useState } from "react";
+import { Link } from "react-router-dom";
+import { Button } from "@/components/ui/button";
 import { Globe, KeyRound, Loader2 } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
@@ -100,21 +102,21 @@ function useSenderDomains(provider: ForwardProvider) {
   if (provider === "resend") {
     const verified = rs.data?.domains.filter((x) => x.verified).map((x) => x.name) ?? [];
     const others = rs.data?.domains.filter((x) => !x.verified).map((x) => x.name) ?? [];
-    return { isLoading: rs.isLoading, ready: verified, others, readableList: !!rs.data?.configured && !!rs.data.domains_readable, readyLabel: "Verified in Resend", othersLabel: "Not verified yet" };
+    return { isLoading: rs.isLoading, ready: verified, others, readableList: !!rs.data?.configured && !!rs.data.domains_readable, readyLabel: "Verified in Resend", othersLabel: "Not verified yet", only: false };
   }
-  const ready = cf.data?.domains.filter((x) => x.enabled).map((x) => x.name) ?? [];
-  const others = (cf.data?.zones ?? []).filter((z) => !ready.includes(z));
-  return { isLoading: cf.isLoading, ready, others, readableList: !!cf.data?.configured, readyLabel: "Ready to send", othersLabel: "Your domains" };
+  // Only a domain that has had a test delivered can be chosen, and nothing else may be typed in its place.
+  const ready = cf.data?.domains.filter((x) => x.test.status === "tested").map((x) => x.name) ?? [];
+  return { isLoading: cf.isLoading, ready, others: [] as string[], readableList: true, readyLabel: "Tested", othersLabel: "", only: true };
 }
 
 /** Where copies come from. The same two fields for every provider; only the list of domains offered depends on who sends. */
 export function SenderSection({ d, set }: SectionProps) {
-  const { isLoading, ready, others, readableList, readyLabel, othersLabel } = useSenderDomains(d.forward_provider);
+  const { isLoading, ready, others, readableList, readyLabel, othersLabel, only } = useSenderDomains(d.forward_provider);
   const options = [...ready, ...others];
   const listed = readableList && options.length > 0;
   const known = options.includes(d.sender_domain);
   const [typing, setTyping] = useState(false);
-  const showInput = !listed || typing || (!!d.sender_domain && !known);
+  const showInput = !only && (!listed || typing || (!!d.sender_domain && !known));
 
   return (
     <FieldGroup>
@@ -122,13 +124,19 @@ export function SenderSection({ d, set }: SectionProps) {
         <FieldLabel htmlFor="sender-domain">Send copies from</FieldLabel>
         {isLoading ? <div className="flex items-center gap-2 text-sm text-muted-foreground"><Loader2 className="size-4 animate-spin" /> Loading your domains…</div> : (
           <>
+            {only && !listed && (
+              <p className="flex flex-wrap items-center gap-x-3 gap-y-2 text-sm text-muted-foreground">
+                No domain has been tested yet.
+                <Button asChild size="sm" variant="outline"><Link to="/settings?tab=cloudflare">Test a domain in Account settings</Link></Button>
+              </p>
+            )}
             {listed && (
               <Select value={showInput ? OTHER : d.sender_domain} onValueChange={(v) => { if (v === OTHER) { setTyping(true); set({ sender_domain: "" }); } else { setTyping(false); set({ sender_domain: v }); } }}>
                 <SelectTrigger id="sender-domain"><SelectValue placeholder="Choose a domain" /></SelectTrigger>
                 <SelectContent>
                   {ready.length > 0 && <SelectGroup><SelectLabel>{readyLabel}</SelectLabel>{ready.map((x) => <SelectItem key={x} value={x}>{x}</SelectItem>)}</SelectGroup>}
                   {others.length > 0 && <SelectGroup><SelectLabel>{othersLabel}</SelectLabel>{others.map((z) => <SelectItem key={z} value={z}>{z}</SelectItem>)}</SelectGroup>}
-                  <SelectItem value={OTHER}>Another domain…</SelectItem>
+                  {!only && <SelectItem value={OTHER}>Another domain…</SelectItem>}
                 </SelectContent>
               </Select>
             )}

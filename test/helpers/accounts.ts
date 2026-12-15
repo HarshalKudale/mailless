@@ -24,6 +24,7 @@ export function internet(more?: (url: URL, body: string) => Response | undefined
     if (other) return other;
     if (u.host === "api.cloudflare.com") {
       if (u.pathname.endsWith("/zones")) return Response.json({ success: true, result: [{ id: "z", name: "example.com", account: { id: ACCOUNT, name: "A" } }] });
+      if (u.pathname.endsWith("/email/sending/subdomains")) return Response.json({ success: true, result: [{ name: "example.com", enabled: true }] });
       if (u.pathname.endsWith("/email/sending/send")) return Response.json({ success: true, result: { message_id: "cf-rest-1", delivered: ["x"] } });
       return Response.json({ success: true, result: [] });
     }
@@ -124,6 +125,7 @@ export async function expectNoReach(two: Awaited<ReturnType<typeof twoAccounts<W
       if (param === "id") return pattern.startsWith("/inboxes") ? inbox.id : pattern.startsWith("/messages") ? message : "some-id";
       if (param === "did") return hook;
       if (param === "keyId") return keyId;
+      if (param === "name") return "example.com";
       if (param === "ruleId") return rule;
       throw new Error(`A new route parameter (:${param}): say whose it is in this test, and check it is scoped. ${route}`);
     });

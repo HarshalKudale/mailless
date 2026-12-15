@@ -8,8 +8,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem,
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { About, Panel, PanelTable, Row, settingsButton, settingsField, Title } from "@/components/settings-panel";
-import { CloudflareConnect } from "@/components/cloudflare-connect";
-import { PlanCard, VerifiedAddresses } from "@/components/cloudflare-account";
+import { SendingAddresses, SendingDomains } from "@/components/cloudflare-account";
 import { ResendConnect } from "@/components/resend-connect";
 import { StorageCard } from "@/components/storage-card";
 import { ExportPanel } from "@/components/export-card";
@@ -360,8 +359,8 @@ export default function SettingsPage() {
       { id: "defaults", label: "Inbox defaults" },
       { id: "export", label: "Data export", note: i.export_refused ? extension?.paidNote : undefined },
     ]],
-    ["Relay connectors", [
-      { id: "cloudflare", label: "Cloudflare", connected: i.cloudflare.token_configured },
+    ["Relay connections", [
+      { id: "cloudflare", label: i.cloudflare.mode === "worker" ? "Cloudflare Worker" : "Cloudflare", connected: i.cloudflare.configured },
       { id: "resend", label: "Resend", connected: i.resend.configured },
     ]],
   ];
@@ -375,7 +374,7 @@ export default function SettingsPage() {
     usage: ["Your account", "Usage", `What you have used of your ${capital(usage?.name ?? "")} plan.`],
     defaults: ["Every inbox", "Inbox defaults", "Applies to all inboxes unless one says otherwise."],
     export: ["Every inbox", "Data export", "Download your messages to keep, or to open in a spreadsheet."],
-    cloudflare: ["Shared by all inboxes", "Cloudflare", "Connect once here. Only needed for email copies; inboxes work without it."],
+    cloudflare: ["Shared by all inboxes", i.cloudflare.mode === "worker" ? "Cloudflare Worker" : "Cloudflare", i.cloudflare.mode === "worker" ? "Email copies go out through this Worker. Write down the domains it sends from and the addresses it sends to, then send a test from each: only tested ones can be used by an inbox." : "Connect once here. Only needed for email copies; inboxes work without it."],
     resend: ["Shared by all inboxes", "Resend", "Another way to send email copies. Connect once here, optional."],
   };
   const [scope, title, lead] = heads[section];
@@ -388,8 +387,8 @@ export default function SettingsPage() {
     export: () => <ExportPanel refused={i.export_refused} />,
     cloudflare: () => (
       <>
-        {i.cloudflare.oauth_available && LinkCloudflare ? <LinkCloudflare returnTo={returnTo} /> : <CloudflareConnect returnTo={returnTo} />}
-        {i.cloudflare.token_configured && <><PlanCard /><VerifiedAddresses /></>}
+        {i.cloudflare.oauth_available && LinkCloudflare && <LinkCloudflare returnTo={returnTo} />}
+        {(i.cloudflare.mode === "worker" || i.cloudflare.configured) && <><SendingDomains /><SendingAddresses /></>}
       </>
     ),
     resend: () => <ResendConnect returnTo={returnTo} />,
