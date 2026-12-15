@@ -50,7 +50,7 @@ export function AppShell() {
         {mail
           ? <div className="min-h-0 flex-1">{page}</div>
           : bare ? <div className="flex min-w-0 flex-1 flex-col">{page}</div>
-          : <div className="mx-auto w-full max-w-6xl flex-1 space-y-5 p-4 md:p-7">{page}</div>}
+          : <div className="mx-auto w-full max-w-[1500px] flex-1 space-y-5 p-4 md:p-7">{page}</div>}
       </SidebarInset>
     </SidebarProvider>
   );
