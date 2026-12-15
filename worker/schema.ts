@@ -36,6 +36,7 @@ export const MIGRATIONS: { version: number; run: (db: D1Database) => Promise<voi
   { version: 15, run: addCheckStage },
   { version: 16, run: addPhoneDevices },
   { version: 17, run: addListIndexes },
+  { version: 18, run: addSenderTests },
 ];
 
 const VERSION_KEY = "schema_version";
@@ -393,6 +394,54 @@ export async function addListIndexes(db: D1Database): Promise<void> {
     db.prepare("CREATE INDEX IF NOT EXISTS idx_messages_failed ON messages(mapping_id, created_at DESC) WHERE relay_failed = 1"),
     db.prepare("DROP INDEX IF EXISTS idx_rate_counters_expires"),
   ]);
+}
+
+/**
+ * Version 18: Account settings now tests each sending domain and address, and an inbox may only use tested ones. What has already
+ * delivered a relayed email is proof enough, so it starts out tested instead of every account having to test what works:
+ * the domain an inbox sent from and the addresses it sent to, read from the messages that went out. Those addresses are also
+ * written into the owner's list, so they show up with who uses them. Whatever is already recorded is kept; nothing is removed.
+ * Inboxes that have sent nothing are left alone, and keep working until their forwarding is changed.
+ */
+export async function addSenderTests(db: D1Database): Promise<void> {
+  const sent = await db
+    .prepare(
+      `SELECT m.user_id AS owner, lower(m.sender_email) AS sender, lower(j.value) AS recipient, MAX(msg.created_at) AS at
+       FROM messages msg
+       JOIN mappings m ON m.id = msg.mapping_id
+       JOIN json_each(CASE WHEN json_valid(msg.forward_to) THEN msg.forward_to ELSE '[]' END) j
+       WHERE m.forward_provider = 'cloudflare' AND m.sender_email LIKE '%@%' AND j.type = 'text'
+         AND (msg.forward_status = 'sent' OR EXISTS (SELECT 1 FROM relay_jobs r WHERE r.message_id = msg.id AND r.relay_id = 'email' AND r.state = 'sent'))
+       GROUP BY m.user_id, lower(m.sender_email), lower(j.value)`,
+    )
+    .all<{ owner: string; sender: string; recipient: string; at: number }>()
+    .catch(() => ({ results: [] as { owner: string; sender: string; recipient: string; at: number }[] }));
+  type Outcome = { ok: true; at: number };
+  const byOwner = new Map<string, { d: Record<string, Outcome>; e: Record<string, Outcome> }>();
+  for (const r of sent.results) {
+    const o = byOwner.get(r.owner) ?? { d: {}, e: {} };
+    const domain = r.sender.slice(r.sender.lastIndexOf("@") + 1);
+    o.d[domain] = { ok: true, at: Math.max(o.d[domain]?.at ?? 0, r.at) };
+    o.e[r.recipient] = { ok: true, at: Math.max(o.e[r.recipient]?.at ?? 0, r.at) };
+    byOwner.set(r.owner, o);
+  }
+  const key = (owner: string, name: string) => (owner ? `u:${owner}:${name}` : name);
+  const parse = (v: string | undefined | null): Record<string, unknown> | unknown[] | null => {
+    try { return v ? (JSON.parse(v) as Record<string, unknown> | unknown[]) : null; } catch { return null; }
+  };
+  for (const [owner, found] of byOwner) {
+    const get = async (name: string) => (await db.prepare("SELECT value FROM settings WHERE key = ?").bind(key(owner, name)).first<{ value: string }>())?.value;
+    const put = (name: string, value: unknown) =>
+      db.prepare("INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at")
+        .bind(key(owner, name), JSON.stringify(value), Date.now()).run();
+    const stored = parse(await get("sender_tests"));
+    const have = stored && !Array.isArray(stored) ? (stored as { d?: Record<string, unknown>; e?: Record<string, unknown> }) : {};
+    await put("sender_tests", { d: { ...found.d, ...(have.d ?? {}) }, e: { ...found.e, ...(have.e ?? {}) } });
+    const list = parse(await get("sender_emails"));
+    const emails = Array.isArray(list) ? (list as { email: string; added_at: number }[]) : [];
+    const add = Object.keys(found.e).filter((e) => !emails.some((x) => x.email === e)).slice(0, Math.max(0, 200 - emails.length));
+    if (add.length) await put("sender_emails", [...emails, ...add.map((email) => ({ email, added_at: found.e[email].at }))]);
+  }
 }
 
 /** Runs every migration newer than the recorded version. Exported so tests can run it against a real SQLite. */
