@@ -26,7 +26,7 @@ inboxes.post("/inboxes", async (c) => {
   const body = (await c.req.json().catch(() => null)) as Record<string, unknown> | null;
   let input;
   try {
-    input = parseInboxInput(body);
+    input = parseInboxInput(body, undefined, !!c.env.EXTENSION?.email);
   } catch (e) {
     if (e instanceof ValidationError) return err(c, 400, "validation", e.message, e.field);
     throw e;
@@ -79,7 +79,7 @@ inboxes.patch("/inboxes/:id", async (c) => {
   const body = (await c.req.json().catch(() => null)) as Record<string, unknown> | null;
   let input;
   try {
-    input = parseInboxInput(body, existing);
+    input = parseInboxInput(body, existing, !!c.env.EXTENSION?.email);
   } catch (e) {
     if (e instanceof ValidationError) return err(c, 400, "validation", e.message, e.field);
     throw e;

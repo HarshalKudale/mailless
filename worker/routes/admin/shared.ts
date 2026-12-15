@@ -8,7 +8,6 @@ import { edgeAllows, hit, limitKey } from "../../ratelimit";
 import { ownedMessages, type InboxInput, type InternalInbox } from "../../inboxes";
 import { forwardingProblem } from "../../forwarding";
 import * as resend from "../../resend-api";
-import { CfApiError } from "../../cf-api";
 import type { Feature } from "../../extension";
 
 export const DAY = 86400_000;
@@ -61,16 +60,6 @@ export async function ownMessageIds(env: Env, ids: string[]): Promise<string[]> 
 }
 
 
-export function cfError(c: Parameters<typeof err>[0], e: unknown) {
-  if (e instanceof CfApiError) {
-    if (e.status === 401 || e.status === 403) {
-      return err(c, 502, "cloudflare_api", "Cloudflare refused the request. The connection may have ended. Connect Cloudflare again to fix it.");
-    }
-    return err(c, 502, "cloudflare_api", e.message);
-  }
-  return err(c, 500, "internal", e instanceof Error ? e.message : "Unexpected error");
-}
-
 export function resendFailure(c: Parameters<typeof err>[0], e: unknown) {
   if (e instanceof resend.ResendError) {
     if (e.status === 401 || e.status === 403 || e.resendName === "validation_error" && /api key/i.test(e.message)) return err(c, 400, "key_rejected", "Resend didn't accept this key. Copy it again in full, or create a new one.", "key");
@@ -85,7 +74,7 @@ export async function checkForwarding(c: Context<{ Bindings: Env }>, input: Inbo
     if (!p) return null;
     return c.json({ ok: false, error: { code: p.code, message: p.message, field: p.field }, ...(p.missing ? { missing: p.missing } : {}) }, 400);
   } catch (e) {
-    return cfError(c, e);
+    return err(c, 500, "internal", e instanceof Error ? e.message : "Unexpected error");
   }
 }
 

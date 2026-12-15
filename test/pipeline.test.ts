@@ -36,7 +36,7 @@ const deliver = async (env: Env, inbox: Awaited<ReturnType<typeof setup>>["inbox
 describe("an inbox with no email", () => {
   it("stores the request as it arrived, unread, and never touches the email binding", async () => {
     const { env, raw, inbox, EMAIL } = await setup();
-    expect(canForward(inbox)).toBe(false);
+    expect(canForward({} as Env, inbox)).toBe(false);
     const out = await deliver(env, inbox);
     expect(out.results).toEqual([]);
     expect(EMAIL.send).not.toHaveBeenCalled();
@@ -50,7 +50,7 @@ describe("the email relay", () => {
 
   it("sends one email to every address and records it on the job", async () => {
     const { env, raw, inbox, sent } = await setup(on);
-    expect(canForward(inbox)).toBe(true);
+    expect(canForward({} as Env, inbox)).toBe(true);
     const out = await deliver(env, inbox);
     expect(out.results).toMatchObject([{ type: "email", success: true }]);
     expect(sent).toHaveLength(1);
@@ -74,7 +74,7 @@ describe("the email relay", () => {
   it("is off when switched off, even though the addresses are remembered", async () => {
     const { inbox } = await setup({ ...on, forward_enabled: false });
     expect(inbox.forward_to).toEqual(["me@example.com", "you@example.com"]);
-    expect(canForward(inbox)).toBe(false);
+    expect(canForward({} as Env, inbox)).toBe(false);
   });
 });
 

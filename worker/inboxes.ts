@@ -296,7 +296,8 @@ function int(v: unknown, field: string, min: number, max: number, def: number): 
   return Math.round(n);
 }
 
-export function parseInboxInput(body: unknown, existing?: InternalInbox): InboxInput {
+/** `managed`: email goes out through the extension's relay, so there is no sender address to ask for. */
+export function parseInboxInput(body: unknown, existing?: InternalInbox, managed = false): InboxInput {
   if (!body || typeof body !== "object") throw new ValidationError("Invalid body");
   const b = body as Record<string, unknown>;
   const pick = <T>(key: string, fallback: T): unknown => (b[key] !== undefined ? b[key] : fallback);
@@ -340,7 +341,7 @@ export function parseInboxInput(body: unknown, existing?: InternalInbox): InboxI
   const sender_name = str(pick("sender_name", existing?.sender_name ?? ""), "sender_name", 80);
   if (forward_enabled) {
     if (forward_to.length === 0) throw new ValidationError("Add at least one address to forward to, or switch forwarding off", "forward_to");
-    if (!sender_email) throw new ValidationError("Choose the address forwarded emails are sent from", "sender_email");
+    if (!sender_email && !managed) throw new ValidationError("Choose the address forwarded emails are sent from", "sender_email");
   }
 
   const subject_template = str(pick("subject_template", existing?.subject_template ?? DEFAULT_SUBJECT), "subject_template", 200, true);

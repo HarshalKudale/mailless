@@ -1,7 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { forwardingProblem } from "../worker/forwarding";
-import { bustCaches } from "../worker/cf-api";
-import { addDomain, testDomain } from "../worker/sender-setup";
+import { addDomain, sendTest } from "../worker/sender-setup";
 import { bustResendCache, clearResendKey, inspectResendKey, parseResendUrl, resendStatus, saveResendKey, sendViaResend, ResendError } from "../worker/resend-api";
 import { parseInboxInput, type InternalInbox } from "../worker/inboxes";
 import { migrate } from "../worker/schema";
@@ -24,7 +23,7 @@ function fakeResend(handler: (url: URL, init?: RequestInit) => Response) {
 async function env(withKey: boolean): Promise<Env> {
   const { d1 } = sqliteD1();
   await migrate(d1);
-  bustResendCache(); bustCaches();
+  bustResendCache();
   return { DB: d1, ...(withKey ? { RESEND_API_KEY: KEY } : {}) } as unknown as Env;
 }
 afterEach(() => vi.unstubAllGlobals());
@@ -87,27 +86,46 @@ describe("checking a key", () => {
 });
 
 describe("the forwarding rule per provider", () => {
-  it("Resend needs its key, and needs nothing from Cloudflare", async () => {
-    fakeResend(() => json(200, {}));
+  /** Resend accepts every send, and the DNS lookups for a Cloudflare domain find nothing. */
+  const quiet = () => fakeResend((u) => (u.host === "api.resend.com" ? json(200, { id: "re-1", data: [] }) : json(200, { Status: 0 })));
+  const cf = (e: Env) => ({ ...e, EMAIL: { send: async () => ({ messageId: "m" }) } }) as unknown as Env;
+
+  it("Resend needs its key, a domain that has had a test delivered with it, and addresses that have", async () => {
+    quiet();
     expect((await forwardingProblem(await env(false), on("resend", ["any@where.org"])))?.code).toBe("forwarding_needs_resend");
-    expect(await forwardingProblem(await env(true), on("resend", ["any@where.org"]))).toBeNull();
-    expect(calls).toHaveLength(0); // no Cloudflare lookups, no verification
+    const e = await env(true);
+    expect((await forwardingProblem(e, on("resend", ["any@where.org"])))?.code).toBe("sender_untested");
+    await addDomain(e, "example.com", "resend"); // written down isn't enough
+    expect((await forwardingProblem(e, on("resend", ["any@where.org"])))?.code).toBe("sender_untested");
+    await sendTest(e, "resend", "example.com", "me@gmail.com");
+    expect(await forwardingProblem(e, on("resend", ["me@gmail.com"]))).toBeNull();
+    expect(await forwardingProblem(e, on("resend", ["me@gmail.com", "other@gmail.com"]))).toMatchObject({ code: "recipient_untested", missing: ["other@gmail.com"] });
+  });
+
+  it("a domain tested with Cloudflare isn't usable with Resend, nor the other way round", async () => {
+    quiet();
+    const e = await env(true);
+    await addDomain(e, "example.com"); // Cloudflare's
+    await sendTest(cf(e), "cloudflare", "example.com", "me@gmail.com");
+    expect(await forwardingProblem(e, on("cloudflare", ["me@gmail.com"]))).toBeNull();
+    expect((await forwardingProblem(e, on("resend", ["me@gmail.com"])))?.code).toBe("sender_untested");
   });
 
   it("switching an inbox from Resend to Cloudflare needs a sender domain, even with the same addresses", async () => {
     // Same addresses and sender, different service: must not be waved through as "unchanged".
     const e = await env(false);
-    vi.stubGlobal("fetch", async () => json(200, { Status: 0 })); // DNS has nothing: the domain is still written down
+    quiet(); // DNS has nothing: the domain is still written down
     expect((await forwardingProblem(e, on("cloudflare", ["me@gmail.com"]), existing("resend", ["me@gmail.com"])))?.code).toBe("forwarding_needs_cloudflare");
     await addDomain(e, "example.com");
     expect((await forwardingProblem(e, on("cloudflare", ["me@gmail.com"]), existing("resend", ["me@gmail.com"])))?.code).toBe("sender_untested"); // written down isn't enough
-    await testDomain({ ...e, EMAIL: { send: async () => ({ messageId: "m" }) } } as unknown as Env, "example.com", "me@gmail.com");
+    await sendTest(cf(e), "cloudflare", "example.com", "me@gmail.com");
     expect(await forwardingProblem(e, on("cloudflare", ["me@gmail.com"]), existing("resend", ["me@gmail.com"]))).toBeNull();
   });
 
-  it("switching from Cloudflare to Resend without a key is refused, with a key it's allowed", async () => {
+  it("switching from Cloudflare to Resend without a key is refused, and with a key it still needs a tested domain", async () => {
+    quiet();
     expect((await forwardingProblem(await env(false), on("resend", ["me@gmail.com"]), existing("cloudflare", ["me@gmail.com"])))?.code).toBe("forwarding_needs_resend");
-    expect(await forwardingProblem(await env(true), on("resend", ["me@gmail.com"]), existing("cloudflare", ["me@gmail.com"]))).toBeNull();
+    expect((await forwardingProblem(await env(true), on("resend", ["me@gmail.com"]), existing("cloudflare", ["me@gmail.com"])))?.code).toBe("sender_untested");
   });
 
   it("an unchanged Resend inbox saves even if the key is gone", async () => {

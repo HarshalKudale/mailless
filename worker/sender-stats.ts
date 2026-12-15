@@ -4,7 +4,7 @@
 // A domain is matched to the emails it sent through the inbox that sends from it, as that inbox is set up now.
 
 import type { Env } from "./env";
-import type { SenderStats, SenderStatsInbox } from "../shared/types";
+import type { ForwardProvider, SenderStats, SenderStatsInbox } from "../shared/types";
 import { ownedBy, ownedMessages } from "./inboxes";
 
 const DAY = 86_400_000;
@@ -58,20 +58,20 @@ async function collect(env: Env, inboxes: Mine[], recipient: string | null): Pro
 }
 
 /** What went out from a domain, through the inboxes that send from it. */
-export async function domainStats(env: Env, domain: string): Promise<SenderStats> {
+export async function domainStats(env: Env, provider: ForwardProvider, domain: string): Promise<SenderStats> {
   const owner = ownedBy(env);
   const inboxes = (await env.DB.prepare(
-    `SELECT id, name, forward_enabled, forward_to FROM mappings WHERE ${owner.sql} AND forward_provider = 'cloudflare' AND lower(sender_email) LIKE ? ${LIKE_ESCAPE} ORDER BY name COLLATE NOCASE`,
-  ).bind(...owner.args, `%@${esc(domain.toLowerCase())}`).all<Mine>()).results;
+    `SELECT id, name, forward_enabled, forward_to FROM mappings WHERE ${owner.sql} AND forward_provider = ? AND lower(sender_email) LIKE ? ${LIKE_ESCAPE} ORDER BY name COLLATE NOCASE`,
+  ).bind(...owner.args, provider, `%@${esc(domain.toLowerCase())}`).all<Mine>()).results;
   return collect(env, inboxes, null);
 }
 
-/** What went out to an address, through the inboxes that forward to it. */
+/** What went out to an address, through the inboxes that forward to it, by any provider. */
 export async function addressStats(env: Env, email: string): Promise<SenderStats> {
   const address = email.toLowerCase();
   const owner = ownedBy(env);
   const candidates = (await env.DB.prepare(
-    `SELECT id, name, forward_enabled, forward_to FROM mappings WHERE ${owner.sql} AND forward_provider = 'cloudflare' AND forward_to LIKE ? ${LIKE_ESCAPE} ORDER BY name COLLATE NOCASE`,
+    `SELECT id, name, forward_enabled, forward_to FROM mappings WHERE ${owner.sql} AND forward_to LIKE ? ${LIKE_ESCAPE} ORDER BY name COLLATE NOCASE`,
   ).bind(...owner.args, `%"${esc(address)}"%`).all<Mine>()).results;
   const inboxes = candidates.filter((i) => {
     try { return (JSON.parse(i.forward_to) as string[]).some((a) => a.toLowerCase() === address); } catch { return false; }

@@ -42,31 +42,31 @@ const as = (DB: D1Database, TENANT?: string) => ({ DB, ...(TENANT ? { TENANT } :
 
 describe("what a domain has done", () => {
   it("counts the emails sent from the inboxes that use it, and says which they are", async () => {
-    const s = await domainStats(as(await database(), "alice"), "Example.com");
+    const s = await domainStats(as(await database(), "alice"), "cloudflare", "Example.com");
     expect(s).toMatchObject({ sent: 4, failed: 1, sent_30d: 2, last_sent_at: NOW - DAY });
     expect(s.inboxes.map((i) => [i.name, i.forwarding, i.sent, i.failed])).toEqual([["Portfolio", true, 3, 1], ["Shop", false, 1, 0]]);
     expect(s.last_failure).toEqual({ at: NOW - 2 * DAY, code: "E_RECIPIENT_PLAN_RESTRICTED", message: "me@gmail.com isn't verified" });
   });
 
-  it("is zero for a domain nothing sends from, and doesn't count Resend inboxes", async () => {
-    const s = await domainStats(as(await database(), "alice"), "unused.com");
+  it("is zero for a domain nothing sends from, and doesn't count another provider's inboxes", async () => {
+    const s = await domainStats(as(await database(), "alice"), "cloudflare", "unused.com");
     expect(s).toEqual({ sent: 0, failed: 0, sent_30d: 0, last_sent_at: null, last_failure: null, inboxes: [] });
   });
 
   it("stays inside the account, and without accounts reads everything", async () => {
     const d1 = await database();
-    expect((await domainStats(as(d1, "bob"), "example.com")).inboxes.map((i) => i.name)).toEqual(["Bob's"]);
-    expect((await domainStats(as(d1, "bob"), "example.com")).sent).toBe(1);
-    expect((await domainStats(as(d1, "nobody"), "example.com")).inboxes).toEqual([]);
-    expect((await domainStats(as(d1), "example.com")).inboxes.map((i) => i.name).sort()).toEqual(["Bob's", "Portfolio", "Shop"]);
+    expect((await domainStats(as(d1, "bob"), "cloudflare", "example.com")).inboxes.map((i) => i.name)).toEqual(["Bob's"]);
+    expect((await domainStats(as(d1, "bob"), "cloudflare", "example.com")).sent).toBe(1);
+    expect((await domainStats(as(d1, "nobody"), "cloudflare", "example.com")).inboxes).toEqual([]);
+    expect((await domainStats(as(d1), "cloudflare", "example.com")).inboxes.map((i) => i.name).sort()).toEqual(["Bob's", "Portfolio", "Shop"]);
   });
 });
 
 describe("what an address has received", () => {
-  it("counts only the emails that went to it, including ones with several recipients and from before jobs", async () => {
+  it("counts the emails that went to it by any provider, including ones with several recipients and from before jobs", async () => {
     const s = await addressStats(as(await database(), "alice"), "ME@gmail.com");
-    expect(s).toMatchObject({ sent: 5, failed: 1 });
-    expect(s.inboxes.map((i) => [i.name, i.sent, i.failed])).toEqual([["Other", 1, 0], ["Portfolio", 3, 1], ["Shop", 1, 0]]);
+    expect(s).toMatchObject({ sent: 6, failed: 1 });
+    expect(s.inboxes.map((i) => [i.name, i.sent, i.failed])).toEqual([["Other", 1, 0], ["Portfolio", 3, 1], ["Resend one", 1, 0], ["Shop", 1, 0]]);
   });
 
   it("treats an underscore as part of the address, not as any character", async () => {

@@ -75,9 +75,12 @@ export async function tell(env: Env, happened: Happened): Promise<void> {
   }
 }
 
-/** Forwarding is on, there is an address switched on, and a sender to send from. */
-export function canForward(inbox: InternalInbox): boolean {
-  return emailRecipients(inbox).length > 0 && !!inbox.sender_email;
+/** Whether email goes through the extension's relay, from an address of its own, rather than a sender the inbox names. */
+export const managedEmail = (env: Env): boolean => !!env.EXTENSION?.email;
+
+/** There is an address switched on, and a sender to send from (with accounts, the relay's own address is the sender). */
+export function canForward(env: Env, inbox: InternalInbox): boolean {
+  return emailRecipients(inbox).length > 0 && (managedEmail(env) || !!inbox.sender_email);
 }
 
 const emailPlan = (to: string[], held: boolean): Planned => ({ relay_id: EMAIL_RELAY, type: "email", name: to.join(", "), held, to });
@@ -113,7 +116,7 @@ function routing(rules: Rule[], ignore: boolean) {
 export async function planRelays(env: Env, inbox: InternalInbox, fields: [string, string][], opts: { ignoreRules?: boolean; relayRules?: Rule[] } = {}): Promise<Planned[]> {
   const plan: Planned[] = [];
   const decide = routing(opts.relayRules ?? [], !!opts.ignoreRules);
-  if (canForward(inbox)) {
+  if (canForward(env, inbox)) {
     const own = () => matchesRules(inbox.forward_rules, fields, inbox.forward_match);
     const each = emailTargets(inbox).filter((t) => t.enabled).map((t) => [t.address, decide(t.id, t.mode, own)] as const);
     const to = each.filter(([, d]) => d === "send").map(([a]) => a);
@@ -252,7 +255,7 @@ export async function availableRelays(env: Env, inbox: InternalInbox, emailJob?:
   const rows = await destinationRows(env, inbox.id);
   const wanted = emailJob === undefined ? [] : stillWanted(inbox, emailJob);
   return [
-    ...(canForward(inbox) ? [emailPlan(wanted.length ? wanted : emailRecipients(inbox), false)] : []),
+    ...(canForward(env, inbox) ? [emailPlan(wanted.length ? wanted : emailRecipients(inbox), false)] : []),
     ...rows.map((row): Planned => ({ relay_id: row.id, type: row.type as DestinationType, name: row.name, held: !row.enabled, row })),
   ];
 }
