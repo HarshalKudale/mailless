@@ -111,7 +111,11 @@ export async function listDomains(env: Env): Promise<{ domains: SendingDomain[];
   const tests = await readTests(env);
   if (!workerMode(env)) {
     if (!(await cfApi.tokenConfigured(env))) return { domains: [], zones: [] };
-    const [domains, zones] = await Promise.all([cfApi.listSendingDomains(env), cfApi.listZoneNames(env)]);
+    const [onboarded, zones] = await Promise.all([cfApi.listSendingDomains(env), cfApi.listZoneNames(env)]);
+    // Every domain in the account, set up for sending or not: one that isn't is listed so its test can say so, and where to fix it.
+    const known = new Set(onboarded.map((d) => d.name));
+    const rest = zones.filter((z) => !known.has(z)).map((z) => ({ name: z, zone: z, source: "cloudflare" as const, enabled: false }));
+    const domains = [...onboarded, ...rest].sort((a, b) => a.name.localeCompare(b.name));
     return { domains: domains.map((d) => ({ ...d, test: stateOf(tests.d[d.name]) })), zones };
   }
   return { domains: (await read<StoredDomain>(env, DOMAINS_KEY)).map((d) => asDomain(d, tests)), zones: [] };

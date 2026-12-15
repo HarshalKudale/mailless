@@ -102,7 +102,7 @@ export function SendingDomains() {
           <About heading title="Domains" className="flex-[1_1_16rem]">
             {worker
               ? <>Domains your Cloudflare account has onboarded for Email Sending. Send a test from each one: an inbox can only use a domain once a test has been delivered. Cloudflare checks the domain is yours when it sends.</>
-              : <>The domains in your Cloudflare account. To add or remove one, do it in Cloudflare and it shows up here. Send a test from each one before an inbox uses it.</>}
+              : <>Every domain in your Cloudflare account. To add or remove one, do it in Cloudflare and it shows up here. Send a test from each one: if it isn’t set up for Email Sending yet, the test says so and links to where to do it.</>}
           </About>
           {worker && (
             <form className="flex flex-wrap gap-2 max-sm:w-full max-sm:flex-nowrap" onSubmit={async (e) => {
@@ -123,7 +123,7 @@ export function SendingDomains() {
         {error && <Row className="justify-start text-destructive"><AlertTriangle className="size-4" /> Couldn't load domains. {(error as Error).message}</Row>}
         {data && (
           <PanelTable className="max-sm:[&_tbody_th]:col-span-1 max-sm:[&_tbody_th]:self-center" head={[["Domain", "34%"], ["Status", "46%"], ["", "20%"]]}>
-            {domains.length === 0 && <tr><td colSpan={3} className="text-muted-foreground">{worker ? "No domains yet. Add the domain you send from." : "No domains onboarded for Email Sending in this Cloudflare account."}</td></tr>}
+            {domains.length === 0 && <tr><td colSpan={3} className="text-muted-foreground">{worker ? "No domains yet. Add the domain you send from." : "No domains found in this Cloudflare account."}</td></tr>}
             {domains.map((d) => {
               const missing = d.dns?.records.filter((r) => r.required && r.status !== "ok") ?? [];
               return (

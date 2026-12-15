@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { addAddress, addDomain, checkDns, classifyFailure, cloudflareConfigured, listAddresses, listDomains, recheckDomain, removeAddress, removeDomain, SetupError, testAddressDelivery, testDomain, testedDomains, untestedAddresses } from "../worker/sender-setup";
 import { bustCaches } from "../worker/cf-api";
 import { migrate } from "../worker/schema";
+import { scopedEnv } from "../worker/tenant";
 import type { Env } from "../worker/env";
 import { sqliteD1 } from "./helpers/d1";
 
@@ -157,24 +158,47 @@ describe("the addresses written down", () => {
 
 describe("with a linked account", () => {
   const ACCOUNT = "a".repeat(32);
-  function linked(id = "alice", state: "connected" | "none" = "connected") {
-    return env({ TENANT: id, EXTENSION: { cloudflare: { available: () => true, state: async () => state, token: async () => "oauth-token-1234567890", disconnect: async () => {} } } } as unknown as Partial<Env>);
+  /** An account's env, as the dashboard runs it: sending goes through the linked account's REST API, not the Worker's binding. */
+  async function linked(id = "alice", state: "connected" | "none" = "connected") {
+    const base = await env({ EXTENSION: { cloudflare: { available: () => true, state: async () => state, token: async () => "oauth-token-1234567890", disconnect: async () => {} } } } as unknown as Partial<Env>);
+    return scopedEnv(base, id);
   }
   const cloudflare = () =>
-    vi.stubGlobal("fetch", async (input: string | URL) => {
+    vi.stubGlobal("fetch", async (input: string | URL, init?: RequestInit) => {
       const u = new URL(String(input));
       const page = (result: unknown) => Response.json({ success: true, result, result_info: { page: 1, total_pages: 1 } });
-      if (u.pathname === "/client/v4/zones") return page([{ id: "z1", name: "example.com", account: { id: ACCOUNT, name: "A" } }]);
-      if (u.pathname.endsWith("/email/sending/subdomains")) return page([{ name: "example.com", enabled: true }]);
+      if (u.pathname === "/client/v4/zones") return page([{ id: "z1", name: "example.com", account: { id: ACCOUNT, name: "A" } }, { id: "z2", name: "other.org", account: { id: ACCOUNT, name: "A" } }]);
+      if (u.pathname.endsWith("/email/sending/send")) {
+        const from = (JSON.parse(String(init?.body)) as { from: { address: string } }).from.address;
+        return from.endsWith("@other.org")
+          ? Response.json({ success: false, errors: [{ code: 10204, message: "Sender domain is not configured for Email Sending" }] }, { status: 403 })
+          : Response.json({ success: true, result: { message_id: "cf-1", delivered: ["x"] } });
+      }
+      if (u.pathname.endsWith("/zones/z1/email/sending/subdomains")) return page([{ name: "example.com", enabled: true }]);
+      if (u.pathname.endsWith("/email/sending/subdomains")) return page([]);
       if (u.pathname.endsWith("/email/routing/addresses")) return page([{ id: "d1", email: "me@gmail.com", verified: "2026-01-01" }, { id: "d2", email: "wait@gmail.com", verified: null }]);
       return Response.json({ success: false, errors: [{ code: 1, message: "no route" }] }, { status: 404 });
     });
 
-  it("reads the domains from the account, and they can't be written down here", async () => {
+  it("lists every domain in the account, onboarded or not, and they can't be written down here", async () => {
     cloudflare();
     const e = await linked();
-    expect((await listDomains(e)).domains).toEqual([{ name: "example.com", zone: "example.com", source: "cloudflare", enabled: true, test: { status: "pending", at: null } }]);
+    expect((await listDomains(e)).domains).toEqual([
+      { name: "example.com", zone: "example.com", source: "cloudflare", enabled: true, test: { status: "pending", at: null } },
+      { name: "other.org", zone: "other.org", source: "cloudflare", enabled: false, test: { status: "pending", at: null } },
+    ]);
     await expect(addDomain(e, "other.com")).rejects.toMatchObject({ code: "managed_in_cloudflare", status: 409 });
+  });
+
+  it("a domain that isn't set up for Email Sending fails its test with where to fix it, and the others still pass", async () => {
+    cloudflare();
+    const e = await linked();
+    const r = await testDomain(e, "other.org", "me@gmail.com");
+    expect(r).toMatchObject({ tested: false, failure: { kind: "not_onboarded", link: "onboard" } });
+    expect(r.failure!.message).toMatch(/isn't set up for Email Sending in your Cloudflare account/);
+    expect((await listDomains(e)).domains.map((d) => `${d.name}:${d.test.status}`)).toEqual(["example.com:pending", "other.org:pending"]);
+    expect((await listDomains(e)).domains[1].test.failure).toMatchObject({ kind: "not_onboarded" });
+    expect(await testDomain(e, "example.com", "me@gmail.com")).toEqual({ tested: true });
   });
 
   it("shows the account's verified addresses, then the ones written down", async () => {
