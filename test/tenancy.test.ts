@@ -7,25 +7,37 @@ import { createApp, createWorker } from "../worker/app";
 import { ensureSchema, migrate } from "../worker/schema";
 import { sweepRelays } from "../worker/sweep";
 import { maybeRunMaintenance, retentionPurge } from "../worker/maintenance";
-import { bustCaches } from "../worker/cf-api";
 import { bustResendCache } from "../worker/resend-api";
 import type { Env } from "../worker/env";
-import type { Extension, Happened } from "../worker/extension";
+import type { EmailRelay, Extension, Happened } from "../worker/extension";
 import { sqliteD1 } from "./helpers/d1";
 import { bigText, fakeR2 } from "./helpers/r2";
-import { ACCOUNT, ALICE_RESEND, OPERATOR, ORIGIN, client, expectNoReach, inboxFor, internet, twoAccounts, type Someone } from "./helpers/accounts";
+import { OPERATOR, ORIGIN, client, expectNoReach, inboxFor, internet, twoAccounts, type Someone } from "./helpers/accounts";
 
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
-  bustCaches();
   bustResendCache();
 });
 
 function standIn() {
   const limits = { inboxes: 5, messageBytes: 64 * 1024, messages: 1000, retentionDays: 7 };
   const used = new Map<string, number>();
-  const linked = new Map<string, "connected" | "dead">();
+  /** Whom each account has verified, and what the relay was asked to send. */
+  const verified = new Map<string, Set<string>>();
+  const relayed: { account: string; to: string[]; fromName: string }[] = [];
+  const email: EmailRelay = {
+    // Checked again here, as an extension has to: a retry or a test send comes this way too.
+    send: async (env, m) => {
+      const blocked = await email.refuse(env, m.to);
+      if (blocked.length) throw Object.assign(new Error(`${blocked.join(", ")} isn't verified`), { code: "E_RECIPIENT_NOT_VERIFIED" });
+      relayed.push({ account: env.TENANT!, to: m.to, fromName: m.fromName });
+      return { messageId: "relay-1" };
+    },
+    refuse: async (env, to) => to.filter((a) => !verified.get(env.TENANT!)?.has(a)),
+    choices: async (env) => [...(verified.get(env.TENANT!) ?? [])].map((e) => ({ email: e, usable: true, note: "verified" })),
+  };
+  let refusal: string | null = null;
   const purge = vi.fn(async () => {});
   const extension: Extension = {
     account: async (c) => {
@@ -40,15 +52,11 @@ function standIn() {
       return used.get(id)! <= limits.messages;
     },
     purge,
-    cloudflare: {
-      available: () => true,
-      state: async (env) => linked.get(env.TENANT!) ?? "none",
-      token: async (env) => (linked.get(env.TENANT!) === "connected" ? `linked-${env.TENANT}` : null),
-      disconnect: async (env) => void linked.delete(env.TENANT!),
-    },
+    email,
+    refusal: async (_env, _id, feature) => (feature === "email" ? refusal : null),
     retriesPerRun: 30,
   };
-  return { extension, limits, linked, purge, used };
+  return { extension, limits, verified, relayed, purge, used, setRefusal: (why: string | null) => void (refusal = why) };
 }
 
 async function accounts(extra: Partial<Env> = {}) {
@@ -92,7 +100,7 @@ describe("signed out", () => {
     expect((await anon("/login", "POST", { password: "x" })).status).toBe(400);
     // Records whose ids look like the open routes are not open.
     for (const path of ["/inboxes", "/messages/setup", "/messages/session", "/messages/recover", "/inboxes/login", "/inboxes/recover", "/instance", "/export"]) expect((await anon(path)).status, path).toBe(401);
-    expect((await anon("/cloudflare/destinations/logout", "DELETE")).status).toBe(401);
+    expect((await anon("/email/addresses/logout", "DELETE")).status).toBe(401);
     expect(w.net.calls).toHaveLength(0);
   });
 });
@@ -127,122 +135,109 @@ describe("one account can't reach another's anything", () => {
   });
 });
 
-describe("email goes out only through the owner's own connection", () => {
-  const relay = (provider: "cloudflare" | "resend") => ({ forward_enabled: true, forward_provider: provider, forward_to: ["me@example.com"], sender_email: "hello@example.com" });
+describe("email goes out only through the extension's relay", () => {
+  const relay = (to = ["me@example.com"]) => ({ forward_enabled: true, forward_to: to });
   type W = Awaited<ReturnType<typeof accounts>>;
-  const sends = (w: W, path: string) => w.net.calls.filter((c) => c.url.endsWith(path));
-  /** What an inbox needs before it may send: its domain and address have each had a test delivered. */
-  const tested = async (w: W, who: Someone) => {
-    const r = await who.api("/cloudflare/domains/example.com/test", "POST", { email: "me@example.com" });
-    expect(r.body, r.text).toMatchObject({ ok: true, tested: true });
-    w.net.calls.length = 0;
-  };
+  const verify = (w: W, id: string, ...emails: string[]) => w.verified.set(id, new Set(emails));
+  const sentThrough = (w: W) => w.net.calls.filter((c) => /cloudflare|resend/.test(c.url));
 
-  it("Cloudflare: the REST API with the account's linked token, never the Worker's binding", async () => {
+  it("sends with no sender of the inbox's own, through the relay, never the Worker's binding or a provider", async () => {
     const w = await accounts();
     const alice = w.user("alice-id");
-    w.linked.set("alice-id", "connected");
-    await tested(w, alice);
-    const inbox = await inboxFor(alice, relay("cloudflare"));
+    verify(w, "alice-id", "me@example.com");
+    const inbox = await inboxFor(alice, relay());
     await w.send(inbox.slug, inbox.key, { name: "Ada", message: "hi" });
-    const [sent] = sends(w, "/email/sending/send");
-    expect(sent.url).toContain(`/accounts/${ACCOUNT}/`);
-    expect(sent.auth).toBe("Bearer linked-alice-id");
-    expect(JSON.parse(sent.body)).toMatchObject({ to: ["me@example.com"], from: { address: "hello@example.com", name: "Hooks" } });
+    expect(w.relayed).toEqual([{ account: "alice-id", to: ["me@example.com"], fromName: "Hooks" }]);
     expect(w.operatorEmail).not.toHaveBeenCalled();
+    expect(sentThrough(w)).toHaveLength(0);
     expect(w.raw.prepare("SELECT state FROM relay_jobs").get()).toEqual({ state: "sent" });
   });
 
-  it("an extension's connection supplies the token, until it is disconnected", async () => {
+  it("refuses an address that isn't verified when the inbox is saved, and says which", async () => {
     const w = await accounts();
     const alice = w.user("alice-id");
-    w.linked.set("alice-id", "connected");
-    expect((await alice.api("/instance")).body.instance.cloudflare).toMatchObject({ mode: "oauth", oauth_available: true, configured: true });
-    await tested(w, alice);
-    const inbox = await inboxFor(alice, relay("cloudflare"));
-    await w.send(inbox.slug, inbox.key, { message: "hi" });
-    expect(sends(w, "/email/sending/send")[0].auth).toBe("Bearer linked-alice-id");
-
-    w.linked.set("alice-id", "dead");
-    bustCaches();
-    expect((await alice.api("/instance")).body.instance.cloudflare).toMatchObject({ configured: false, unreadable: true });
-
-    expect((await alice.api("/cloudflare/connection", "DELETE")).status).toBe(200);
-    expect(w.linked.size).toBe(0);
+    verify(w, "alice-id", "me@example.com");
+    const inbox = await inboxFor(alice);
+    const r = await alice.api(`/inboxes/${inbox.id}`, "PATCH", relay(["me@example.com", "stranger@example.com"]));
+    expect(r.status).toBe(400);
+    expect(r.body).toMatchObject({ error: { code: "recipient_unverified" }, missing: ["stranger@example.com"] });
+    // Another account's verified address is no use to this one.
+    verify(w, "bob-id", "stranger@example.com");
+    expect((await alice.api(`/inboxes/${inbox.id}`, "PATCH", relay(["stranger@example.com"]))).body.error.code).toBe("recipient_unverified");
+    expect((await alice.api(`/inboxes/${inbox.id}`, "PATCH", relay())).status).toBe(200);
   });
 
-  it("an account with nothing connected sends nothing, even though the operator has keys", async () => {
+  it("an address un-verified after the message was queued is not sent to, by a retry or by hand", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     const w = await accounts();
     const alice = w.user("alice-id");
-    const inbox = await inboxFor(alice);
-    expect((await alice.api(`/inboxes/${inbox.id}`, "PATCH", relay("resend"))).body.error.code).toBe("forwarding_needs_resend");
-    expect((await alice.api(`/inboxes/${inbox.id}`, "PATCH", relay("cloudflare"))).body.error.code).toBe("forwarding_needs_cloudflare");
-    // Even if a relay is somehow on without a connection (it was disconnected since).
-    w.raw.prepare("UPDATE mappings SET forward_enabled = 1, forward_to = '[\"me@example.com\"]', sender_email = 'a@example.com'").run();
-    await w.send(inbox.slug, inbox.key, { message: "hi" });
-    expect(w.operatorEmail).not.toHaveBeenCalled();
-    expect(w.net.calls.filter((c) => /cloudflare|resend/.test(c.url))).toHaveLength(0);
-    expect(w.raw.prepare("SELECT state, error_code FROM relay_jobs").get()).toEqual({ state: "failed", error_code: "E_CF_NOT_CONNECTED" });
+    verify(w, "alice-id", "me@example.com");
+    const inbox = await inboxFor(alice, relay());
+    const sent = (await (await w.send(inbox.slug, inbox.key, { message: "hi" })).json()) as { id: string };
+    expect(w.relayed).toHaveLength(1);
+    verify(w, "alice-id"); // removed since
+    w.raw.prepare("UPDATE relay_jobs SET state = 'failed', attempts = 2, next_attempt_at = 1").run();
+    expect(await sweepRelays(w.env)).toBe(1);
+    const again = await alice.api(`/messages/${sent.id}/forward`, "POST");
+    expect(again.status).toBe(502);
+    expect(w.relayed).toHaveLength(1);
+    expect(w.raw.prepare("SELECT state, error_code FROM relay_jobs").get()).toEqual({ state: "failed", error_code: "E_RECIPIENT_NOT_VERIFIED" });
   });
 
   it("a retry from the cron runs as the message's owner", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     const w = await accounts();
     const alice = w.user("alice-id");
-    await alice.api("/resend/key", "PUT", { key: ALICE_RESEND });
-    const inbox = await inboxFor(alice, relay("resend"));
+    verify(w, "alice-id", "me@example.com");
+    const inbox = await inboxFor(alice, relay());
     await w.send(inbox.slug, inbox.key, { message: "hi" });
     w.raw.prepare("UPDATE relay_jobs SET state = 'failed', attempts = 2, next_attempt_at = 1").run();
-    w.net.calls.length = 0;
     expect(await sweepRelays(w.env)).toBe(1);
-    expect(sends(w, "/emails").map((c) => c.auth)).toEqual([`Bearer ${ALICE_RESEND}`]);
+    expect(w.relayed.map((r) => r.account)).toEqual(["alice-id", "alice-id"]);
   });
 
-  it("an inbox can't send through a domain or to an address that hasn't had a test delivered", async () => {
+  it("an inbox's test send goes through the relay too, and without a sender", async () => {
     const w = await accounts();
     const alice = w.user("alice-id");
-    w.linked.set("alice-id", "connected");
+    verify(w, "alice-id", "me@example.com");
+    const inbox = await inboxFor(alice, relay());
+    expect((await alice.api(`/inboxes/${inbox.id}/addresses/test`, "POST", { address: "me@example.com" })).status).toBe(200);
+    expect(w.relayed).toHaveLength(1);
+  });
+
+  it("a plan that leaves email out can't turn it on", async () => {
+    const w = await accounts();
+    const alice = w.user("alice-id");
+    verify(w, "alice-id", "me@example.com");
+    w.setRefusal("Email is part of the Pro plan.");
     const inbox = await inboxFor(alice);
-    const untested = await alice.api(`/inboxes/${inbox.id}`, "PATCH", relay("cloudflare"));
-    expect([untested.status, untested.body.error.code]).toEqual([400, "sender_untested"]);
-    // Testing the domain to an address tests both, and then the inbox may use them.
-    await tested(w, alice);
-    expect((await alice.api(`/inboxes/${inbox.id}`, "PATCH", relay("cloudflare"))).status).toBe(200);
-    const other = await alice.api(`/inboxes/${inbox.id}`, "PATCH", { ...relay("cloudflare"), forward_to: ["me@example.com", "new@example.com"] });
-    expect(other.body).toMatchObject({ error: { code: "recipient_untested" }, missing: ["new@example.com"] });
-    // Bob has tested nothing, whatever Alice has.
-    w.linked.set("bob-id", "connected");
-    const bobs = await inboxFor(w.user("bob-id"));
-    expect((await w.user("bob-id").api(`/inboxes/${bobs.id}`, "PATCH", relay("cloudflare"))).body.error.code).toBe("sender_untested");
+    expect((await alice.api(`/inboxes/${inbox.id}`, "PATCH", relay())).body.error).toMatchObject({ code: "email_not_included", message: "Email is part of the Pro plan." });
+    expect((await alice.api("/instance")).body.instance).toMatchObject({ email: { managed: true }, refused: { email: "Email is part of the Pro plan." } });
   });
 
-  it("tests send real email, so only a few go out a minute", async () => {
+  it("without a relay an account sends nothing, even though the operator has keys", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
     const w = await accounts();
+    delete w.extension.email;
     const alice = w.user("alice-id");
-    w.linked.set("alice-id", "connected");
-    const codes: number[] = [];
-    for (let i = 0; i < 8; i++) codes.push((await alice.api("/cloudflare/domains/example.com/test", "POST", { email: "me@example.com" })).status);
-    expect(codes).toEqual([200, 200, 200, 200, 200, 200, 429, 429]);
-    expect(w.net.calls.filter((c) => c.url.endsWith("/email/sending/send"))).toHaveLength(6);
-  });
-
-  it("an account may use a Resend-compatible server by its public address, and sends there with its own key", async () => {
-    const w = await accounts();
-    const net = internet((u) => (u.host === "mail.example.org" ? Response.json(u.pathname.endsWith("/emails") ? { id: "ob-1" } : { data: [] }) : undefined));
-    const alice = w.user("alice-id");
-    for (const url of ["http://mail.example.org", "https://192.168.1.5", "https://localhost", "https://intranet"]) {
-      const r = await alice.api("/resend/key", "PUT", { key: "ob_" + "k".repeat(30), url });
-      expect([r.status, r.body.error.code], url).toEqual([400, "invalid_url"]);
-    }
-    expect((await alice.api("/resend/key", "PUT", { key: "ob_" + "k".repeat(30), url: "https://mail.example.org" })).status).toBe(200);
-    expect((await alice.api("/instance")).body.instance.resend).toMatchObject({ configured: true, url: "https://mail.example.org" });
-    expect((await w.user("bob-id").api("/instance")).body.instance.resend).toMatchObject({ configured: false, url: null }); // not Bob's
-    const inbox = await inboxFor(alice, relay("resend"));
+    const inbox = await inboxFor(alice);
+    // Even if a relay is somehow on (it was set up before the relay went away).
+    w.raw.prepare("UPDATE mappings SET forward_enabled = 1, forward_to = '[\"me@example.com\"]', sender_email = 'a@example.com'").run();
     await w.send(inbox.slug, inbox.key, { message: "hi" });
-    const sent = net.calls.filter((c) => c.url === "https://mail.example.org/emails");
-    expect(sent.map((c) => c.auth)).toEqual(["Bearer ob_" + "k".repeat(30)]);
-    expect(net.calls.some((c) => c.url.startsWith("https://api.resend.com"))).toBe(false);
+    expect(w.operatorEmail).not.toHaveBeenCalled();
+    expect(sentThrough(w)).toHaveLength(0);
+    expect(w.raw.prepare("SELECT state, error_code FROM relay_jobs").get()).toEqual({ state: "failed", error_code: "E_EMAIL_UNAVAILABLE" });
+  });
+
+  it("an account has no providers or domains of its own to set up", async () => {
+    const w = await accounts();
+    const alice = w.user("alice-id");
+    for (const [path, method] of [["/email/domains", "GET"], ["/email/domains", "POST"], ["/email/addresses", "GET"], ["/email/test", "POST"], ["/resend/key", "PUT"], ["/resend/domains", "GET"]] as const) {
+      expect((await alice.api(path, method, method === "GET" ? undefined : { key: "re_" + "k".repeat(30), domain: "example.com" })).status, path).toBe(404);
+    }
+    verify(w, "alice-id", "me@example.com");
+    expect((await alice.api("/email/choices")).body).toEqual({ ok: true, managed: true, choices: [{ email: "me@example.com", usable: true, note: "verified" }] });
+    expect((await w.user("bob-id").api("/email/choices")).body.choices).toEqual([]);
   });
 });
 

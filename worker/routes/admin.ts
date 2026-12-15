@@ -9,7 +9,7 @@ import { getInboxById } from "../inboxes";
 import { err, ownMessageIds } from "./admin/shared";
 import { password, session } from "./admin/session";
 import { instance } from "./admin/instance";
-import { cloudflare } from "./admin/cloudflare";
+import { emailRoutes } from "./admin/email";
 import { resendRoutes } from "./admin/resend";
 import { inboxes } from "./admin/inboxes";
 import { addresses } from "./admin/addresses";
@@ -41,4 +41,4 @@ admin.use("/messages/:id/*", async (c, next) => {
   await next();
 });
 
-for (const area of [password, instance, cloudflare, resendRoutes, inboxes, addresses, rulesRoutes, keys, messages, analytics]) admin.route("/", area);
+for (const area of [password, instance, emailRoutes, resendRoutes, inboxes, addresses, rulesRoutes, keys, messages, analytics]) admin.route("/", area);

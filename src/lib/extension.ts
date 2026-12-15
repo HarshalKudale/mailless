@@ -13,8 +13,8 @@ export interface PlanProps {
 export interface UiExtension {
   /** Everything someone who isn't signed in sees, including the pages for signing in. */
   SignedOut: ComponentType<{ session: SessionInfo }>;
-  /** The Cloudflare section of Account settings instead of the token form, when the server says it is available. */
-  CloudflareConnect?: ComponentType<{ returnTo: string | null }>;
+  /** The "Email destinations" section of Account settings, when email goes through the service's own relay (`email.managed`). */
+  EmailDestinations?: ComponentType;
   /** The "Plan and billing" section of Account settings. */
   Plan?: ComponentType<PlanProps>;
   /** How the signed-in person gets in: shown under their profile in Account settings. */

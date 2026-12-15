@@ -7,6 +7,7 @@ import { isEmail } from "../../filters";
 import { forgetTarget } from "../../rules";
 import { emailTargetId } from "../../../shared/targets";
 import { composeSubmission, describeError, sendMail } from "../../mail";
+import { managedEmail } from "../../relays";
 import { err, checkForwarding } from "./shared";
 
 export const addresses = new Hono<{ Bindings: Env }>();
@@ -55,7 +56,7 @@ async function putAddress(c: Context<{ Bindings: Env }>, adding: boolean) {
     input = parseInboxInput({
       forward_to: to, forward_enabled: turningOn || inbox.forward_enabled,
       sender_email: body?.sender_email ?? inbox.sender_email, sender_name: body?.sender_name ?? inbox.sender_name, forward_provider: body?.forward_provider ?? inbox.forward_provider,
-    }, inbox);
+    }, inbox, !!c.env.EXTENSION?.email);
   } catch (e) {
     if (e instanceof ValidationError) return err(c, 400, "validation", e.message, e.field);
     throw e;
@@ -93,7 +94,7 @@ addresses.post("/inboxes/:id/addresses/test", async (c) => {
   const body = (await c.req.json().catch(() => null)) as AddressBody;
   const address = typeof body?.address === "string" ? body.address.trim().toLowerCase() : "";
   if (!inbox || !inbox.forward_to.includes(address)) return err(c, 404, "not_found", "That address isn't on this inbox.");
-  if (!inbox.sender_email) return err(c, 400, "validation", "Choose the address emails are sent from first.", "sender_email");
+  if (!inbox.sender_email && !managedEmail(c.env)) return err(c, 400, "validation", "Choose the address emails are sent from first.", "sender_email");
   const fields: [string, string][] = [["message", "If you can read this, this relay works."]];
   const composed = composeSubmission(inbox, fields, { recordId: "test", origin: new URL(c.req.url).origin, country: null, at: Date.now(), isTest: true, event: null });
   try {

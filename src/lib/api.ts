@@ -1,6 +1,6 @@
 import { keepPreviousData, useInfiniteQuery, useQuery, useMutation, useQueryClient, type UseQueryOptions } from "@tanstack/react-query";
 import type {
-  Analytics, ApiKey, DeliveryLog, Destination, DestinationAddress, Inbox, InboxWithStats, InstanceInfo, MessageRecord, ResendDomain, SendingDomain, SenderStats, SessionInfo,
+  Analytics, ApiKey, DeliveryLog, Destination, DestinationAddress, EmailChoice, ForwardProvider, Inbox, InboxWithStats, InstanceInfo, MessageRecord, SendingDomain, SenderStats, SessionInfo,
 } from "@shared/types";
 import type { Rule } from "@shared/rules";
 
@@ -87,15 +87,23 @@ export const useMessage = (id: string | null) =>
 /** Everything that depends on what's in the mailbox. */
 export const MAIL_KEYS: unknown[][] = [["messages"], ["message"], ["inboxes"], ["analytics"]];
 
+/** The one list of addresses email can go to, each tested per provider. */
 export const useDestinations = () =>
-  q<{ configured: boolean; addresses: DestinationAddress[] }>(["destinations"], "/cloudflare/destinations", { retry: false });
-export const useResendDomains = () =>
-  q<{ configured: boolean; domains_readable: boolean; domains: ResendDomain[] }>(["resend-domains"], "/resend/domains", { retry: false });
-/** What a sending domain or an address has done (worker/sender-stats.ts). Read when its drawer is open. */
-export const useSenderStats = (kind: "domain" | "email", key: string | null) =>
-  useQuery<{ stats: SenderStats }>({ queryKey: ["sender-stats", kind, key], queryFn: () => api(`/cloudflare/stats/${kind}/${encodeURIComponent(key!)}`), enabled: !!key, retry: false });
+  q<{ addresses: DestinationAddress[] }>(["destinations"], "/email/addresses", { retry: false });
+/** What a domain or an address has done (worker/sender-stats.ts). Read when its drawer is open. */
+export type StatsTarget = { kind: "domain"; provider: ForwardProvider; name: string } | { kind: "address"; email: string };
+export const useSenderStats = (target: StatsTarget | null) =>
+  useQuery<{ stats: SenderStats }>({
+    queryKey: ["sender-stats", target],
+    queryFn: () => api(target!.kind === "domain" ? `/email/stats/domain/${target!.provider}/${encodeURIComponent(target!.name)}` : `/email/stats/address/${encodeURIComponent((target as { email: string }).email)}`),
+    enabled: !!target, retry: false,
+  });
+/** Every domain mail is sent from, with its provider, and whether Resend is connected and may list its domains. */
 export const useDomains = () =>
-  q<{ configured: boolean; mode: "worker" | "oauth"; domains: SendingDomain[]; zones: string[] }>(["domains"], "/cloudflare/domains", { retry: false });
+  q<{ domains: SendingDomain[]; resend: { configured: boolean; domains_readable: boolean } }>(["domains"], "/email/domains", { retry: false });
+/** The addresses an inbox can pick as an email relay: tested with the provider (alone) or verified (with accounts). */
+export const useEmailChoices = (provider: ForwardProvider) =>
+  q<{ managed: boolean; choices: EmailChoice[] }>(["email-choices", provider], `/email/choices?provider=${provider}`, { retry: false });
 
 /** Mutation helper that invalidates query keys on success. */
 export function useApiMutation<TIn, TOut = any>(fn: (v: TIn) => Promise<TOut>, invalidate: unknown[][] = []) {

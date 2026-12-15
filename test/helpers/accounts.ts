@@ -82,12 +82,10 @@ const snapshot = (raw: Raw, accountId: string) => JSON.stringify([
 ]);
 
 /**
- * Alice with a connected Cloudflare token and Resend key, an inbox, a webhook relay, a message and a retry due; Bob with
+ * Alice with an inbox, a webhook relay, a message and a retry due; Bob with
  * an inbox and a message of his own. `connect` adds any further connection of Alice's.
  */
 export async function twoAccounts<W extends World>(w: W, alice: Someone, bob: Someone, connect?: (alice: Someone) => Promise<void>) {
-  await alice.api("/cloudflare/token", "PUT", { token: ALICE_TOKEN });
-  await alice.api("/resend/key", "PUT", { key: ALICE_RESEND });
   await connect?.(alice);
   const inbox = await inboxFor(alice, { name: "AliceMarkerInbox" });
   const hook = (await alice.api(`/inboxes/${inbox.id}/destinations`, "POST", { type: "webhook", name: "AliceMarkerHook", config: { url: "https://hooks.alice.example/in" } })).body.destination.id as string;
@@ -126,6 +124,7 @@ export async function expectNoReach(two: Awaited<ReturnType<typeof twoAccounts<W
       if (param === "did") return hook;
       if (param === "keyId") return keyId;
       if (param === "name") return "example.com";
+      if (param === "provider") return "resend";
       if (param === "email") return "alice@example.com";
       if (param === "ruleId") return rule;
       throw new Error(`A new route parameter (:${param}): say whose it is in this test, and check it is scoped. ${route}`);

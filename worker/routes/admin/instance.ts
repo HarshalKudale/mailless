@@ -8,9 +8,8 @@ import { adminPassword, authState } from "../../auth";
 import { ownedBy } from "../../inboxes";
 import { DESTINATION_TYPES } from "../../destinations";
 import { getDefaultRetention, setDefaultRetention, getUseR2, setUseR2 } from "../../settings";
-import { cloudflareConfigured, workerMode } from "../../sender-setup";
+import { providerConfigured } from "../../sender-setup";
 import { resendStatus } from "../../resend-api";
-import * as cfApi from "../../cf-api";
 import { limitsFor } from "../../bodies";
 import { err } from "./shared";
 
@@ -22,21 +21,10 @@ instance.get("/instance", async (c) => {
   const count = await env.DB.prepare(`SELECT COUNT(*) AS n FROM mappings WHERE ${mine.sql}`).bind(...mine.args).first<{ n: number }>();
   const mode = (await authState(env)).mode;
   const usage = env.TENANT === undefined ? undefined : (await env.EXTENSION?.limits(env, env.TENANT))?.usage;
-  let account: { id: string; name: string | null } | null = null;
-  const source = await cfApi.tokenSource(env);
-  // `?local=1` answers without asking Cloudflare anything, which can take many seconds: no account, no detected plan.
-  const ask = c.req.query("local") !== "1";
-  if (ask && source) {
-    try {
-      account = await cfApi.resolveAccount(env);
-    } catch {
-      /* surfaced by /cloudflare/status */
-    }
-  }
   const exportRefused = env.TENANT === undefined ? null : await env.EXTENSION?.refusal?.(env, env.TENANT, "export");
   const refused: Record<string, string> = {};
   if (env.TENANT !== undefined && env.EXTENSION?.refusal) {
-    for (const feature of ["signing", ...DESTINATION_TYPES.map((t) => `relay:${t}` as const)] as const) {
+    for (const feature of ["signing", "email", ...DESTINATION_TYPES.map((t) => `relay:${t}` as const)] as const) {
       const why = await env.EXTENSION.refusal(env, env.TENANT, feature);
       if (why) refused[feature] = why;
     }
@@ -54,7 +42,8 @@ instance.get("/instance", async (c) => {
     sign_out_everywhere: mode === "password" || (mode === "accounts" && !!env.EXTENSION?.signOutEverywhere),
     post_base: env.INGEST_HOST ? `https://${env.INGEST_HOST.toLowerCase()}` : `${new URL(c.req.url).origin}/v1/in`,
     default_retention_days: usage?.retention_limit_days ? Math.min(usage.retention_limit_days, (await getDefaultRetention(env)) || usage.retention_limit_days) : await getDefaultRetention(env),
-    cloudflare: { mode: workerMode(env) ? "worker" : "oauth", oauth_available: env.TENANT !== undefined && !!env.EXTENSION?.cloudflare?.available(env), configured: await cloudflareConfigured(env), unreadable: await cfApi.tokenUnreadable(env), account_id: account?.id ?? null, account_name: account?.name ?? null },
+    email: { managed: !!env.EXTENSION?.email },
+    cloudflare: { configured: !env.EXTENSION && (await providerConfigured(env, "cloudflare")) },
     resend: await resendStatus(env),
     inboxes: count?.n ?? 0,
   };

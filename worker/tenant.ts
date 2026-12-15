@@ -3,10 +3,9 @@
 //
 // Isolation rests on one thing: everything done for an account runs with `scopedEnv`. It carries the account's id
 // (queries filter on it, settings are keyed by it) and none of the operator's own credentials, so an account's email
-// can only ever go out through a connection that account made.
+// can only ever go out through the extension's relay (extension.ts), which sendMail (mail.ts) hands it to.
 
 import type { Env, SendEmailBinding } from "./env";
-import { sendViaCloudflare } from "./cf-api";
 
 export function scopedEnv(env: Env, accountId: string): Env {
   const scoped: Env = {
@@ -16,7 +15,8 @@ export function scopedEnv(env: Env, accountId: string): Env {
     RESEND_API_URL: undefined,
     DEFAULT_RETENTION_DAYS: undefined,
   };
-  const email: SendEmailBinding = { send: (message) => sendViaCloudflare(scoped, message) };
+  // The Worker's own binding is the operator's: an account never gets to send through it.
+  const email: SendEmailBinding = { send: async () => { throw Object.assign(new Error("Email goes out through the relay, not the Worker."), { code: "E_EMAIL_UNAVAILABLE" }); } };
   scoped.EMAIL = email;
   return scoped;
 }

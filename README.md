@@ -205,29 +205,33 @@ without Firebase, add an **ntfy** relay to an inbox.
 
 ### Relay by email (optional)
 
-Add it per inbox, under *Inbox settings → Relays → Add relay → Email*. Choose who sends: **Cloudflare Worker** or **Resend**. The **From** part (domain and sender name) is the same for both and shared by every address of the inbox; only the **To** part depends on the provider. A provider that isn't set up shows **Set up Cloudflare Worker** / **Set up Resend**, which takes you to *Account settings* and brings you straight back when you're done.
+Email goes through one of two providers: **Cloudflare Worker** or **Resend**. Set them up once under *Account settings → Email providers*, add the addresses under *Account settings → Email destinations*, then use them per inbox under *Inbox settings → Relays → Add relay → Email*. A provider that isn't set up shows **Set up Cloudflare Worker** / **Set up Resend** there, which takes you to *Account settings* and brings you straight back when you're done.
+
+Everything you add starts as *Pending*. A **domain** is tested with its own provider, and an **address** is tested per provider (it may work with Resend and not with Cloudflare on Workers Free). An inbox can only use a domain and an address that have had a test email delivered with the provider it sends with. A failed test is *Error*, and says where it failed and how to fix it. Nothing is checked for ownership: these are your domains and your providers.
 
 #### With the Cloudflare Worker
 
 Mail goes out through this Worker's own `send_email` binding, so there is no token to create and nothing to connect. You write down what you use, and Cloudflare itself refuses anything it shouldn't send.
 
-1. **Domains** (*Account settings → Cloudflare Worker*). Add the domain you send from, such as `example.com`. PostSink looks at its DNS (the SPF record with `include:_spf.mx.cloudflare.net`, and the `cf2024-1._domainkey` DKIM record that Cloudflare adds when you onboard the domain under *Email Sending*) and shows what is missing; **Check again** looks once more. The domain is kept whatever the answer, and PostSink never asks whether you own it: if you don't, Cloudflare refuses the first send and the failed copy says so.
-2. **Emails.** Add the addresses copies go to. They aren't checked when you add them.
-3. **Send a test.** Every domain and every address starts as *Pending*, and an inbox can only use one that has had a test email delivered. **Send test** on a domain sends a short email from `postsink@your-domain` to an address you pick (one from the list, or a new one, which is added); if it is delivered, both are *Tested*. **Send test** on another address then sends to it from a domain that already works. A test that fails says what to do, and shows a button to the right page in Cloudflare:
-   - **Not on Cloudflare:** the domain's name servers aren't Cloudflare's, so it can't be one of your domains here. Add it to your Cloudflare account first.
-   - **Not onboarded:** the domain is on Cloudflare, but Email Sending isn't set up for it in the account this Worker runs in (or it is in a different Cloudflare account). The button opens *Email Sending* to onboard it.
-   - **Address not verified:** on Workers Free, Cloudflare only sends to verified addresses. The button opens *Email Routing → Destination addresses*. PostSink doesn't ask which plan you're on; the test finds out.
-   **Stats** on a domain or an address opens a drawer: whether it is tested (and what to fix if not), how many emails went through it (delivered, failed, last 30 days), the last failure, and which inboxes use it. It is counted from the messages already stored, so nothing extra is recorded.
-4. **From:** in *Inbox settings → Relays → Email sender*, choose a tested domain and a sender name (`contact@example.com`). It is shown whether or not an email relay exists yet. Only tested domains are listed, and a `workers.dev` address can't be a sender.
-5. **To:** *Add relay → Email* lists the addresses that have had a test delivered. A new relay receives nothing until a relay rule (the inbox's **Rules** tab) sends messages to it.
+- **Domains** (*Email providers → Cloudflare Worker*). Add the domain you send from, such as `example.com`. PostSink looks at its DNS (the SPF record with `include:_spf.mx.cloudflare.net`, and the `cf2024-1._domainkey` DKIM record that Cloudflare adds when you onboard the domain under *Email Sending*) and shows what is missing; **Check again** looks once more. The domain is kept whatever the answer.
+- A failed test says what to do, and shows a button to the right page in Cloudflare:
+  - **Not on Cloudflare:** the domain's name servers aren't Cloudflare's, so it can't be one of your domains here. Add it to your Cloudflare account first.
+  - **Not onboarded:** the domain is on Cloudflare, but Email Sending isn't set up for it in the account this Worker runs in (or it is in a different Cloudflare account). The button opens *Email Sending* to onboard it.
+  - **Address not approved:** on Workers Free, Cloudflare only sends to approved addresses. The button opens *Email Routing → Destination addresses*. PostSink doesn't ask which plan you're on; the test finds out.
 
 #### With Resend
 
-1. **Connect Resend** (*Account settings → Resend*). Click **Create API key on Resend**, paste the key and it is checked by itself. Use *Full access* so PostSink can list your domains; a *Sending access* key also works, you just type the sender domain yourself. A `RESEND_API_KEY` Worker secret works too and takes precedence.
-2. **From:** pick a domain that is verified in your Resend account (domains that aren't are marked, with a link to verify them) and a sender name.
-3. **To:** any address. Resend doesn't need recipients verified one by one, so there is no verify step.
+- **Connect Resend** (*Email providers → Resend*). Click **Create API key on Resend**, paste the key and it is checked by itself. Use *Full access* so PostSink can list your domains; a *Sending access* key also works, you just add the sender domain yourself. A `RESEND_API_KEY` Worker secret works too and takes precedence.
+- **Domains.** The domains in your Resend account are listed, beside any you added. A domain that Resend hasn't verified fails its test with a link to verify it.
 
-Already run a server that answers the way Resend's API does? Under *Account settings → Resend*, choose **Set the API address**, enter its address (`https://mail.example.com`) and its key. Requests go there instead of Resend, with the same sender domain list, and the key is only ever sent to that address. It has to be https (plain http is accepted only for a name or address on your own network), and a redirect is refused. With a `RESEND_API_KEY` secret, set `RESEND_API_URL` beside it; a secret key is never sent to an address saved from the dashboard.
+Already run a server that answers the way Resend's API does? Under *Email providers → Resend*, choose **Set the API address**, enter its address (`https://mail.example.com`) and its key. Requests go there instead of Resend, and the key is only ever sent to that address. It has to be https (plain http is accepted only for a name or address on your own network), and a redirect is refused. With a `RESEND_API_KEY` secret, set `RESEND_API_URL` beside it; a secret key is never sent to an address saved from the dashboard.
+
+#### Testing, and choosing in an inbox
+
+1. **Send test** on a domain or an address opens one dialog: **From** (a domain, from either provider) and **To** (an address, from the list or a new one, which is added). Opened from a domain the From is fixed; from an address the To is. If it is delivered, both are *Tested* with that provider.
+2. **Stats** on a domain or an address opens a drawer: whether it is tested (and what to fix if not), how many emails went through it (delivered, failed, last 30 days), the last failure, and which inboxes use it. It is counted from the messages already stored.
+3. **From:** in *Inbox settings → Relays → Email sender*, choose the provider, a tested domain and a sender name (`contact@example.com`). A `workers.dev` address can't be a sender.
+4. **To:** *Add relay → Email* lists the addresses that have had a test delivered with that provider. A new relay receives nothing until a relay rule (the inbox's **Rules** tab) sends messages to it.
 
 **Choose which messages are emailed.** Set an address to *Only by rule* and add a relay rule such as `body.message` contains `quote`. **Send a test** and **Email a copy now** send regardless of the rules.
 

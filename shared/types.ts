@@ -283,11 +283,10 @@ export interface InstanceInfo {
   /** Where inboxes take messages: an inbox's address is this, a slash and its id. */
   post_base: string;
   default_retention_days: number;
-  /**
-   * `worker`: PostSink on its own, sending through the Worker's own binding from the domains and addresses written down in
-   * settings. `oauth`: an account whose Cloudflare is linked, sending through it. `configured`: there is something to send from.
-   */
-  cloudflare: { mode: "worker" | "oauth"; oauth_available: boolean; configured: boolean; unreadable: boolean; account_id: string | null; account_name: string | null };
+  /** `managed`: with accounts, email goes out through the service's own relay, so there are no providers or domains to set up. */
+  email: { managed: boolean };
+  /** Whether a domain has been written down to send from with Cloudflare. */
+  cloudflare: { configured: boolean };
   /** `url`: where the key is used, when it is a server other than Resend. */
   resend: { configured: boolean; unreadable: boolean; source: "env" | "dashboard" | null; url: string | null };
   inboxes: number;
@@ -314,18 +313,19 @@ export interface Analytics {
   errors: { code: string; count: number }[];
 }
 
-/** An address email copies may go to. */
+/** An address email copies may go to. Whether it works is found out per provider, by sending to it from one of its domains. */
 export interface DestinationAddress {
   id: string;
   email: string;
-  /** `null`: written down here, and not checked. Cloudflare says whether it is verified when mail is sent to it. */
-  verified: boolean | null;
-  /** `cloudflare`: listed by the linked account, so it is managed there. `added`: written down in settings. */
-  source: "cloudflare" | "added";
   created: string | null;
-  verified_at: string | null;
+  /** Tested if any provider has delivered to it; otherwise the first failure. */
   test: TestState;
+  /** What each provider that has been tried made of it. */
+  tests: Partial<Record<ForwardProvider, TestState>>;
 }
+
+/** An address of an account's, for choosing as a relay. `usable`: email can be sent to it now; `note` says why not. */
+export interface EmailChoice { email: string; usable: boolean; note: string }
 
 /** One inbox's share of what went through a domain or an address. */
 export interface SenderStatsInbox {
@@ -350,10 +350,10 @@ export interface SenderStats {
 
 /** Why a test send failed, in terms of what to do about it. */
 export interface TestFailure {
-  kind: "not_owned" | "not_onboarded" | "not_ready" | "email_unverified" | "limit" | "refused" | "other";
+  kind: "not_owned" | "not_onboarded" | "not_ready" | "email_unverified" | "domain_unverified" | "limit" | "refused" | "other";
   message: string;
   /** A page in the Cloudflare dashboard that fixes it: Email Sending (onboard a domain) or Email Routing (verify an address). */
-  link: "onboard" | "verify_email" | null;
+  link: "onboard" | "verify_email" | "resend_domains" | null;
   at: number;
 }
 
@@ -385,12 +385,12 @@ export interface DnsCheck {
 
 export interface SendingDomain {
   name: string;
-  /** The Cloudflare zone, for a domain listed by the linked account. */
-  zone: string | null;
-  source: "cloudflare" | "added";
-  /** Cloudflare has Email Sending on for it, or its DNS records were found. */
+  provider: ForwardProvider;
+  /** `listed`: the provider says it has it (Resend, with a key that can list). `added`: written down in settings. */
+  source: "listed" | "added";
+  /** Its DNS records were found (Cloudflare), or the provider says it is verified (Resend). */
   enabled: boolean;
-  /** Only for a domain written down in settings. */
+  /** Only for a Cloudflare domain written down in settings. */
   dns?: DnsCheck;
   test: TestState;
 }

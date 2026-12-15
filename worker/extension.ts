@@ -6,7 +6,8 @@
 
 import type { Context, Hono } from "hono";
 import type { Env } from "./env";
-import type { DestinationType, PlanUsage } from "../shared/types";
+import type { DestinationType, EmailChoice, PlanUsage } from "../shared/types";
+import type { Composed } from "./mail";
 
 export interface Account { id: string; email: string; name: string }
 
@@ -18,8 +19,8 @@ export interface AccountLimits {
   usage: PlanUsage;
 }
 
-/** What a plan may leave out: setting up signature checks, exporting, replaying a webhook, adding a kind of relay. */
-export type Feature = "signing" | "export" | "replay" | `relay:${DestinationType}`;
+/** What a plan may leave out: setting up signature checks, exporting, replaying a webhook, sending email, adding a kind of relay. */
+export type Feature = "signing" | "export" | "replay" | "email" | `relay:${DestinationType}`;
 
 /** Where accounts' bodies go when there is a bucket, in place of the rule for one owner (bodies.ts). */
 export interface BucketRule {
@@ -28,14 +29,19 @@ export interface BucketRule {
   key(accountId: string, inboxId: string, messageId: string): string;
 }
 
-/** A way of connecting an account's Cloudflare besides pasting an API token. */
-export interface CloudflareLink {
-  available(env: Env): boolean;
-  /** `dead`: it was connected, and has to be connected again. */
-  state(env: Env): Promise<"none" | "connected" | "dead">;
-  /** A token that works now, or null. */
-  token(env: Env): Promise<string | null>;
-  disconnect(env: Env): Promise<void>;
+/**
+ * How email goes out with accounts. An account sets up no provider and no domain: its email goes through this, from the
+ * service's own address, and only to addresses the extension says may be sent to. Without it an account can't send email.
+ *
+ * `send` has to check again whatever `refuse` said when the inbox was saved: it is what retries, manual replays and test sends
+ * all go through, and an address may have stopped being allowed since.
+ */
+export interface EmailRelay {
+  send(env: Env, m: { to: string[]; fromName: string; composed: Composed }): Promise<{ messageId: string }>;
+  /** Of these addresses, the ones email can't be sent to now. */
+  refuse(env: Env, to: string[]): Promise<string[]>;
+  /** The account's addresses, for choosing one as a relay: each says whether it can be used now, and why not. */
+  choices(env: Env): Promise<EmailChoice[]>;
 }
 
 /** Something an account's owner may want to hear about at once. Test messages are never one. */
@@ -64,7 +70,7 @@ export interface Extension {
   refusal?(env: Env, accountId: string, feature: Feature): Promise<string | null>;
   bucket?: BucketRule;
 
-  cloudflare?: CloudflareLink;
+  email?: EmailRelay;
   /** Routes of its own. Anything under `/api/admin/` is behind the same sign-in check as the dashboard's routes. */
   routes?(app: Hono<{ Bindings: Env }>): void;
   /** Tables of its own, versioned apart from core's. */

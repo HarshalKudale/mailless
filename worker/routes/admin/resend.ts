@@ -8,6 +8,9 @@ import { err, resendFailure } from "./shared";
 
 export const resendRoutes = new Hono<{ Bindings: Env }>();
 
+// With accounts email goes through the extension's relay: nobody connects a provider of their own.
+resendRoutes.use("/resend/*", async (c, next) => (c.env.EXTENSION ? err(c, 404, "not_found", "Not found") : next()));
+
 
 /** Checks a key with Resend and, when asked, saves it (encrypted). The server re-validates on save. */
 async function handleResendKey(c: Context<{ Bindings: Env }>, save: boolean) {

@@ -8,7 +8,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem,
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { About, Panel, PanelTable, Row, settingsButton, settingsField, Title } from "@/components/settings-panel";
-import { SendingAddresses, SendingDomains } from "@/components/cloudflare-account";
+import { CloudflareProvider, EmailDestinations } from "@/components/email-setup";
 import { ResendConnect } from "@/components/resend-connect";
 import { StorageCard } from "@/components/storage-card";
 import { ExportPanel } from "@/components/export-card";
@@ -275,7 +275,7 @@ function Defaults({ instance }: { instance: InstanceInfo }) {
 
 // ---- the page --------------------------------------------------------------------------------
 
-type Section = "account" | "plan" | "usage" | "defaults" | "export" | "cloudflare" | "resend";
+type Section = "account" | "plan" | "usage" | "defaults" | "export" | "providers" | "destinations";
 
 interface Item { id: Section; label: string; note?: string; connected?: boolean }
 
@@ -347,7 +347,8 @@ export default function SettingsPage() {
   const accounts = i.auth_mode === "accounts";
   const usage = i.usage;
   const Plan = usage ? extension?.Plan : undefined;
-  const LinkCloudflare = extension?.CloudflareConnect;
+  const Destinations = extension?.EmailDestinations;
+  const managed = i.email.managed;
 
   const groups: [string, Item[]][] = [
     ["Your account", [
@@ -359,9 +360,10 @@ export default function SettingsPage() {
       { id: "defaults", label: "Inbox defaults" },
       { id: "export", label: "Data export", note: i.export_refused ? extension?.paidNote : undefined },
     ]],
-    ["Relay connections", [
-      { id: "cloudflare", label: i.cloudflare.mode === "worker" ? "Cloudflare Worker" : "Cloudflare", connected: i.cloudflare.configured },
-      { id: "resend", label: "Resend", connected: i.resend.configured },
+    // With accounts email goes through the service's own relay: there is nothing to set up, only addresses to verify.
+    ["Email", [
+      ...(managed ? [] : [{ id: "providers", label: "Email providers", connected: i.cloudflare.configured || i.resend.configured } as Item]),
+      { id: "destinations", label: "Email destinations", note: managed && i.refused?.email ? extension?.paidNote : undefined },
     ]],
   ];
   // Coming back from paying lands on the plan. A section that doesn't exist here (or an old link) shows the first one.
@@ -374,8 +376,8 @@ export default function SettingsPage() {
     usage: ["Your account", "Usage", `What you have used of your ${capital(usage?.name ?? "")} plan.`],
     defaults: ["Every inbox", "Inbox defaults", "Applies to all inboxes unless one says otherwise."],
     export: ["Every inbox", "Data export", "Download your messages to keep, or to open in a spreadsheet."],
-    cloudflare: ["Shared by all inboxes", i.cloudflare.mode === "worker" ? "Cloudflare Worker" : "Cloudflare", i.cloudflare.mode === "worker" ? "Add the domains it sends from and the addresses it sends to. Only tested ones can be used by an inbox." : "Connect once here. Only needed for email copies; inboxes work without it."],
-    resend: ["Shared by all inboxes", "Resend", "Another way to send email copies. Connect once here, optional."],
+    providers: ["Shared by all inboxes", "Email providers", "What email copies are sent with. Add the domains each one sends from and test them; optional."],
+    destinations: ["Shared by all inboxes", "Email destinations", managed ? "The addresses email copies are sent to. Verify an address with a code to use it." : "The addresses email copies are sent to. Test each one with a provider."],
   };
   const [scope, title, lead] = heads[section];
 
@@ -385,13 +387,8 @@ export default function SettingsPage() {
     usage: () => <Usage usage={usage!} inboxes={i.inboxes} maxBytes={i.storage.max_message_bytes} />,
     defaults: () => <Defaults instance={i} />,
     export: () => <ExportPanel refused={i.export_refused} />,
-    cloudflare: () => (
-      <>
-        {i.cloudflare.oauth_available && LinkCloudflare && <LinkCloudflare returnTo={returnTo} />}
-        {(i.cloudflare.mode === "worker" || i.cloudflare.configured) && <><SendingDomains /><SendingAddresses /></>}
-      </>
-    ),
-    resend: () => <ResendConnect returnTo={returnTo} />,
+    providers: () => <><CloudflareProvider /><ResendConnect returnTo={returnTo} /></>,
+    destinations: () => (managed ? (Destinations ? <Destinations /> : null) : <EmailDestinations />),
   };
 
   return (
@@ -399,7 +396,7 @@ export default function SettingsPage() {
       <div className="flex h-full flex-col @[720px]:flex-row">
         <SectionNav groups={groups} current={section} />
         <div className="min-w-0 flex-1 px-4 pt-5 pb-10 @[720px]:px-10 @[720px]:pt-7 @[720px]:pb-14">
-          <div key={section} className={cn("flex flex-col gap-5 leading-normal", section === "cloudflare" ? "max-w-[1080px]" : "max-w-[990px]")}>
+          <div key={section} className={cn("flex flex-col gap-5 leading-normal", section === "providers" || section === "destinations" ? "max-w-[1080px]" : "max-w-[990px]")}>
             <header className="rise flex flex-col gap-1.5">
               <span className="self-start rounded-full bg-tint px-2.5 py-0.5 text-xs font-semibold">{scope}</span>
               <h1 className="text-[28px] leading-tight font-bold tracking-[-0.025em]">{title}</h1>

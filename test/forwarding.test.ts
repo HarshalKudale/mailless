@@ -1,16 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { forwardingProblem } from "../worker/forwarding";
-import { bustCaches } from "../worker/cf-api";
-import { addDomain, testDomain } from "../worker/sender-setup";
+import { bustResendCache } from "../worker/resend-api";
+import { addDomain, sendTest } from "../worker/sender-setup";
 import { parseInboxInput, type InternalInbox } from "../worker/inboxes";
 import { migrate } from "../worker/schema";
 import type { Env } from "../worker/env";
 import { sqliteD1 } from "./helpers/d1";
 
-/** DNS answers nothing, and anything else is refused: forwarding checks must never reach for Cloudflare's API. */
+/** DNS answers nothing, and anything else is refused: forwarding checks must never reach for a provider's API. */
 let fetched: string[];
 beforeEach(() => {
-  bustCaches();
+  bustResendCache();
   fetched = [];
   vi.stubGlobal("fetch", async (input: string | URL) => {
     fetched.push(new URL(String(input)).host);
@@ -28,7 +28,7 @@ async function env(): Promise<Env> {
 /** A domain and an address that have each had a test delivered. */
 async function ready(e: Env, domain = "example.com", to = "me@example.com") {
   await addDomain(e, domain);
-  await testDomain(e, domain, to);
+  await sendTest(e, "cloudflare", domain, to);
 }
 
 const on = { name: "Portfolio", mode: "server", forward_enabled: true, sender_email: "contact@example.com" };
@@ -43,14 +43,14 @@ describe("what forwarding needs from the Cloudflare Worker", () => {
   it("needs a domain to send from, and says where to add one", async () => {
     const p = await forwardingProblem(await env(), input(["me@example.com"]));
     expect(p?.code).toBe("forwarding_needs_cloudflare");
-    expect(p?.message).toMatch(/Account settings → Cloudflare Worker/);
+    expect(p?.message).toMatch(/Account settings → Email providers/);
   });
 
   it("only sends from a domain that has had a test delivered", async () => {
     const e = await env();
     await addDomain(e, "example.com"); // written down, not tested
     expect(await forwardingProblem(e, input(["me@example.com"]))).toMatchObject({ code: "sender_untested", field: "sender_email" });
-    await testDomain(e, "example.com", "me@example.com");
+    await sendTest(e, "cloudflare", "example.com", "me@example.com");
     expect(await forwardingProblem(e, input(["me@example.com"]))).toBeNull();
     // A tested domain doesn't make another one usable.
     expect(await forwardingProblem(e, input(["me@example.com"], "contact@other.org"))).toMatchObject({ code: "sender_untested" });
