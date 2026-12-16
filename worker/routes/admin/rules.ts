@@ -49,7 +49,7 @@ rulesRoutes.post("/inboxes/:id/rules/test", async (c) => {
   const body = (await c.req.json().catch(() => null)) as { match_type?: unknown; conditions?: unknown } | null;
   const given = Array.isArray(body?.conditions) ? (body.conditions as Condition[]).slice(0, MAX_CONDITIONS) : [];
   const complete = given.every((x) => typeof x?.field === "string" && typeof x.value === "string" && !conditionProblem(x));
-  return c.json({ ok: true, ...(await testRule(c.env, inbox, { match_type: body?.match_type === "any" ? "any" : "all", conditions: complete ? given : [] })) });
+  return c.json({ ok: true, ...(await testRule(c.env, inbox, { match_type: body?.match_type === "any" || body?.match_type === "everything" ? body.match_type : "all", conditions: complete ? given : [] })) });
 });
 
 /** The order drop and spam / archive rules are checked in: `ids` lists a stage's rules, first one first. */
