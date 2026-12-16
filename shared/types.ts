@@ -249,6 +249,8 @@ export interface PlanUsage {
   messages_limit: number | null;
   messages_used: number;
   retention_limit_days: number | null;
+  /** When the message allowance starts again (ms): the account's own cycle, not a calendar month. Absent when the service doesn't say. */
+  resets_at?: number | null;
 }
 
 export interface SessionInfo {

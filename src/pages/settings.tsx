@@ -152,8 +152,9 @@ function Usage({ usage, inboxes: count, maxBytes }: { usage: PlanUsage; inboxes:
   const used = useTween(usage.messages_used);
   const limit = usage.messages_limit;
   const share = limit ? Math.min(1, usage.messages_used / limit) : 0;
+  // The service says when this account's allowance starts again. Without that, the first of next month is the best guess.
   const now = new Date();
-  const next = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1)).toLocaleDateString("en-GB", { day: "numeric", month: "long", timeZone: "UTC" });
+  const next = new Date(usage.resets_at ?? Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1)).toLocaleDateString("en-GB", { day: "numeric", month: "long", timeZone: "UTC" });
   const full = usage.inboxes_limit !== null && count >= usage.inboxes_limit;
   const figures: [string, string, string?][] = [
     ["Inboxes", usage.inboxes_limit === null ? `${count}, no limit` : `${count} of ${usage.inboxes_limit}`, full ? "All in use" : undefined],
