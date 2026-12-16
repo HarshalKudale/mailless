@@ -165,7 +165,9 @@ async function sendEmail(env: Env, m: RelayMessage, to: string[]): Promise<Send>
   } catch (e) {
     const error = describeError(e);
     console.error("email relay failed", inbox.slug, error.code, error.message, ERROR_HINTS[error.code] ?? "");
-    return { success: false, status_code: null, response_snippet: error.message, error: error.message, error_code: error.code, retryable: true };
+    // An error that says `retryable: false` (a sender's allowance used up, say) can't be helped by waiting 5 and 30 minutes.
+    const retryable = !(e && typeof e === "object" && (e as { retryable?: unknown }).retryable === false);
+    return { success: false, status_code: null, response_snippet: error.message, error: error.message, error_code: error.code, retryable };
   }
 }
 
