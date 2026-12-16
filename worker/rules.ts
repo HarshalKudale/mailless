@@ -5,7 +5,7 @@
 import type { Env } from "./env";
 import {
   ANY_FIELD, MAX_CONDITIONS, MAX_MESSAGE, RULE_STAGES, conditionProblem, holds, matches, readField, valued, asText,
-  type Condition, type Envelope, type Rule, type RuleAction, type RuleStage, type RuleTest, type TestResult,
+  type Condition, type Envelope, type MatchType, type Rule, type RuleAction, type RuleStage, type RuleTest, type TestResult,
 } from "../shared/rules";
 import { uuid } from "./crypto";
 import { ValidationError } from "./inboxes";
@@ -24,7 +24,8 @@ function rowToRule(r: RuleRow): Rule | null {
   try {
     return {
       id: r.id, inbox_id: r.inbox_id, stage: r.stage as RuleStage, name: r.name, enabled: !!r.enabled,
-      match_type: r.match_type === "any" ? "any" : "all",
+      // Only a relay rule can match everything; a row in another stage that says so by hand matches nothing.
+      match_type: r.match_type === "any" ? "any" : r.match_type === "everything" && r.stage === "relay" ? "everything" : "all",
       conditions: JSON.parse(r.conditions_json) as Condition[],
       action: JSON.parse(r.action_json) as RuleAction,
       hit_count: r.hit_count, created_at: r.created_at,
@@ -139,7 +140,7 @@ function parseAction(stage: RuleStage, raw: unknown, targets: Set<string>): Rule
   return { type: a.type, target_ids: ids };
 }
 
-export interface RuleInput { stage: RuleStage; name: string; enabled: boolean; match_type: "all" | "any"; conditions: Condition[]; action: RuleAction }
+export interface RuleInput { stage: RuleStage; name: string; enabled: boolean; match_type: MatchType; conditions: Condition[]; action: RuleAction }
 
 /** `targets` are the inbox's relay target ids. A rule that discards messages has to be confirmed. */
 export function parseRuleInput(body: unknown, targets: Set<string>, existing?: Rule): RuleInput {
@@ -149,9 +150,11 @@ export function parseRuleInput(body: unknown, targets: Set<string>, existing?: R
   if (!stage) throw new ValidationError("stage must be drop, check, categorize or relay.", "stage");
   const name = typeof b.name === "string" ? b.name.trim() : (existing?.name ?? "");
   if (!name || name.length > 80) throw new ValidationError("Give the rule a name (up to 80 characters).", "name");
-  const match_type = b.match_type === undefined ? (existing?.match_type ?? "all") : b.match_type === "any" ? "any" : "all";
+  if (b.match_type === "everything" && stage !== "relay") throw new ValidationError("Only a relay rule can match every message.", "match_type");
+  const match_type: MatchType = b.match_type === undefined ? (existing?.match_type ?? "all") : b.match_type === "any" ? "any" : b.match_type === "everything" ? "everything" : "all";
   const enabled = typeof b.enabled === "boolean" ? b.enabled : (existing?.enabled ?? true);
-  const conditions = b.conditions === undefined && existing ? existing.conditions : parseConditions(b.conditions);
+  // Matching every message needs no conditions. A rule that did, and is changed to look at them, must be given some.
+  const conditions = match_type === "everything" ? [] : b.conditions === undefined && existing?.conditions.length ? existing.conditions : parseConditions(b.conditions);
   const action = b.action === undefined && existing ? existing.action : parseAction(stage, b.action, targets);
   // Renaming it or switching it off needs no second thought; changing what it catches does.
   const catchesMore = !existing || b.conditions !== undefined || b.match_type !== undefined;
@@ -214,7 +217,7 @@ function whyNot(conditions: Condition[], env: Envelope): string {
 }
 
 /** Runs a draft over the latest stored messages. Dropped ones were never stored, so they can't be among them. */
-export async function testRule(env: Env, inbox: ViewInbox & { id: string }, draft: { match_type: "all" | "any"; conditions: Condition[] }): Promise<RuleTest> {
+export async function testRule(env: Env, inbox: ViewInbox & { id: string }, draft: { match_type: MatchType; conditions: Condition[] }): Promise<RuleTest> {
   const rows = (await env.DB.prepare(
     `SELECT id, created_at, country, ${SOURCE_COLUMNS.join(", ")} FROM messages
      WHERE mapping_id = ? AND (body IS NOT NULL OR body_key IS NOT NULL) AND COALESCE(error_code, '') <> 'invalid_signature'
@@ -241,7 +244,7 @@ export async function testRule(env: Env, inbox: ViewInbox & { id: string }, draf
     // Each condition is yes, no, or (for something never saved) unknown.
     const each = draft.conditions.map((c) => (unsavedField(c.field) ? null : holds(c, envelope)));
     const decided = draft.match_type === "any" ? true : false; // the answer that settles it on its own
-    const match = !each.length ? null : each.includes(decided) ? decided : each.includes(null) ? null : !decided;
+    const match = draft.match_type === "everything" ? true : !each.length ? null : each.includes(decided) ? decided : each.includes(null) ? null : !decided;
     results.push({ id: row.id, title, created_at: row.created_at, match, why: match === false ? whyNot(draft.conditions, envelope) : "" });
   }
   const order = ["body.", "header.", "meta.", "raw"];

@@ -76,6 +76,9 @@ describe("reading a message's fields", () => {
     expect(matches({ match_type: "all", conditions }, envelope({ a: 1 }))).toBe(false);
     expect(matches({ match_type: "any", conditions }, envelope({ a: 1 }))).toBe(true);
     expect(matches({ match_type: "all", conditions: [] }, envelope())).toBe(false);
+    // Only a rule that says "everything" catches a message with no conditions, and then even an empty one.
+    expect(matches({ match_type: "everything", conditions: [] }, envelope())).toBe(true);
+    expect(matches({ match_type: "everything", conditions: [] }, envelope({ a: 1 }))).toBe(true);
   });
 
   it("reads JSON, forms, text and GitHub's wrapped payload the same way", async () => {
@@ -280,6 +283,52 @@ describe("stage 4: relay", () => {
     expect(await listRules(w.env, w.inbox.id)).toMatchObject([{ enabled: false, action: { target_ids: [] } }]);
     await w.dash(path, "DELETE", { address: "all@x.co" });
     expect((await w.get())).toMatchObject({ forward_enabled: false, forward_to: [] });
+  });
+
+  it("can send every message to a relay, however empty, and still be held back by a rule", async () => {
+    const w = await setup();
+    const chat = await w.hook("chat", "rule_only");
+    const other = await w.hook("other", "rule_only");
+    const every = await w.dash(`/inboxes/${w.inbox.id}/rules`, "POST", { stage: "relay", name: "All of it", match_type: "everything", action: { type: "route_to", target_ids: [chat] } });
+    expect(every.status, JSON.stringify(every.body)).toBe(201);
+    expect(every.body.rule).toMatchObject({ match_type: "everything", conditions: [] });
+    await w.rule("relay", [["body.quiet", "exists"]], { type: "suppress", target_ids: [chat] });
+
+    const first = await w.post({ n: 1 });
+    const second = await w.post({ other: "x" }, { "x-github-event": "ping" });
+    expect(w.sent).toEqual([HOOK + "chat", HOOK + "chat"]);
+    expect(w.jobs(first.body.id).map((j) => j.relay_id)).toEqual([chat]);
+    expect(w.jobs(second.body.id).map((j) => j.relay_id)).toEqual([chat]);
+    expect(w.jobs(first.body.id).some((j) => j.relay_id === other)).toBe(false);
+
+    w.sent.length = 0;
+    const quiet = await w.post({ quiet: true });
+    expect(w.sent).toEqual([]);
+    expect(w.jobs(quiet.body.id).find((j) => j.relay_id === chat)?.state).toBe("held");
+
+    // Renaming it keeps it matching everything; giving it conditions again needs conditions.
+    const id = every.body.rule.id as string;
+    const stored = async () => (await listRules(w.env, w.inbox.id)).find((r) => r.id === id);
+    expect((await w.dash(`/inboxes/${w.inbox.id}/rules/${id}`, "PATCH", { name: "Everything" })).status).toBe(200);
+    expect(await stored()).toMatchObject({ name: "Everything", match_type: "everything", conditions: [] });
+    const bare = await w.dash(`/inboxes/${w.inbox.id}/rules/${id}`, "PATCH", { match_type: "all" });
+    expect(bare.status).toBe(400);
+    const back = await w.dash(`/inboxes/${w.inbox.id}/rules/${id}`, "PATCH", { match_type: "all", conditions: [{ field: "body.n", op: "exists", value: "" }] });
+    expect(back.status).toBe(200);
+    expect(await stored()).toMatchObject({ match_type: "all", conditions: [{ field: "body.n" }] });
+  });
+
+  it("allows matching every message in the relay stage only", async () => {
+    const w = await setup();
+    for (const stage of ["drop", "check", "categorize"]) {
+      const r = await w.dash(`/inboxes/${w.inbox.id}/rules`, "POST", { stage, name: "all", match_type: "everything", action: { type: "spam" }, confirm: true });
+      expect(r.status, stage).toBe(400);
+    }
+    // Even one written into the database by hand does nothing outside the relay stage.
+    w.raw.prepare("INSERT INTO inbox_rules (id, inbox_id, stage, name, enabled, priority, match_type, conditions_json, action_json, created_at) VALUES ('x', ?, 'drop', 'x', 1, 1, 'everything', '[]', '{\"type\":\"drop\"}', 1)").run(w.inbox.id);
+    expect(await listRules(w.env, w.inbox.id)).toMatchObject([{ id: "x", match_type: "all" }]);
+    expect((await w.post({ n: 1 })).body.ok).toBe(true);
+    expect(w.messages()).toHaveLength(1);
   });
 
   it("takes a deleted relay out of its rules, and refuses one that isn't this inbox's", async () => {

@@ -33,13 +33,19 @@ export type RuleAction =
   | { type: "route_to"; target_ids: string[] }
   | { type: "suppress"; target_ids: string[]; all?: boolean };
 
+/**
+ * How a rule's conditions combine. `everything` is a relay rule with no conditions: every message that reaches the relay stage
+ * matches it. It is allowed in that stage only; anywhere else it would discard, turn away or file away all mail.
+ */
+export type MatchType = "all" | "any" | "everything";
+
 export interface Rule {
   id: string;
   inbox_id: string;
   stage: RuleStage;
   name: string;
   enabled: boolean;
-  match_type: "all" | "any";
+  match_type: MatchType;
   conditions: Condition[];
   action: RuleAction;
   hit_count: number;
@@ -182,8 +188,9 @@ export function holds(c: Condition, env: Envelope): boolean {
   return NEGATED.has(c.op) ? found.every(test) : found.some(test);
 }
 
-/** A rule with no conditions matches nothing: it would otherwise catch every message. */
+/** A rule with no conditions matches nothing, unless it says so: it would otherwise catch every message by accident. */
 export function matches(rule: Pick<Rule, "match_type" | "conditions">, env: Envelope): boolean {
+  if (rule.match_type === "everything") return true;
   if (!rule.conditions.length) return false;
   return rule.match_type === "any" ? rule.conditions.some((c) => holds(c, env)) : rule.conditions.every((c) => holds(c, env));
 }

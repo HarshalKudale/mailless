@@ -162,6 +162,7 @@ export function RulesTab({ inbox, rules, targets, onRelays }: { inbox: Inbox; ru
                     <span className={cn("rounded-full border px-2.5 py-0.5 text-xs font-medium", action.bad && "text-destructive")}>{action.text}</span>
                   </div>
                   <div className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-muted-foreground">
+                    {r.match_type === "everything" && <span>Every message</span>}
                     {r.conditions.map((x, j) => (
                       <Fragment key={j}>
                         <span>{j === 0 ? "When" : r.match_type === "any" ? "or" : "and"}</span>

@@ -19,7 +19,7 @@ export interface RuleDraft {
   id: string | null;
   stage: RuleStage;
   name: string;
-  match_type: "all" | "any";
+  match_type: Rule["match_type"];
   conditions: Condition[];
   sort: "spam" | "archive";
   /** What a check tells the sender. */
@@ -39,7 +39,7 @@ export const blankRule = (stage: RuleStage, preset: Partial<RuleDraft> = {}): Ru
 export function draftOf(r: Rule): RuleDraft {
   const a = r.action;
   return blankRule(r.stage, {
-    id: r.id, name: r.name, match_type: r.match_type, conditions: r.conditions,
+    id: r.id, name: r.name, match_type: r.match_type, conditions: r.conditions.length ? r.conditions : [empty()],
     ...(a.type === "spam" || a.type === "archive" ? { sort: a.type } : {}),
     ...(a.type === "reject" ? { message: a.message } : {}),
     ...(a.type === "route_to" || a.type === "suppress" ? { relay: a.type, ids: a.target_ids } : {}),
@@ -97,7 +97,8 @@ export function RuleDrawer({ inboxId, initial, targets, onClose }: { inboxId: st
     try { await fn(); toast.success(ok); onClose(); } catch (e) { toast.error((e as Error).message); }
   };
 
-  const ready = d.conditions.length > 0 && d.conditions.every((x) => !conditionProblem(x));
+  const everything = d.match_type === "everything";
+  const ready = everything || (d.conditions.length > 0 && d.conditions.every((x) => !conditionProblem(x)));
   const hasAction = d.stage === "drop" ? d.confirmed : d.stage === "check" || d.stage === "categorize" || (d.relay === "suppress" && d.every) || d.ids.some((id) => targets.some((t) => t.id === id));
   const results = test.data?.results ?? [];
   const unsaved = test.data?.unsaved ?? [];
@@ -128,9 +129,11 @@ export function RuleDrawer({ inboxId, initial, targets, onClose }: { inboxId: st
       <div className="flex flex-col gap-2.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 className="font-semibold">When</h3>
-          <Segmented label="Match" value={d.match_type} onChange={(match_type) => set({ match_type })} options={[["all", "All conditions"], ["any", "Any condition"]]} />
+          <Segmented className="max-sm:w-full" label="Match" value={d.match_type} onChange={(match_type) => { set({ match_type }); setPicking(null); }}
+            options={d.stage === "relay" ? [["all", "All conditions"], ["any", "Any condition"], ["everything", "Every message"]] : [["all", "All conditions"], ["any", "Any condition"]]} />
         </div>
-        {d.conditions.map((x, i) => {
+        {everything && <p className="text-[13px] text-muted-foreground">Matches every message that gets this far. Messages that were dropped, turned away, or marked as spam or archived are never relayed.</p>}
+        {!everything && d.conditions.map((x, i) => {
           const problem = x.field.trim() && (x.value || !valued(x.op)) ? conditionProblem(x) : null;
           return (
             <div key={i} className="flex flex-col gap-1.5">
@@ -164,12 +167,12 @@ export function RuleDrawer({ inboxId, initial, targets, onClose }: { inboxId: st
             </div>
           );
         })}
-        <div className="flex flex-wrap gap-2 max-sm:grid max-sm:grid-cols-2">
+        {!everything && <div className="flex flex-wrap gap-2 max-sm:grid max-sm:grid-cols-2">
           <Button variant="outline" className={settingsButton} disabled={d.conditions.length >= MAX_CONDITIONS} onClick={() => { set({ conditions: [...d.conditions, empty()] }); setPicking(null); }}>Add condition</Button>
           <Button variant="ghost" className={cn(settingsButton, "max-sm:border-border")} onClick={() => setPicking(picking === null ? d.conditions.length - 1 : null)}>Browse fields</Button>
-        </div>
-        {picking !== null && test.data && !paths.length && <p className="text-[13px] text-muted-foreground">No stored messages yet, so there are no fields to choose from. Type one, such as body.email.</p>}
-        <p className="text-[13px] text-muted-foreground">One value per line matches any of them, and body.* means any field. A field the message doesn’t have never matches, except with “does not exist” and “is missing or empty”.</p>
+        </div>}
+        {!everything && picking !== null && test.data && !paths.length && <p className="text-[13px] text-muted-foreground">No stored messages yet, so there are no fields to choose from. Type one, such as body.email.</p>}
+        {!everything && <p className="text-[13px] text-muted-foreground">One value per line matches any of them, and body.* means any field. A field the message doesn’t have never matches, except with “does not exist” and “is missing or empty”.</p>}
       </div>
 
       <div className="flex flex-col gap-2.5">
