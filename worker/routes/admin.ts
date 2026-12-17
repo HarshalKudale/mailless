@@ -30,6 +30,16 @@ admin.use("*", async (c, next) => {
   return requireAdmin(c, next);
 });
 
+// An account that can only be looked at: everything that changes something is refused here, an extension's routes included.
+const ALWAYS = /\/(logout|sign-out-everywhere)$/;
+admin.use("*", async (c, next) => {
+  if (c.env.TENANT !== undefined && !["GET", "HEAD", "OPTIONS"].includes(c.req.method) && !ALWAYS.test(new URL(c.req.url).pathname) && !c.env.EXTENSION?.staysOpen?.includes(new URL(c.req.url).pathname)) {
+    const why = await c.env.EXTENSION?.readOnly?.(c.env, c.env.TENANT);
+    if (why) return err(c, 403, "read_only", why);
+  }
+  await next();
+});
+
 // With accounts: someone else's inbox or message answers exactly like one that doesn't exist.
 admin.use("/inboxes/:id/*", async (c, next) => {
   if (c.env.TENANT !== undefined && !(await getInboxById(c.env, c.req.param("id") ?? ""))) return err(c, 404, "not_found", "Inbox not found");

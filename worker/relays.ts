@@ -33,6 +33,7 @@ export interface RelayMessage {
   /** Null for an old message that kept only its fields. */
   received: Received | null;
   at: number;
+  /** From when the dashboard could add test messages; older rows may still be one. */
   isTest: boolean;
   origin: string | null;
   country: string | null;
@@ -93,7 +94,7 @@ export const destinationRows = async (env: Env, inboxId: string): Promise<Destin
  * target, and a rule that holds it back wins over both. `held` is for one that would have had it but for a rule (or its
  * own conditions); a rule-only target nothing sends to is simply not part of the message.
  */
-function routing(rules: Rule[], ignore: boolean) {
+function routing(rules: Rule[]) {
   const sent = new Set<string>();
   const stopped = new Set<string>();
   let nobody = false;
@@ -105,7 +106,6 @@ function routing(rules: Rule[], ignore: boolean) {
     }
   }
   return (id: string, mode: string, ownConditions: () => boolean): "send" | "held" | "none" => {
-    if (ignore) return "send";
     const wanted = sent.has(id) || (mode !== "rule_only" && ownConditions());
     if (wanted && !nobody && !stopped.has(id)) return "send";
     return sent.has(id) || mode !== "rule_only" ? "held" : "none";
@@ -113,9 +113,9 @@ function routing(rules: Rule[], ignore: boolean) {
 }
 
 /** Where a new message has to go. `relayRules` are the inbox's relay rules that it matched. */
-export async function planRelays(env: Env, inbox: InternalInbox, fields: [string, string][], opts: { ignoreRules?: boolean; relayRules?: Rule[] } = {}): Promise<Planned[]> {
+export async function planRelays(env: Env, inbox: InternalInbox, fields: [string, string][], opts: { relayRules?: Rule[] } = {}): Promise<Planned[]> {
   const plan: Planned[] = [];
-  const decide = routing(opts.relayRules ?? [], !!opts.ignoreRules);
+  const decide = routing(opts.relayRules ?? []);
   if (canForward(env, inbox)) {
     const own = () => matchesRules(inbox.forward_rules, fields, inbox.forward_match);
     const each = emailTargets(inbox).filter((t) => t.enabled).map((t) => [t.address, decide(t.id, t.mode, own)] as const);
@@ -136,12 +136,12 @@ export async function planRelays(env: Env, inbox: InternalInbox, fields: [string
   return plan;
 }
 
-/** The jobs as one insert (D1 counts queries). `once` leaves nothing for the retry sweep to pick up. */
-export function jobStatements(env: Env, messageId: string, plan: Planned[], baseUrl: string, once = false): D1PreparedStatement[] {
+/** The jobs as one insert (D1 counts queries). */
+export function jobStatements(env: Env, messageId: string, plan: Planned[], baseUrl: string): D1PreparedStatement[] {
   if (!plan.length) return [];
   const now = Date.now();
   const values = plan.map(() => "(?, ?, ?, ?, ?, ?, ?, ?)").join(", ");
-  const args = plan.flatMap((p) => [messageId, p.relay_id, p.type, p.name.slice(0, 2600), p.held ? "held" : "pending", p.held || once ? null : now + LEASE_MS, baseUrl, now]);
+  const args = plan.flatMap((p) => [messageId, p.relay_id, p.type, p.name.slice(0, 2600), p.held ? "held" : "pending", p.held ? null : now + LEASE_MS, baseUrl, now]);
   return [env.DB.prepare(`INSERT INTO relay_jobs (message_id, relay_id, type, name, state, next_attempt_at, base_url, updated_at) VALUES ${values}`).bind(...args)];
 }
 
@@ -160,7 +160,7 @@ async function sendEmail(env: Env, m: RelayMessage, to: string[]): Promise<Send>
   const { inbox, view } = m;
   const composed = composeSubmission(inbox, view.fields, { recordId: m.id, origin: m.origin, country: m.country, at: m.at, isTest: m.isTest, event: view.event });
   try {
-    const res = await sendMail(env, { provider: inbox.forward_provider, from: inbox.sender_email, fromName: inbox.sender_name || inbox.name, to, composed: { ...composed, subject: view.subject || composed.subject, replyTo: view.reply_to } });
+    const res = await sendMail(env, { messageId: m.id, provider: inbox.forward_provider, from: inbox.sender_email, fromName: inbox.sender_name || inbox.name, to, composed: { ...composed, subject: view.subject || composed.subject, replyTo: view.reply_to } });
     return { success: true, status_code: null, response_snippet: null, retryable: true, emailId: res.messageId ?? null };
   } catch (e) {
     const error = describeError(e);
@@ -180,10 +180,10 @@ async function sendDestination(env: Env, m: RelayMessage, row: DestinationRow, b
 }
 
 /**
- * Makes the tries a job is due for and records them. `auto` follows the retry schedule, `once` and `manual` try exactly
+ * Makes the tries a job is due for and records them. `auto` follows the retry schedule, `manual` tries exactly
  * once. A result from an automatic try never overwrites what a manual retry has said since, unless it got through.
  */
-async function runJob(env: Env, m: RelayMessage, p: Planned, mode: "auto" | "once" | "manual", baseUrl: string, made = 0): Promise<RelayResult> {
+async function runJob(env: Env, m: RelayMessage, p: Planned, mode: "auto" | "manual", baseUrl: string, made = 0): Promise<RelayResult> {
   let attempts = made;
   for (;;) {
     let sent: Send;
@@ -221,8 +221,8 @@ async function runJob(env: Env, m: RelayMessage, p: Planned, mode: "auto" | "onc
 }
 
 /** The first tries for a new message. Never throws. */
-export function dispatch(env: Env, m: RelayMessage, plan: Planned[], baseUrl: string, once = false): Promise<RelayResult[]> {
-  return Promise.all(plan.filter((p) => !p.held).map((p) => runJob(env, m, p, once ? "once" : "auto", baseUrl)));
+export function dispatch(env: Env, m: RelayMessage, plan: Planned[], baseUrl: string): Promise<RelayResult[]> {
+  return Promise.all(plan.filter((p) => !p.held).map((p) => runJob(env, m, p, "auto", baseUrl)));
 }
 
 /**

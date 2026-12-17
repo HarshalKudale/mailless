@@ -44,6 +44,15 @@ export async function tooManyAttempts(c: Context<{ Bindings: Env }>, bucket: str
   return null;
 }
 
+/** Tests of an email domain, an address or a relay a minute. */
+export const TESTS_A_MINUTE = 6;
+
+/** A test goes out to somewhere else at the press of a button and counts against no allowance, so tests are rationed. */
+export async function tooManyTests(c: Context<{ Bindings: Env }>): Promise<Response | null> {
+  const { count, resetIn } = await hit(c.env, `relaytest:${c.env.TENANT ?? "own"}`, 60, TESTS_A_MINUTE);
+  return count > TESTS_A_MINUTE ? c.json({ ok: false, error: { code: "too_many_tests", message: "That's a lot of tests. Wait a minute, then try again." } }, 429, { "Retry-After": String(resetIn) }) : null;
+}
+
 /** D1 allows 100 bound values per query, so a long list of ids is handled in slices. */
 export const slices = (ids: string[]) => Array.from({ length: Math.ceil(ids.length / 90) }, (_, i) => ids.slice(i * 90, (i + 1) * 90));
 

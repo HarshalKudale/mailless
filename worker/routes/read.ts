@@ -4,6 +4,7 @@ import type { Env } from "../env";
 import { sha256Hex } from "../crypto";
 import { getInboxBySlug, keySeen, type InternalInbox } from "../inboxes";
 import { hit } from "../ratelimit";
+import { envFor } from "../tenant";
 import { pageThatFits, viewRow, SOURCE_COLUMNS, type SourceRow } from "../view";
 
 /**
@@ -28,6 +29,8 @@ const done = (body: unknown) => new Response(JSON.stringify({ ok: true, ...(body
 async function authorize(c: Ctx): Promise<{ inbox: InternalInbox } | Response> {
   const inbox = await getInboxBySlug(c.env, c.req.param("slug") ?? "");
   if (!inbox) return fail(404, "not_found", "Inbox not found.");
+  const env = envFor(c.env, inbox._owner);
+  if (env.TENANT && (await env.EXTENSION?.off?.(env, env.TENANT))) return fail(404, "not_found", "Inbox not found.");
   const m = /^Bearer\s+(\S+)$/i.exec(c.req.header("Authorization") ?? "");
   const key = m?.[1] ?? c.req.header("X-API-Key");
   if (!key) return fail(401, "missing_api_key", "Send your read key as 'Authorization: Bearer <key>'.");
@@ -81,6 +84,9 @@ readApi.get("/:slug/messages/:id", async (c) => {
 readApi.patch("/:slug/messages/:id", async (c) => {
   const a = await authorize(c);
   if (a instanceof Response) return a;
+  const env = envFor(c.env, a.inbox._owner);
+  const why = env.TENANT && (await env.EXTENSION?.readOnly?.(env, env.TENANT));
+  if (why) return fail(403, "read_only", why);
   const body = (await c.req.json().catch(() => null)) as { read?: unknown } | null;
   if (typeof body?.read !== "boolean") return fail(400, "validation", "Send {\"read\": true} or {\"read\": false}.");
   const res = await c.env.DB.prepare(`UPDATE messages SET read_at = ${body.read ? "COALESCE(read_at, ?)" : "NULL"} WHERE id = ? AND mapping_id = ? AND status = 'received' AND trashed_at IS NULL`)

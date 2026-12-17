@@ -114,7 +114,7 @@ export const ERROR_HINTS: Record<string, string> = {
   E_EMAIL_SENDING_NOT_READY: "Domain onboarding is still in progress. Retry in a few minutes.",
   E_RATE_LIMIT_EXCEEDED: "Cloudflare's per-zone sending rate limit was hit. Retry shortly.",
   E_DAILY_LIMIT_EXCEEDED: "Cloudflare's daily sending quota was reached.",
-  E_EMAIL_UNAVAILABLE: "Email isn't available for this account. It is part of the Pro and Team plans.",
+  E_EMAIL_UNAVAILABLE: "Email isn't available for this account. It is part of the Pro and Scale plans.",
   E_RECIPIENT_NOT_VERIFIED: "That address isn't verified. Verify it under Account settings → Email destinations.",
   E_RECIPIENT_SUPPRESSED: "An address is on Cloudflare's suppression list.",
   E_RESEND_DOMAIN_NOT_VERIFIED: "The sender domain isn't verified in Resend. Add the DNS records Resend shows for it, then try again.",
@@ -126,14 +126,15 @@ export const ERROR_HINTS: Record<string, string> = {
 
 export async function sendMail(
   env: Env,
-  m: { provider: ForwardProvider; from: string; fromName: string; to: string[]; composed: Composed },
+  /** `messageId`: the stored message this is a copy of, so that a retry can be told from a new email. */
+  m: { messageId?: string; provider: ForwardProvider; from: string; fromName: string; to: string[]; composed: Composed },
 ): Promise<{ messageId: string }> {
   const fromName = cleanLine(m.fromName, 80).replace(/[<>"\;:,@]/g, "");
   if (env.EXTENSION) {
     // With accounts email only goes through the extension's relay, whatever the inbox says about a provider or a sender.
     // Nothing else is tried: an account that can't send, doesn't send.
     if (env.TENANT === undefined || !env.EXTENSION.email) throw Object.assign(new Error("Email isn't available for this account."), { code: "E_EMAIL_UNAVAILABLE" });
-    return env.EXTENSION.email.send(env, { to: m.to, fromName, composed: m.composed });
+    return env.EXTENSION.email.send(env, { messageId: m.messageId, to: m.to, fromName, composed: m.composed });
   }
   if (m.provider === "resend") {
     return sendViaResend(env, { from: m.from, fromName, to: m.to, subject: m.composed.subject, html: m.composed.html, text: m.composed.text, replyTo: m.composed.replyTo });

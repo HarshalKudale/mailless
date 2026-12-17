@@ -4,7 +4,7 @@ import { Loader2, Menu } from "lucide-react";
 import { SidebarInset, SidebarProvider, useSidebar } from "@/components/ui/sidebar";
 import { Button } from "@/components/ui/button";
 import { AppSidebar, BRAND } from "@/components/app-sidebar";
-import { useInboxes } from "@/lib/api";
+import { useInboxes, useInstance } from "@/lib/api";
 import { readPath } from "@/lib/scope";
 import { cn } from "@/lib/utils";
 
@@ -31,6 +31,7 @@ function PhoneBar() {
 
 export function AppShell() {
   const { pathname } = useLocation();
+  const readOnly = useInstance().data?.instance.read_only;
   // The mail view fills the window like a mail client; every other page is a normal scrolling page.
   const mail = pathname.startsWith("/mail");
   // Account settings has a column of its own beside the page, so it lays itself out edge to edge.
@@ -47,6 +48,7 @@ export function AppShell() {
       <AppSidebar />
       <SidebarInset className={cn("min-w-0", mail && "h-svh overflow-hidden")}>
         <PhoneBar />
+        {readOnly && <p role="status" className="shrink-0 border-b bg-tint px-4 py-2.5 text-sm text-pretty md:px-7"><strong className="font-semibold">Read only.</strong> {readOnly}</p>}
         {mail
           ? <div className="min-h-0 flex-1">{page}</div>
           : bare ? <div className="flex min-w-0 flex-1 flex-col">{page}</div>

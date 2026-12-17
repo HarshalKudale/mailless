@@ -18,7 +18,6 @@ export interface SubmissionMeta {
   origin: string | null;
   userAgent: string | null;
   authVia: "api_key" | "url_key" | "signature" | "origin" | "dashboard";
-  isTest?: boolean;
   /** Large bodies may go to the R2 bucket (see bodies.ts). */
   toR2?: boolean;
   startedAt: number;
@@ -37,7 +36,7 @@ export interface RecordInput {
 }
 
 const viewFor = (r: RecordInput): Promise<View> =>
-  viewOf(r.received, r.inbox, { status: r.status, is_test: !!r.meta.isTest, error_code: r.error?.code ?? null, auth_via: r.meta.authVia });
+  viewOf(r.received, r.inbox, { status: r.status, is_test: false, error_code: r.error?.code ?? null, auth_via: r.meta.authVia });
 
 /**
  * The row for one message: the request as it arrived, and the facts of its receipt. Nothing derived from the body, except
@@ -54,7 +53,7 @@ async function insertMessage(env: Env, id: string, r: RecordInput, at: number, v
     id,
     r.inbox.id,
     r.status,
-    r.meta.isTest ? 1 : 0,
+    0, // is_test: only rows from when the dashboard could add test messages have it set
     r.error?.code ?? null,
     r.error?.message ?? null,
     preview?.subject ?? "",
@@ -101,7 +100,7 @@ export async function recordMessage(env: Env, r: RecordInput, rules: Rule[] = []
 export interface Accepted {
   id: string;
   view: View;
-  /** Makes the first attempts. Run it after answering the sender; `once` (tests) schedules no retries. */
+  /** Makes the first attempts. Run it after answering the sender. */
   relay(): Promise<RelayResult[]>;
 }
 
@@ -109,19 +108,19 @@ export interface Accepted {
  * Puts an accepted message in the inbox together with a job for every relay it has to go to, in one write, so a message
  * is never stored without its relays being on the list. `baseUrl` is where the dashboard is, for links in notifications.
  */
-export async function acceptMessage(env: Env, inbox: InternalInbox, received: Received, meta: SubmissionMeta, baseUrl: string, opts: { once?: boolean; ignoreRules?: boolean; relayRules?: Rule[] } = {}): Promise<Accepted> {
+export async function acceptMessage(env: Env, inbox: InternalInbox, received: Received, meta: SubmissionMeta, baseUrl: string, opts: { relayRules?: Rule[] } = {}): Promise<Accepted> {
   const id = uuid();
   const at = Date.now();
   const input: RecordInput = { inbox, status: "received", received, meta };
   const view = await viewFor(input);
   const jobs = await planRelays(env, inbox, view.fields, opts);
   const insert = await insertMessage(env, id, input, at, view);
-  await commit(env, insert.key, [insert.statement, ...jobStatements(env, id, jobs, baseUrl, opts.once), ...countHits(env, opts.relayRules ?? [])]);
-  const message = { id, inbox, view, received, at, isTest: !!meta.isTest, origin: meta.origin, country: meta.country };
+  await commit(env, insert.key, [insert.statement, ...jobStatements(env, id, jobs, baseUrl), ...countHits(env, opts.relayRules ?? [])]);
+  const message = { id, inbox, view, received, at, isTest: false, origin: meta.origin, country: meta.country };
   const relay = async () => {
     const [results] = await Promise.all([
-      dispatch(env, message, jobs, baseUrl, opts.once),
-      meta.isTest ? undefined : tell(env, { kind: "message", inbox: { id: inbox.id, name: inbox.name }, messageId: id, subject: view.subject, fields: view.fields }),
+      dispatch(env, message, jobs, baseUrl),
+      tell(env, { kind: "message", inbox: { id: inbox.id, name: inbox.name }, messageId: id, subject: view.subject, fields: view.fields }),
     ]);
     return results;
   };

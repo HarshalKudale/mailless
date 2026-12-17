@@ -10,8 +10,9 @@ import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/in
 import { MessageRow, MessageSkeletons } from "@/components/message-row";
 import { IconAction, MessageReader } from "@/components/message-reader";
 import { Segmented } from "@/components/segmented";
+import { ConnectSteps } from "@/components/connect-steps";
 import { useLeaving } from "@/hooks/use-leaving";
-import { api, countLabel, MAIL_KEYS, useApiMutation, useInboxes, useMessages, type Folder } from "@/lib/api";
+import { api, countLabel, MAIL_KEYS, useApiMutation, useInboxes, useInstance, useMessages, type Folder } from "@/lib/api";
 import { pathFor, readPath, type View } from "@/lib/scope";
 import { emailRecipients } from "@shared/targets";
 import { cn } from "@/lib/utils";
@@ -169,6 +170,8 @@ export default function MailPage() {
   if (oldTab === "all") return <Navigate to={pathFor("messages", inboxId) + (selected ? `?m=${selected}` : "")} replace />;
 
   const title = TITLES[view];
+  const readOnly = !!useInstance().data?.instance.read_only;
+  const unconnected = inbox && view === "messages" && !unreadOnly && !debounced && !list.isLoading && !list.isPlaceholderData && messages.length === 0 && neverUsed(inbox) && !readOnly ? inbox : null;
   const noInboxes = all && inboxes.length === 0;
   const picking = picked.size > 0 || selecting;
   const idle = bulk.isPending || retrying || picked.size === 0;
@@ -254,6 +257,8 @@ export default function MailPage() {
       <section className={cn("min-h-0 min-w-0", !selected && "hidden md:block")} aria-label="Message">
         {selected
           ? <MessageReader key={selected} id={selected} inboxes={inboxes} backLabel={title} onClose={() => open(null)} />
+          : unconnected
+          ? <div className="rise h-full overflow-y-auto"><div className="mx-auto max-w-[720px] px-8 py-12"><h2 className="mb-6 text-2xl font-bold tracking-[-0.02em]">Connect “{unconnected.name}”</h2><ConnectSteps inbox={unconnected} /></div></div>
           : <div className="rise flex h-full flex-col items-center justify-center gap-2 p-6 text-center text-muted-foreground"><InboxIcon className="size-10 opacity-40" /><p className="text-sm">Select a message to read it.</p></div>}
       </section>
     </div>
@@ -283,25 +288,35 @@ function InboxStrip({ inbox }: { inbox: InboxWithStats }) {
   );
 }
 
+/** Nothing has come in yet, as far as what is still here can tell: not in the inbox, not archived, and not caught as spam. */
+const neverUsed = (inbox: InboxWithStats) => inbox.stats.last_at === null && inbox.stats.spam === 0;
+
 function EmptyState({ folder, inbox, searching, noInboxes }: { folder: Folder; inbox?: InboxWithStats; searching: boolean; noInboxes: boolean }) {
+  const readOnly = !!useInstance().data?.instance.read_only;
   let title = "Nothing here yet";
   let text = "";
   if (searching) { title = "No matches"; text = "Try a different search or tab."; }
-  else if (noInboxes) { title = "Create your first inbox"; text = "An inbox gives you an address your contact form can post to. Messages show up here."; }
+  else if (noInboxes && !readOnly) { title = "Create your first inbox"; text = "An inbox gives you an address your contact form can post to. Messages show up here."; }
   else if (folder === "spam") { title = "No spam"; text = "Messages caught by spam protection land here, never in your inbox."; }
   else if (folder === "starred") { title = "No starred messages"; text = "Star a message to find it again quickly."; }
   else if (folder === "failed") { title = "Nothing failed"; text = "Messages whose email copy or webhook did not go through show up here."; }
   else if (folder === "archived") { title = "Nothing archived"; text = "Archive a message to move it out of the inbox without deleting it."; }
   else if (folder === "trash") { title = "Trash is empty"; text = "Deleted messages wait here for 30 days, then are deleted for good."; }
-  else if (inbox) { title = "No messages yet"; text = "Send one from your site, or send a test from the inbox's settings."; }
+  else if (inbox && neverUsed(inbox) && !readOnly) { title = "No messages in this inbox"; text = "Please connect it to something."; }
+  else if (inbox) { title = "No messages in this inbox"; text = readOnly ? "" : "New ones show up here."; }
   else { text = "Messages from all your inboxes show up here."; }
+  const connect = !!inbox && !searching && folder === "inbox" && neverUsed(inbox) && !readOnly;
   return (
-    <div className="rise flex flex-col items-center gap-2 px-6 py-14 text-center">
+    <>
+    <div className={cn("rise flex flex-col items-center gap-2 px-6 py-14 text-center", connect && "max-md:pt-8 max-md:pb-6")}>
       <InboxIcon className="size-9 text-muted-foreground/50" />
       <p className="font-semibold">{title}</p>
       <p className="max-w-xs text-sm text-muted-foreground">{text}</p>
       {noInboxes && <Button asChild size="sm" className="mt-2"><Link to="/inboxes/new">New inbox</Link></Button>}
-      {inbox && !searching && folder === "inbox" && <Button asChild size="sm" variant="outline" className="mt-2"><Link to={`/inboxes/${inbox.id}`}>Open inbox settings</Link></Button>}
+      {inbox && !searching && folder === "inbox" && !connect && <Button asChild size="sm" variant="outline" className="mt-2"><Link to={`/inboxes/${inbox.id}`}>Open inbox settings</Link></Button>}
     </div>
+    {/* With room beside the list, the steps are there instead (see the reader). */}
+    {connect && <div className="border-t px-4 pt-5 pb-10 md:hidden"><ConnectSteps inbox={inbox} /></div>}
+    </>
   );
 }

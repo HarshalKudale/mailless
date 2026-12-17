@@ -18,6 +18,8 @@ export async function retryJob(env: Env, job: DueJob): Promise<void> {
   try {
     const owner = await env.DB.prepare("SELECT mp.user_id FROM messages m JOIN mappings mp ON mp.id = m.mapping_id WHERE m.id = ?").bind(job.message_id).first<{ user_id: string }>();
     const theirs = envFor(env, owner?.user_id ?? "");
+    const why = theirs.TENANT && (await theirs.EXTENSION?.readOnly?.(theirs, theirs.TENANT));
+    if (why) return await giveUp(env, job, why);
     const message = owner && (await loadForRelay(theirs, job.message_id));
     if (!message) return await giveUp(env, job, "The message or its inbox is gone.");
     await retryDue(theirs, message, job);

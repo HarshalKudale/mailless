@@ -37,7 +37,8 @@ export interface BucketRule {
  * all go through, and an address may have stopped being allowed since.
  */
 export interface EmailRelay {
-  send(env: Env, m: { to: string[]; fromName: string; composed: Composed }): Promise<{ messageId: string }>;
+  /** `messageId` names the stored message this is a copy of; without it (a test) the email stands alone. */
+  send(env: Env, m: { messageId?: string; to: string[]; fromName: string; composed: Composed }): Promise<{ messageId: string }>;
   /** Of these addresses, the ones email can't be sent to now. */
   refuse(env: Env, to: string[]): Promise<string[]>;
   /** The account's addresses, for choosing one as a relay: each says whether it can be used now, and why not. */
@@ -46,7 +47,7 @@ export interface EmailRelay {
   from?(env: Env): string;
 }
 
-/** Something an account's owner may want to hear about at once. Test messages are never one. */
+/** Something an account's owner may want to hear about at once. */
 export type Happened = { inbox: { id: string; name: string }; messageId: string; subject: string } & (
   | { kind: "message"; fields: [string, string][] }
   /** A relay has failed and nothing will try it again by itself. */
@@ -70,6 +71,18 @@ export interface Extension {
   purge(env: Env): Promise<boolean | void>;
   /** Why the account's plan doesn't include a feature, or null if it does. Without this, every account has them all. */
   refusal?(env: Env, accountId: string, feature: Feature): Promise<string | null>;
+  /**
+   * Why an account can only be looked at now, or null for an ordinary one. Its inboxes take nothing in, its relays stop, and the
+   * dashboard's API answers only reads (and signing out); deleting what is too old goes on.
+   */
+  readOnly?(env: Env, accountId: string): Promise<string | null>;
+  /** Paths of the extension's own that change something and are open to such an account all the same. */
+  staysOpen?: string[];
+  /**
+   * Whether an account is switched off altogether. `readOnly` has to say why for one of these too, and `account` not to let it in;
+   * this is what stops its read keys.
+   */
+  off?(env: Env, accountId: string): Promise<boolean>;
   bucket?: BucketRule;
 
   email?: EmailRelay;

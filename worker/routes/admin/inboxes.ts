@@ -10,11 +10,9 @@ import { ValidationError, forgetMissing, getInboxById, listInboxesWithStats, own
 import { saveFilterRules } from "../../filters";
 import { forgetTarget, setSpamTrap } from "../../rules";
 import { emailTargetId } from "../../../shared/targets";
-import { acceptMessage } from "../../pipeline";
 import { destinationRows } from "../../relays";
-import { jsonRequest } from "../../stored";
 import { sealTurnstile } from "../../secret-box";
-import { err, notIncluded, checkForwarding, createKey } from "./shared";
+import { err, notIncluded, checkForwarding, createKey, tooManyTests } from "./shared";
 
 export const inboxes = new Hono<{ Bindings: Env }>();
 
@@ -123,29 +121,6 @@ inboxes.delete("/inboxes/:id", async (c) => {
   return c.json({ ok: true });
 });
 
-/** Puts a sample message in the inbox and, if the inbox forwards, emails it too (the answer says how that went). */
-inboxes.post("/inboxes/:id/send-test", async (c) => {
-  const m = await getInboxById(c.env, c.req.param("id"));
-  if (!m) return err(c, 404, "not_found", "Inbox not found");
-  const fields: [string, string][] = [
-    ["name", "Test Visitor"],
-    [m.reply_to_field || "email", "visitor@example.com"],
-    ["message", "This is a test message sent from the dashboard. If you can read this, the inbox works end to end."],
-  ];
-  const origin = new URL(c.req.url).origin;
-  // One try at everything, conditions ignored: this is how people check a new setup, and they're watching.
-  const accepted = await acceptMessage(c.env, m, jsonRequest(fields), {
-    visitorHash: null, country: null, origin, userAgent: "PostSink dashboard", authVia: "dashboard", isTest: true, startedAt: Date.now(),
-  }, origin, { once: true, ignoreRules: true });
-  const results = await accepted.relay();
-  const email = results.find((r) => r.type === "email");
-  if (email && !email.success) {
-    return c.json({ ok: false, record_id: accepted.id, error: { code: email.error_code ?? "relay_failed", message: email.error ?? "The message was stored but couldn't be relayed." } }, 502);
-  }
-  const others = results.filter((r) => r.type !== "email");
-  return c.json({ ok: true, record_id: accepted.id, forwarded: !!email?.success, destinations: { attempted: others.length, failed: others.filter((r) => !r.success).length } });
-});
-
 // ---- destinations (chat and push) -------------------------------------------------------------
 
 inboxes.post("/inboxes/:id/destinations", async (c) => {
@@ -201,6 +176,8 @@ inboxes.post("/inboxes/:id/destinations/:did/test", async (c) => {
   const m = await getInboxById(c.env, c.req.param("id"));
   const row = m && (await c.env.DB.prepare("SELECT * FROM destinations WHERE id = ? AND mapping_id = ?").bind(c.req.param("did"), m.id).first<DestinationRow>());
   if (!m || !row) return err(c, 404, "not_found", "Destination not found");
+  const wait = await tooManyTests(c);
+  if (wait) return wait;
   const fields: [string, string][] = [["title", "Test notification"], ["message", "If you can read this, this destination works."], ["status", "ok"], ["source", "PostSink"]];
   const { outcome } = await deliverRow(c.env, row, noticeFrom({ inboxName: m.name, kind: m.kind, subject: "Test notification", fields, url: `${new URL(c.req.url).origin}/mail/inbox/${m.id}`, at: Date.now() }));
   if (!outcome.ok) return err(c, 502, "delivery_failed", outcome.error);
