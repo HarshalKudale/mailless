@@ -233,7 +233,7 @@ Already run a server that answers the way Resend's API does? Under *Email provid
 3. **From:** in *Inbox settings → Relays → Email sender*, choose the provider, a tested domain and a sender name (`contact@example.com`). A `workers.dev` address can't be a sender.
 4. **To:** *Add relay → Email* lists the addresses that have had a test delivered with that provider. A new relay receives nothing until a relay rule (the inbox's **Rules** tab) sends messages to it.
 
-**Choose which messages are emailed.** Set an address to *Only by rule* and add a relay rule such as `body.message` contains `quote`. **Send a test** and **Email a copy now** send regardless of the rules.
+**Choose which messages are emailed.** Set an address to *Only by rule* and add a relay rule such as `body.message` contains `quote`. **Email a copy now** sends regardless of the rules.
 
 A relay never blocks a message. The visitor is told "sent" once the message is in the inbox; the email goes out afterwards, and if it fails the message shows the reason, is [retried](#relays), and has a **Retry now** button.
 
