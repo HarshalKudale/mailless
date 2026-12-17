@@ -76,6 +76,13 @@ export interface Extension {
    * dashboard's API answers only reads (and signing out); deleting what is too old goes on.
    */
   readOnly?(env: Env, accountId: string): Promise<string | null>;
+  /** Paths of the extension's own that change something and are open to such an account all the same. */
+  staysOpen?: string[];
+  /**
+   * Whether an account is switched off altogether. `readOnly` has to say why for one of these too, and `account` not to let it in;
+   * this is what stops its read keys.
+   */
+  off?(env: Env, accountId: string): Promise<boolean>;
   bucket?: BucketRule;
 
   email?: EmailRelay;

@@ -29,6 +29,8 @@ const done = (body: unknown) => new Response(JSON.stringify({ ok: true, ...(body
 async function authorize(c: Ctx): Promise<{ inbox: InternalInbox } | Response> {
   const inbox = await getInboxBySlug(c.env, c.req.param("slug") ?? "");
   if (!inbox) return fail(404, "not_found", "Inbox not found.");
+  const env = envFor(c.env, inbox._owner);
+  if (env.TENANT && (await env.EXTENSION?.off?.(env, env.TENANT))) return fail(404, "not_found", "Inbox not found.");
   const m = /^Bearer\s+(\S+)$/i.exec(c.req.header("Authorization") ?? "");
   const key = m?.[1] ?? c.req.header("X-API-Key");
   if (!key) return fail(401, "missing_api_key", "Send your read key as 'Authorization: Bearer <key>'.");

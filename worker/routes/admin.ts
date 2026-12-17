@@ -33,7 +33,7 @@ admin.use("*", async (c, next) => {
 // An account that can only be looked at: everything that changes something is refused here, an extension's routes included.
 const ALWAYS = /\/(logout|sign-out-everywhere)$/;
 admin.use("*", async (c, next) => {
-  if (c.env.TENANT !== undefined && !["GET", "HEAD", "OPTIONS"].includes(c.req.method) && !ALWAYS.test(new URL(c.req.url).pathname)) {
+  if (c.env.TENANT !== undefined && !["GET", "HEAD", "OPTIONS"].includes(c.req.method) && !ALWAYS.test(new URL(c.req.url).pathname) && !c.env.EXTENSION?.staysOpen?.includes(new URL(c.req.url).pathname)) {
     const why = await c.env.EXTENSION?.readOnly?.(c.env, c.env.TENANT);
     if (why) return err(c, 403, "read_only", why);
   }

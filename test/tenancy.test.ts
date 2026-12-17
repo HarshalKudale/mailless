@@ -99,6 +99,8 @@ describe("an account that can only be looked at", () => {
     const byScript = (method: string, body?: unknown) => w.request(`/v1/inbox/${hers.slug}/messages/${id}`, { method, headers: { authorization: `Bearer ${readKey}`, "content-type": "application/json" }, body: body ? JSON.stringify(body) : undefined });
     expect((await byScript("GET")).status).toBe(200);
     expect((await byScript("PATCH", { read: true })).status).toBe(403);
+    w.extension.off = async (_env, account) => account === "alice";
+    expect((await byScript("GET")).status).toBe(404);
     expect((await alice.api("/logout", "POST")).status).toBe(200);
 
     // Everyone else is as they were.
