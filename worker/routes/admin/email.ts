@@ -7,8 +7,7 @@ import type { EmailChoice, ForwardProvider } from "../../../shared/types";
 import { isEmail } from "../../filters";
 import * as setup from "../../sender-setup";
 import * as stats from "../../sender-stats";
-import { hit } from "../../ratelimit";
-import { err } from "./shared";
+import { err, tooManyTests } from "./shared";
 
 export const emailRoutes = new Hono<{ Bindings: Env }>();
 
@@ -52,12 +51,6 @@ emailRoutes.delete("/email/domains/:provider/:name", async (c) => {
   await setup.removeDomain(c.env, p, decodeURIComponent(c.req.param("name")));
   return c.json({ ok: true });
 });
-
-/** Tests send real email, so they are rationed. */
-async function tooManyTests(c: Parameters<typeof err>[0] & { env: Env }) {
-  const { count } = await hit(c.env, `relaytest:${c.env.TENANT ?? "own"}`, 60, 6);
-  return count > 6 ? err(c, 429, "too_many_tests", "That's a lot of test emails. Wait a minute, then try again.") : null;
-}
 
 /** Sends a test from a domain to an address, with the domain's provider. A failed test is an answer, not an error. */
 emailRoutes.post("/email/test", async (c) => {

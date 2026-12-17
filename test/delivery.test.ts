@@ -415,12 +415,15 @@ describe("automatic retries", () => {
     });
   });
 
-  it("a test message is tried once and never again", async () => {
+  it("can't be used to add test messages, and rations tests of a relay", async () => {
     const calls = down();
     const { raw, hook, dash, inbox } = await setup();
-    await hook();
-    await dash(`/inboxes/${inbox.id}/send-test`, "POST", {});
-    expect(calls).toHaveLength(1);
-    expect(job(raw)).toMatchObject({ state: "failed", next_attempt_at: null });
+    const { id } = await hook();
+    await expect(dash(`/inboxes/${inbox.id}/send-test`, "POST", {})).rejects.toThrow(); // no such route: a plain 404
+    expect(raw.prepare("SELECT COUNT(*) AS n FROM messages").get()).toEqual({ n: 0 });
+    const tests = [];
+    for (let i = 0; i < 8; i++) tests.push((await dash(`/inboxes/${inbox.id}/destinations/${id}/test`, "POST", {})).status);
+    expect(tests).toEqual([502, 502, 502, 502, 502, 502, 429, 429]);
+    expect(calls).toHaveLength(6);
   });
 });

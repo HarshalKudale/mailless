@@ -49,7 +49,6 @@ export default function InboxSettings() {
   const refresh = [["inbox", id], ...MAIL_KEYS, ["instance"]];
   const patch = useApiMutation((body: unknown) => api(`/inboxes/${id}`, { method: "PATCH", body }), refresh);
   const remove = useApiMutation(() => api(`/inboxes/${id}`, { method: "DELETE" }), refresh);
-  const sendTest = useApiMutation(() => api<{ forwarded: boolean }>(`/inboxes/${id}/send-test`, { method: "POST" }), [...refresh, ["rule-test", id]]);
 
   const m = data?.inbox;
   if (isLoading || !m) return <div className="space-y-4"><Skeleton className="h-10 w-64" /><Skeleton className="h-96" /></div>;
@@ -76,12 +75,6 @@ export default function InboxSettings() {
     try { await patch.mutateAsync({ status: m.status === "active" ? "paused" : "active" }); toast.success(m.status === "active" ? "Inbox paused" : "Inbox resumed"); }
     catch (e) { toast.error((e as Error).message); }
   };
-  const runTest = async () => {
-    try {
-      const r = await sendTest.mutateAsync(undefined as never);
-      toast.success(r.forwarded ? "Test message added, and a copy was emailed" : "Test message added to the inbox");
-    } catch (e) { toast.warning("The test message is in the inbox, but the email copy failed", { description: (e as Error).message }); }
-  };
 
   const quiet = cn(settingsButton, "px-3 font-medium text-muted-foreground max-sm:border-border max-sm:bg-card max-sm:px-1.5 max-sm:text-foreground");
   return (
@@ -90,8 +83,7 @@ export default function InboxSettings() {
         title={<span className="flex flex-wrap items-center gap-2.5">{m.name}
           <span className="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium tracking-normal"><span className={cn("size-[7px] rounded-full", m.status === "active" ? "bg-ok" : "bg-muted-foreground")} />{m.status === "active" ? "Active" : "Paused"}</span></span>}
         description={`${kindMeta(m.kind).title} inbox, receiving from ${m.mode === "browser" ? "the browser" : "services"}`}
-        actions={<div className="flex flex-wrap items-center gap-2 max-sm:grid max-sm:w-full max-sm:grid-cols-3">
-          <Button variant="ghost" className={quiet} onClick={runTest} disabled={sendTest.isPending}>{sendTest.isPending && <Loader2 className="animate-spin" />}Send a test</Button>
+        actions={<div className="flex flex-wrap items-center gap-2 max-sm:grid max-sm:w-full max-sm:grid-cols-2">
           <Button variant="ghost" className={quiet} onClick={toggleStatus} disabled={patch.isPending}>{m.status === "active" ? "Pause" : "Resume"}</Button>
           <Button asChild variant="outline" className={cn(settingsButton, "max-sm:px-1.5")}><Link to={`/mail/inbox/${id}`}>Open inbox</Link></Button>
         </div>}
