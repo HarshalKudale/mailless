@@ -22,6 +22,7 @@ instance.get("/instance", async (c) => {
   const mode = (await authState(env)).mode;
   const usage = env.TENANT === undefined ? undefined : (await env.EXTENSION?.limits(env, env.TENANT))?.usage;
   const exportRefused = env.TENANT === undefined ? null : await env.EXTENSION?.refusal?.(env, env.TENANT, "export");
+  const readOnly = env.TENANT === undefined ? null : await env.EXTENSION?.readOnly?.(env, env.TENANT);
   const refused: Record<string, string> = {};
   if (env.TENANT !== undefined && env.EXTENSION?.refusal) {
     for (const feature of ["signing", "email", ...DESTINATION_TYPES.map((t) => `relay:${t}` as const)] as const) {
@@ -35,6 +36,7 @@ instance.get("/instance", async (c) => {
     storage,
     auth_mode: mode === "setup" ? "password" : mode,
     ...(usage ? { usage } : {}),
+    ...(readOnly ? { read_only: readOnly } : {}),
     ...(exportRefused ? { export_refused: exportRefused } : {}),
     ...(Object.keys(refused).length ? { refused } : {}),
     ...(mode === "password" || mode === "setup" ? { admin_password: adminPassword(env).status } : {}),

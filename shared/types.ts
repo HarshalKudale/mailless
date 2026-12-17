@@ -276,6 +276,8 @@ export interface InstanceInfo {
   admin_password?: "set" | "ignored" | null;
   /** With accounts only. */
   usage?: PlanUsage;
+  /** With accounts: why this one can only be looked at, when that is so. */
+  read_only?: string;
   /** With accounts: why messages can't be exported, when the account may not. */
   export_refused?: string;
   /** With accounts: what else the plan leaves out, each with why ("signing", "relay:slack"). */

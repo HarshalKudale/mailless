@@ -32,7 +32,7 @@ const q = <T,>(key: unknown[], path: string, opts?: Partial<UseQueryOptions<T>>)
 export const useSession = () =>
   useQuery<SessionInfo>({ queryKey: ["session"], queryFn: () => api<SessionInfo>("/session"), retry: false, staleTime: 30_000 });
 
-export const useInstance = () => q<{ instance: InstanceInfo; version: string }>(["instance"], "/instance");
+export const useInstance = (opts?: { enabled?: boolean }) => q<{ instance: InstanceInfo; version: string }>(["instance"], "/instance", opts);
 /**
  * `useInstance`, with what the Worker knows by itself standing in until Cloudflare has answered, so a page can be drawn at
  * once. While `checking`, the Cloudflare account and its Workers plan aren't known yet.

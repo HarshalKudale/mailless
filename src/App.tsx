@@ -1,7 +1,7 @@
 import { lazy, Suspense } from "react";
 import { Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { Loader2 } from "lucide-react";
-import { useInboxes, useSession } from "@/lib/api";
+import { useInboxes, useInstance, useSession } from "@/lib/api";
 import { useUiExtension } from "@/lib/extension";
 import Login from "@/pages/login";
 
@@ -22,9 +22,13 @@ function Splash() {
 function FirstRunGate({ children }: { children: React.ReactNode }) {
   const { data, isLoading, isFetching } = useInboxes();
   const { pathname } = useLocation();
+  // An account that can only be looked at can't make one. Only asked when it matters: with no inbox there is nothing else to wait for.
+  const none = data?.inboxes.length === 0;
+  const instance = useInstance({ enabled: none });
   // An empty list that is still being refreshed may just be a cached copy from before the first inbox was made.
   if (isLoading || (isFetching && data?.inboxes.length === 0)) return <Splash />;
-  if (data && data.inboxes.length === 0 && pathname === "/mail") return <Navigate to="/inboxes/new?first=1" replace />;
+  if (none && instance.isPending) return <Splash />;
+  if (none && pathname === "/mail" && !instance.data?.instance.read_only) return <Navigate to="/inboxes/new?first=1" replace />;
   return <>{children}</>;
 }
 

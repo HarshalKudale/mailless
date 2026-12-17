@@ -354,7 +354,7 @@ export default function SettingsPage() {
   const groups: [string, Item[]][] = [
     ["Your account", [
       { id: "account", label: accounts ? "Profile and sign-in" : "Dashboard access" },
-      ...(Plan ? [{ id: "plan", label: "Plan and billing", note: capital(usage!.name) } as Item] : []),
+      ...(Plan ? [{ id: "plan", label: "Plan and billing", note: i.read_only ? undefined : capital(usage!.name) } as Item] : []),
       ...(usage ? [{ id: "usage", label: "Usage" } as Item] : []),
     ]],
     ["All inboxes", [
@@ -364,7 +364,7 @@ export default function SettingsPage() {
     // With accounts email goes through the service's own relay: there is nothing to set up, only addresses to verify.
     ["Email", [
       ...(managed ? [] : [{ id: "providers", label: "Email providers", connected: i.cloudflare.configured || i.resend.configured } as Item]),
-      { id: "destinations", label: "Email destinations", note: managed && i.refused?.email ? extension?.paidNote : undefined },
+      { id: "destinations", label: "Email destinations", note: managed && i.refused?.email && !i.read_only ? extension?.paidNote : undefined },
     ]],
   ];
   // Coming back from paying lands on the plan. A section that doesn't exist here (or an old link) shows the first one.
@@ -383,7 +383,7 @@ export default function SettingsPage() {
   const [scope, title, lead] = heads[section];
 
   const body: Record<Section, () => ReactNode> = {
-    account: () => <>{accounts ? <Profile plan={usage?.name} everywhere={i.sign_out_everywhere} /> : <Access instance={i} />}<Appearance /></>,
+    account: () => <>{accounts ? <Profile plan={i.read_only ? undefined : usage?.name} everywhere={i.sign_out_everywhere} /> : <Access instance={i} />}<Appearance /></>,
     plan: () => Plan && <Plan usage={usage!} inboxes={i.inboxes} maxBytes={i.storage.max_message_bytes} />,
     usage: () => <Usage usage={usage!} inboxes={i.inboxes} maxBytes={i.storage.max_message_bytes} />,
     defaults: () => <Defaults instance={i} />,

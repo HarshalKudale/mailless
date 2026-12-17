@@ -81,6 +81,33 @@ const two = async () => {
   return twoAccounts(w, w.user("alice-id"), w.user("bob-id"));
 };
 
+describe("an account that can only be looked at", () => {
+  it("is read and nothing else: no change by its owner, no message by a sender, no read mark by a script", async () => {
+    const w = await accounts();
+    const alice = w.user("alice"), bob = w.user("bob");
+    const [hers, his] = [await inboxFor(alice), await inboxFor(bob)];
+    const readKey = (await alice.api(`/inboxes/${hers.id}/keys`, "POST", { name: "script", scope: "read" })).body.api_key as string;
+    const { id } = (await (await w.send(hers.slug, hers.key, { message: "hi" })).json()) as { id: string };
+    w.extension.readOnly = async (_env, account) => (account === "alice" ? "Only to look at." : null);
+
+    expect((await w.send(hers.slug, hers.key, { message: "hi" })).status).toBe(410);
+    const refused = await alice.api(`/inboxes/${hers.id}`, "PATCH", { name: "x" });
+    expect([refused.status, refused.body.error]).toMatchObject([403, { code: "read_only", message: "Only to look at." }]);
+    expect((await alice.api(`/messages/${id}`, "DELETE")).status).toBe(403);
+    expect((await alice.api(`/messages/${id}`)).status).toBe(200);
+    expect((await alice.api("/instance")).body.instance.read_only).toBe("Only to look at.");
+    const byScript = (method: string, body?: unknown) => w.request(`/v1/inbox/${hers.slug}/messages/${id}`, { method, headers: { authorization: `Bearer ${readKey}`, "content-type": "application/json" }, body: body ? JSON.stringify(body) : undefined });
+    expect((await byScript("GET")).status).toBe(200);
+    expect((await byScript("PATCH", { read: true })).status).toBe(403);
+    expect((await alice.api("/logout", "POST")).status).toBe(200);
+
+    // Everyone else is as they were.
+    expect((await w.send(his.slug, his.key, { message: "hi" })).status).toBe(201);
+    expect((await bob.api(`/inboxes/${his.id}`, "PATCH", { name: "x" })).status).toBe(200);
+    expect((await bob.api("/instance")).body.instance.read_only).toBeUndefined();
+  });
+});
+
 describe("without an extension", () => {
   it("there is one owner, whatever the environment says", async () => {
     const { d1 } = sqliteD1();

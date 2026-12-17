@@ -102,8 +102,9 @@ export function AppSidebar() {
     else navigate(pathFor("messages", id));
   };
   const plan = instance.data?.instance.usage?.name;
+  const readOnly = !!instance.data?.instance.read_only;
   const who = session?.email ?? (session?.mode === "access" ? "Cloudflare Access" : "Owner");
-  const whoSub = session?.mode === "accounts" ? (plan ? `${plan[0].toUpperCase()}${plan.slice(1)} plan` : " ") : `${window.location.host} · v${session?.version}`;
+  const whoSub = session?.mode === "accounts" ? (readOnly ? "Read only" : plan ? `${plan[0].toUpperCase()}${plan.slice(1)} plan` : " ") : `${window.location.host} · v${session?.version}`;
   const settings = pathname.startsWith("/settings");
   const app = appSettings();
   // In the rail, Account settings already is the cog, so this one is a phone.

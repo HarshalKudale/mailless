@@ -71,6 +71,11 @@ export interface Extension {
   purge(env: Env): Promise<boolean | void>;
   /** Why the account's plan doesn't include a feature, or null if it does. Without this, every account has them all. */
   refusal?(env: Env, accountId: string, feature: Feature): Promise<string | null>;
+  /**
+   * Why an account can only be looked at now, or null for an ordinary one. Its inboxes take nothing in, its relays stop, and the
+   * dashboard's API answers only reads (and signing out); deleting what is too old goes on.
+   */
+  readOnly?(env: Env, accountId: string): Promise<string | null>;
   bucket?: BucketRule;
 
   email?: EmailRelay;

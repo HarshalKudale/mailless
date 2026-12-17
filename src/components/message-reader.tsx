@@ -68,12 +68,13 @@ function Reader({ m, log, inboxes, backLabel, onClose }: { m: MessageRecord; log
 
   // Opening a message reads it, once per message (so "Mark as unread" isn't immediately undone).
   const readFor = useRef<string | null>(null);
+  const instance = useInstance().data?.instance;
   useEffect(() => {
-    if (m.status === "received" && !m.read && !m.trashed && readFor.current !== m.id) {
+    if (instance && !instance.read_only && m.status === "received" && !m.read && !m.trashed && readFor.current !== m.id) {
       readFor.current = m.id;
       patch.mutate({ read: true });
     }
-  }, [m.id, m.read]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [m.id, m.read, !!instance]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const spam = m.status !== "received";
   const trashed = m.trashed;
