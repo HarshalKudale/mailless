@@ -1,3 +1,4 @@
+import { spamOf } from "./spam-status";
 import type { Env } from "./env";
 import { isEmail } from "./filters";
 
@@ -30,7 +31,7 @@ export async function releaseSpam(env: Env, ids: string[]): Promise<number> {
   for (const part of slices(ids)) {
     const rows = (await env.DB.prepare(
       `SELECT m.id, m.payload, mp.reply_to_field FROM messages m JOIN mappings mp ON mp.id = m.mapping_id
-       WHERE m.status <> 'received' AND COALESCE(m.error_code, '') <> 'invalid_signature' AND m.id IN (${marks(part)})`,
+       WHERE ${spamOf("m")} AND COALESCE(m.error_code, '') <> 'invalid_signature' AND m.id IN (${marks(part)})`,
     ).bind(...part).all<{ id: string; payload: string; reply_to_field: string }>()).results;
     if (!rows.length) continue;
     await env.DB.batch(rows.map((r) =>

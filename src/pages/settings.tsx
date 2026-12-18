@@ -147,15 +147,15 @@ function when(ms: number | null): string {
   return at.toLocaleDateString("en-GB", { day: "numeric", month: "short" });
 }
 
-/** Past the allowance, while the service still keeps a margin of messages: how many it kept, and how many more it will. */
+/** Past the allowance, while the service holds messages for later: how many it holds, and how many more it will. */
 function overText(usage: PlanUsage): string | null {
-  const { messages_used: used, messages_limit: limit, messages_cutoff: cutoff } = usage;
-  if (limit === null || cutoff == null || used <= limit) return null;
-  const left = Math.max(0, cutoff - used);
-  const extra = used - limit;
+  const { messages_used: used, messages_limit: limit, messages_cutoff: cutoff, messages_held: held = 0 } = usage;
+  if (limit === null || cutoff == null || (!held && used < limit)) return null;
+  const left = Math.max(0, cutoff - used - held);
+  const kept = `${held.toLocaleString("en-US")} ${held === 1 ? "message has" : "messages have"} arrived since. ${held === 1 ? "It is" : "They are"} kept, out of sight and not relayed, until the allowance starts again or you upgrade, and count toward that month.`;
   return left
-    ? `Over your limit: ${extra.toLocaleString("en-US")} extra ${extra === 1 ? "message" : "messages"} kept, ${left.toLocaleString("en-US")} left before new ones are turned away.`
-    : "Over your limit: new messages are being turned away until the allowance starts again.";
+    ? `You've used this month's messages. ${held ? kept : "New ones are kept for you, out of sight, until the allowance starts again or you upgrade."} ${left.toLocaleString("en-US")} more can be kept, then new ones are turned away.`
+    : `You've used this month's messages. ${kept} New ones are turned away until then.`;
 }
 
 function Usage({ usage, inboxes: count, maxBytes }: { usage: PlanUsage; inboxes: number; maxBytes: number }) {

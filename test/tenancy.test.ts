@@ -331,6 +331,33 @@ describe("the extension's limits are kept", () => {
     expect((await alice.api("/instance")).body.instance).toMatchObject({ auth_mode: "accounts", inboxes: 1, usage: { name: "test" }, default_retention_days: 7 });
   });
 
+  it("keeps a message the extension holds out of every folder, export and count, and relays nothing", async () => {
+    const w = await accounts();
+    const alice = w.user("alice-id");
+    w.verified.set("alice-id", new Set(["me@example.com"]));
+    const notified = vi.fn(async () => {});
+    w.extension.notify = notified;
+    const inbox = await inboxFor(alice, { forward_enabled: true, forward_to: ["me@example.com"] });
+    expect((await alice.api(`/inboxes/${inbox.id}/destinations`, "POST", { type: "webhook", config: { url: "https://hooks.example.com/in" } })).status).toBe(201);
+    w.extension.allowance = async (_env, _id, kind) => (kind === "message" ? "hold" : true);
+    const r = await w.send(inbox.slug, inbox.key, { message: "kept for later" });
+    expect(r.status).toBe(201);
+    const { id } = (await r.json()) as { id: string };
+    expect(w.raw.prepare("SELECT status, error_code FROM messages WHERE id = ?").get(id)).toEqual({ status: "filtered", error_code: "held" });
+    expect(w.raw.prepare("SELECT COUNT(*) AS n FROM relay_jobs").get()).toEqual({ n: 0 });
+    expect(w.relayed).toEqual([]);
+    expect(notified).not.toHaveBeenCalled();
+    for (const folder of ["inbox", "spam", "all", "archived", "starred", "trash"]) {
+      expect((await alice.api(`/messages?folder=${folder}`)).body.messages, folder).toEqual([]);
+    }
+    for (const folder of ["inbox", "spam", "all"]) expect((await alice.api(`/export?folder=${folder}&format=json`)).text, folder).not.toContain("kept for later");
+    expect((await alice.api("/inboxes?totals=1")).body.inboxes[0].stats).toMatchObject({ total: 0, unread: 0, spam: 0 });
+    expect((await alice.api("/analytics?days=7")).body.analytics?.totals ?? (await alice.api("/analytics?days=7")).body.totals).toMatchObject({ total: 0 });
+    // Released by the service, it is an ordinary message.
+    w.raw.prepare("UPDATE messages SET status = 'received', error_code = NULL, error_message = NULL WHERE id = ?").run(id);
+    expect((await alice.api("/messages?folder=inbox")).body.messages.map((m: { id: string }) => m.id)).toEqual([id]);
+  });
+
   it("past the allowance, up to the margin the extension keeps, and hands it the request's waitUntil", async () => {
     const w = await accounts();
     const used = () => w.used.get("alice-id") ?? 0;
@@ -556,7 +583,7 @@ describe("an extension's own pieces", () => {
     await ensureSchema({ DB: d1, EXTENSION: extension } as unknown as Env);
     expect(raw.prepare("SELECT key, value FROM settings WHERE key LIKE '%schema_version' ORDER BY key").all()).toEqual([
       { key: "extension_schema_version", value: "1" },
-      { key: "schema_version", value: "20" },
+      { key: "schema_version", value: "21" },
     ]);
   });
 });

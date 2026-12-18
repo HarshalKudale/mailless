@@ -230,7 +230,7 @@ const receive = async (c: Ctx) => {
   // An account whose allowance is used up (as its plan read above shows) is turned away before anything is counted.
   const usage = account?.usage;
   const cutoff = usage?.messages_cutoff ?? usage?.messages_limit;
-  if (env.TENANT && cutoff != null && usage!.messages_used >= cutoff) {
+  if (env.TENANT && cutoff != null && usage!.messages_used + (usage!.messages_held ?? 0) >= cutoff) {
     markSpent(env, env.TENANT);
     return withCors(quotaExceeded);
   }
@@ -364,10 +364,13 @@ const receive = async (c: Ctx) => {
     }
   }
 
-  if (!(await room("message"))) {
+  const roomFor = await room("message");
+  if (!roomFor) {
     if (env.TENANT) markSpent(env, env.TENANT);
     return withCors(quotaExceeded);
   }
+  // Past the allowance, the account's service keeps it for later: the sender is told it arrived, and nothing else happens yet.
+  if (roomFor === "hold") return success({ id: await recordMessage(env, { inbox, status: "received", held: true, received, meta }) });
 
   if (sort) {
     const id = await recordMessage(env, { inbox, status: "received", archived: true, received, meta }, [sort]);

@@ -1,3 +1,4 @@
+import { HELD } from "./spam-status";
 import type { Env } from "./env";
 import type { MessageStatus } from "../shared/types";
 import type { InternalInbox } from "./inboxes";
@@ -33,6 +34,11 @@ export interface RecordInput {
   error?: { code: string; message: string } | null;
   /** Kept for the record: in the inbox, but read and out of the way from the start. */
   archived?: boolean;
+  /**
+   * Kept for an account past its allowance (Extension.allowance said "hold"): stored as `filtered` with the error code `held`
+   * (HELD), which no folder, count or export shows, and nothing relays. The service releases it by making it `received`.
+   */
+  held?: boolean;
 }
 
 const viewFor = (r: RecordInput): Promise<View> =>
@@ -52,10 +58,10 @@ async function insertMessage(env: Env, id: string, r: RecordInput, at: number, v
   ).bind(
     id,
     r.inbox.id,
-    r.status,
+    r.held ? "filtered" : r.status,
     0, // is_test: only rows from when the dashboard could add test messages have it set
-    r.error?.code ?? null,
-    r.error?.message ?? null,
+    r.held ? HELD : (r.error?.code ?? null),
+    r.held ? "Kept past the account's allowance" : (r.error?.message ?? null),
     preview?.subject ?? "",
     preview ? JSON.stringify(previewOf(preview.fields.slice(0, MAX_FIELDS))) : "[]",
     preview?.reply_to ?? null,

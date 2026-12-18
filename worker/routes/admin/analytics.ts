@@ -1,5 +1,6 @@
 // Insights.
 
+import { notHeld } from "./../../spam-status";
 import { Hono } from "hono";
 import type { Env } from "../../env";
 import type { Analytics, AnalyticsPoint, MessageRecord, RelayHealth } from "../../../shared/types";
@@ -19,7 +20,8 @@ analytics.get("/analytics", async (c) => {
   const since = Date.now() - days * DAY;
   const theirs = ownedMessages(c.env);
   const mine = ownedBy(c.env, "mp.user_id");
-  const mw = ` AND ${theirs.sql}${inboxId ? " AND mapping_id = ?" : ""}`;
+  // Held messages (past an account's allowance) aren't counted until they are released.
+  const mw = ` AND ${theirs.sql}${inboxId ? " AND mapping_id = ?" : ""} AND ${notHeld("messages")}`;
   const mArgs = [...theirs.args, ...(inboxId ? [inboxId] : [])];
 
   const fmt = granularity === "hour" ? "%Y-%m-%dT%H:00" : "%Y-%m-%d";

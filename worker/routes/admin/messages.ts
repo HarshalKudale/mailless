@@ -1,5 +1,6 @@
 // Messages: listing, reading, changing, exporting and relaying them again.
 
+import { notHeld, spamOf } from "../../spam-status";
 import { deliveryLogs } from "../../delivery-log";
 import { Hono } from "hono";
 import type { Env } from "../../env";
@@ -82,7 +83,7 @@ function folderOf(folder: string, unread: boolean): { index: string; where: (m: 
   const received = (m: string) => [`${m}.status = 'received'`, live(m)];
   const read = (m: string) => (unread ? [`${m}.read_at IS NULL`] : []);
   switch (folder) {
-    case "spam": return { index: "idx_messages_spam", where: (m) => [`${m}.status <> 'received'`, live(m), ...read(m)] };
+    case "spam": return { index: "idx_messages_spam", where: (m) => [spamOf(m), live(m), ...read(m)] };
     case "starred": return { index: "idx_messages_starred", where: (m) => [...received(m), `${m}.starred = 1`, ...read(m)] };
     case "failed": return { index: "idx_messages_failed", where: (m) => [...received(m), `${m}.relay_failed = 1`, ...read(m)] };
     case "archived": return { index: "idx_messages_mapping_created", where: (m) => [...received(m), `${m}.archived_at IS NOT NULL`, ...read(m)] };
@@ -223,8 +224,9 @@ messages.get("/export", async (c) => {
   const args: unknown[] = [...mine.args];
   const folder = q.folder ?? "inbox";
   if (folder === "inbox") where.push("m.status = 'received'");
-  else if (folder === "spam") where.push("m.status <> 'received'");
-  else if (folder !== "all") return err(c, 400, "validation", "folder must be inbox, spam or all.", "folder");
+  else if (folder === "spam") where.push(spamOf("m"));
+  else if (folder === "all") where.push(notHeld("m"));
+  else return err(c, 400, "validation", "folder must be inbox, spam or all.", "folder");
   if (q.inbox) { where.push("m.mapping_id = ?"); args.push(q.inbox); }
   let total: number | undefined;
   if (!q.before) {
