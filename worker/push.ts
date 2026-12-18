@@ -1,91 +1,97 @@
-// Notifications on the phone app of one's own deployment, for someone running PostSink themselves. The app registers its
-// Firebase token here with what it wants to hear about; a new message or a relay that failed is then sent to it.
-// Nothing is sent, and the app offers nothing, until the `FCM_SERVICE_ACCOUNT` secret is set (fcm.ts).
-//
-// With an extension (accounts) none of this is on: it brings its own devices and its own routes.
+// Notifications in the browser, and in PostSink added to a Home Screen or installed as an app: a new message, or a relay
+// that failed for good. A browser that turns them on registers its Web Push subscription here with what it wants to hear
+// about; webpush.ts sends. The same for one owner and, with an extension, for each account (`env.TENANT`).
 
-import { edgeAllows, limitKey } from "./ratelimit";
 import { Hono } from "hono";
 import type { Env } from "./env";
 import type { Happened } from "./extension";
 import { clip } from "./destinations";
-import { accessToken, sendPush, serviceAccount, type Push } from "./fcm";
+import { isPushEndpoint, isPushKeys, sendPush, vapidKey, type Notice } from "./webpush";
 
-/** A phone that hasn't opened the app for this long hears nothing more until it does. */
+/** A browser that hasn't opened the dashboard for this long hears nothing more until it does. */
 export const FORGET_AFTER_MS = 30 * 86_400_000;
-/** The newest this many phones. Each costs a request, and Workers Free rations those. */
-export const DEVICES = 5;
+/** The newest this many browsers of an account. Each costs a request, and Workers Free rations those. */
+export const DEVICES = 10;
 
-interface Device { token: string; new_messages: number; relay_failures: number; previews: number; muted: string }
+interface Row { endpoint: string; p256dh: string; auth: string; origin: string; new_messages: number; relay_failures: number; previews: number; muted: string }
+
+const owner = (env: Env) => env.TENANT ?? "";
 
 /** Who a message is from, for the first line of a notification: a name if it has one, else an address. */
 const senderOf = (fields: [string, string][]) =>
   [/^(full[_ ]?)?name$/i, /^(e-?mail|from)$/i].map((re) => fields.find(([k, v]) => re.test(k) && v.trim())?.[1].trim()).find(Boolean);
 
-function wording(h: Happened, previews: boolean): { title: string; body: string } {
+export function notice(h: Happened, previews: boolean): Notice {
+  const tag = `${h.kind}:${h.messageId}`;
+  const url = `/mail/inbox/${encodeURIComponent(h.inbox.id)}${h.kind === "relay_failed" ? "/failed" : ""}?m=${encodeURIComponent(h.messageId)}`;
   if (h.kind === "relay_failed") {
-    return { title: "Relay failed", body: previews ? clip(`${h.relay} didn't take “${h.subject}”`, 200) : "A message couldn't be sent on" };
+    return { title: "Relay failed", body: previews ? clip(`${h.relay} didn't take “${h.subject}”`, 200) : "A message couldn't be sent on", tag, url };
   }
-  if (!previews) return { title: "PostSink", body: "New message" };
-  return { title: clip(senderOf(h.fields) ?? h.inbox.name, 80), body: clip(h.subject || h.inbox.name, 200) };
+  if (!previews) return { title: "PostSink", body: "New message", tag, url };
+  return { title: clip(senderOf(h.fields) ?? h.inbox.name, 80), body: clip(h.subject || h.inbox.name, 200), tag, url };
 }
 
-/** Sends what happened to the phones that want to hear it. Never throws into relaying: `tell` catches it. */
-export async function notifyPhones(env: Env, happened: Happened): Promise<void> {
-  const account = serviceAccount(env);
-  if (!account || env.EXTENSION) return;
-  const { results } = await env.DB.prepare("SELECT token, new_messages, relay_failures, previews, muted FROM phone_devices WHERE seen_at > ? ORDER BY seen_at DESC LIMIT ?")
-    .bind(Date.now() - FORGET_AFTER_MS, DEVICES).all<Device>();
+/** How a push service can reach whoever runs this: the `VAPID_SUBJECT` secret, or the dashboard's own address. */
+const contact = (env: Env, origin: string) => env.VAPID_SUBJECT?.trim() || (origin.startsWith("https://") ? origin : "mailto:postsink@example.com");
+
+async function send(env: Env, row: Row, n: Notice): Promise<"sent" | "gone" | "failed"> {
+  const result = await sendPush(env, row, n, contact(env, row.origin));
+  if (result === "gone") await env.DB.prepare("DELETE FROM push_subscriptions WHERE endpoint = ?").bind(row.endpoint).run();
+  return result;
+}
+
+/** Sends what happened to the browsers that want to hear it. Never throws into relaying: `tell` catches it. */
+export async function notifyBrowsers(env: Env, happened: Happened): Promise<void> {
+  if (env.EXTENSION && (env.TENANT === undefined || (await env.EXTENSION.off?.(env, env.TENANT)))) return;
+  const { results } = await env.DB.prepare(
+    "SELECT endpoint, p256dh, auth, origin, new_messages, relay_failures, previews, muted FROM push_subscriptions WHERE user_id = ? AND seen_at > ? ORDER BY seen_at DESC LIMIT ?",
+  ).bind(owner(env), Date.now() - FORGET_AFTER_MS, DEVICES).all<Row>();
   const wanting = results.filter((d) => (happened.kind === "message" ? d.new_messages : d.relay_failures) && !(JSON.parse(d.muted) as string[]).includes(happened.inbox.id));
-  if (!wanting.length) return;
-  const bearer = await accessToken(account);
-  await Promise.all(wanting.map(async (d) => {
-    const push: Push = {
-      ...wording(happened, !!d.previews),
-      data: { inbox: happened.inbox.id, message: happened.messageId },
-      // One notification for each message and kind, however many relays failed.
-      channel: happened.kind === "message" ? "messages" : "relay_failures",
-      tag: `${happened.kind}:${happened.messageId}`,
-    };
-    if ((await sendPush(account, bearer, d.token, push)) === "gone") await env.DB.prepare("DELETE FROM phone_devices WHERE token = ?").bind(d.token).run();
-  }));
+  await Promise.all(wanting.map((d) => send(env, d, notice(happened, !!d.previews))));
 }
 
-const isToken = (v: unknown): v is string => typeof v === "string" && /^[\w:-]{20,4096}$/.test(v);
-const invalid = { ok: false, error: { code: "invalid_request", message: "That isn't a device registration." } };
+const invalid = { ok: false, error: { code: "invalid_request", message: "That isn't a browser's push subscription." } };
 
-/** `/api/admin/push`, behind the dashboard's sign-in. The phone holds the choices, and sends them all each time. */
-export const pushDevices = new Hono<{ Bindings: Env }>().put("/", async (c) => {
-  if (!serviceAccount(c.env)) return c.json({ ok: false, error: { code: "not_found", message: "Notifications aren't set up on this server." } }, 404);
-  const body = (await c.req.json().catch(() => null)) as Record<string, unknown> | null;
-  const muted = body?.muted ?? [];
-  if (!body || !isToken(body.token) || !Array.isArray(muted) || muted.length > 200 || !muted.every((id) => typeof id === "string" && id.length <= 64)) {
-    return c.json(invalid, 400);
-  }
-  const on = (key: string) => (body[key] === false ? 0 : 1);
-  await c.env.DB.batch([
-    c.env.DB.prepare(
-      `INSERT INTO phone_devices (token, new_messages, relay_failures, previews, muted, seen_at) VALUES (?, ?, ?, ?, ?, ?)
-       ON CONFLICT(token) DO UPDATE SET new_messages = excluded.new_messages, relay_failures = excluded.relay_failures,
-         previews = excluded.previews, muted = excluded.muted, seen_at = excluded.seen_at`,
-    ).bind(body.token, on("new_messages"), on("relay_failures"), on("previews"), JSON.stringify(muted), Date.now()),
-    c.env.DB.prepare("DELETE FROM phone_devices WHERE token NOT IN (SELECT token FROM phone_devices ORDER BY seen_at DESC LIMIT ?)").bind(DEVICES),
-  ]);
-  return c.json({ ok: true });
-});
+/** The endpoint named in a request body, if it is one of this account's browsers. */
+async function mine(env: Env, body: { endpoint?: unknown } | null): Promise<Row | null> {
+  if (!isPushEndpoint(body?.endpoint)) return null;
+  return env.DB.prepare("SELECT endpoint, p256dh, auth, origin, new_messages, relay_failures, previews, muted FROM push_subscriptions WHERE endpoint = ? AND user_id = ?")
+    .bind(body.endpoint, owner(env)).first<Row>();
+}
 
-/**
- * `/api/push/forget`: stops a phone hearing anything. It needs no session, because the app learns it was signed out
- * only once its session is gone; knowing the token is enough, and all it can do is quieten that one phone.
- */
-export const pushForget = new Hono<{ Bindings: Env }>().post("/", async (c) => {
-  const body = (await c.req.json().catch(() => null)) as { token?: unknown } | null;
-  if (!isToken(body?.token)) return c.json(invalid, 400);
-  // Open to anyone, so a flood is turned away at the edge, and only a token that is on the list costs a write.
-  if (!(await edgeAllows(c.env.AUTH_LIMITER, `forget:${limitKey(c.req.header("CF-Connecting-IP") ?? "unknown")}`))) {
-    return c.json({ ok: false, error: { code: "too_many_attempts", message: "Too many requests. Try again in a minute." } }, 429, { "Retry-After": "60" });
-  }
-  const known = await c.env.DB.prepare("SELECT 1 AS x FROM phone_devices WHERE token = ?").bind(body.token).first();
-  if (known) await c.env.DB.prepare("DELETE FROM phone_devices WHERE token = ?").bind(body.token).run();
-  return c.json({ ok: true });
-});
+/** `/api/admin/push`, behind the dashboard's sign-in. The browser keeps its choices, and sends them all each time. */
+export const pushRoutes = new Hono<{ Bindings: Env }>()
+  // The key a browser subscribes with.
+  .get("/", async (c) => c.json({ ok: true, key: (await vapidKey(c.env)).publicKey }))
+  .put("/", async (c) => {
+    const body = (await c.req.json().catch(() => null)) as { endpoint?: unknown; keys?: { p256dh?: unknown; auth?: unknown }; muted?: unknown; [k: string]: unknown } | null;
+    const muted = body?.muted ?? [];
+    if (!body || !isPushEndpoint(body.endpoint) || !isPushKeys(body.keys?.p256dh, body.keys?.auth) || !Array.isArray(muted) || muted.length > 200 || !muted.every((id) => typeof id === "string" && id.length <= 64)) {
+      return c.json(invalid, 400);
+    }
+    const on = (key: string) => (body[key] === false ? 0 : 1);
+    const user = owner(c.env);
+    await c.env.DB.batch([
+      // A subscription is one browser profile: signing in to another account there takes it along.
+      c.env.DB.prepare(
+        `INSERT INTO push_subscriptions (endpoint, user_id, p256dh, auth, origin, new_messages, relay_failures, previews, muted, seen_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(endpoint) DO UPDATE SET user_id = excluded.user_id, p256dh = excluded.p256dh, auth = excluded.auth, origin = excluded.origin,
+           new_messages = excluded.new_messages, relay_failures = excluded.relay_failures, previews = excluded.previews, muted = excluded.muted, seen_at = excluded.seen_at`,
+      ).bind(body.endpoint, user, body.keys!.p256dh, body.keys!.auth, new URL(c.req.url).origin, on("new_messages"), on("relay_failures"), on("previews"), JSON.stringify(muted), Date.now()),
+      c.env.DB.prepare("DELETE FROM push_subscriptions WHERE user_id = ?1 AND endpoint NOT IN (SELECT endpoint FROM push_subscriptions WHERE user_id = ?1 ORDER BY seen_at DESC LIMIT ?2)").bind(user, DEVICES),
+    ]);
+    return c.json({ ok: true });
+  })
+  // Turning notifications off, or signing out, on this browser.
+  .post("/forget", async (c) => {
+    const row = await mine(c.env, await c.req.json().catch(() => null));
+    if (row) await c.env.DB.prepare("DELETE FROM push_subscriptions WHERE endpoint = ?").bind(row.endpoint).run();
+    return c.json({ ok: true });
+  })
+  .post("/test", async (c) => {
+    const row = await mine(c.env, await c.req.json().catch(() => null));
+    if (!row) return c.json({ ok: false, error: { code: "not_found", message: "Notifications aren't on in this browser." } }, 404);
+    const result = await send(c.env, row, { title: "PostSink", body: "Notifications work in this browser.", tag: "test", url: "/settings?tab=device" });
+    if (result === "sent") return c.json({ ok: true });
+    return c.json({ ok: false, error: { code: "push_failed", message: result === "gone" ? "This browser stopped taking notifications. Turn them on again." : "The browser's push service didn't take it. Try again in a minute." } }, 502);
+  });

@@ -151,45 +151,32 @@ Each message is stored **once**: the request body as it arrived, and its headers
 - **Insights**: volume over time, what was blocked, how email copies went, top websites and countries.
 - Light and dark mode.
 
-## On your phone
+## As an app, with notifications
 
-[PostSink app](https://github.com/PostSink/postsink-app) is an Android app for your instance: enter its address, sign in,
-and use the same inboxes. Download the APK from its [latest release](https://github.com/PostSink/postsink-app/releases/latest).
+The dashboard installs as an app (a PWA) wherever you use it: Chrome or Edge on a computer or Android phone, Safari on a Mac
+(**File → Add to Dock**), and on an iPhone or iPad with **Share → Add to Home Screen**. It offers this once on a phone or a
+browser that can install it, with **Don't show again**; **Account settings → App and notifications** keeps the offer.
 
-### Notifications on your phone (optional)
+There, each browser can also turn on **notifications** for new messages and for relays that failed for good, with which
+inboxes, and whether a notification shows the sender and subject. They use the browser's own Web Push, so there is no account
+to make and nothing to set up: your Worker makes a VAPID key the first time a browser turns them on, and keeps it sealed in D1.
+On an iPhone or iPad, install PostSink to the Home Screen first and turn them on from there (iOS 16.4 or later).
 
-Your Worker can send the app a notification when a message arrives, and when a relay fails for good, through Firebase Cloud
-Messaging (free). It sends nothing, and the app offers nothing, until you give it a Firebase project of your own. You don't
-need to build the app: it starts Firebase with the project your Worker names, so the published app works as it is.
+A browser stops being sent anything when it signs out, when you **Sign out everywhere**, or after 30 days without opening the
+dashboard; your ten newest are kept. The notification text goes through the browser maker's push service (Google, Apple,
+Mozilla or Microsoft), encrypted so only that browser can read it.
 
-1. In the [Firebase console](https://console.firebase.google.com) create a project, and add an *Android* app to it with the
-   package name `com.hkware.postsink`. Skip the SHA-1 and the `google-services.json` download for now.
-2. Under **Project settings → Service accounts**, **Generate new private key**, and keep the whole file as a Worker secret:
+To use a VAPID key of your own instead (optional), set both as Worker secrets, in the form `npx web-push generate-vapid-keys`
+prints, and optionally where a push service can reach you:
 
-   ```bash
-   npx wrangler secret put FCM_SERVICE_ACCOUNT < the-key.json
-   ```
+```bash
+npx wrangler secret put VAPID_PUBLIC_KEY
+npx wrangler secret put VAPID_PRIVATE_KEY
+npx wrangler secret put VAPID_SUBJECT   # mailto:you@example.com; defaults to the dashboard's address
+```
 
-   Then delete the file. Anyone holding it can send notifications to every phone that uses your project.
-3. Under **Project settings → General → Your apps**, copy the four values of that Android app (the `google-services.json`
-   has them too: `current_key` is the API key, `mobilesdk_app_id` the app ID, `project_number` the sender ID) as a Worker
-   variable, **`FCM_CLIENT_CONFIG`**:
-
-   ```json
-   {"apiKey": "AIza...", "appId": "1:1234567890:android:abc123", "messagingSenderId": "1234567890", "projectId": "your-project"}
-   ```
-
-   These identify your project to the app and are not secret. The Worker hands them to the app when you connect it;
-   the app saves them, restarts, and from then on uses your project instead of the one it was built with. Signing in to another
-   server, or to PostSink Cloud, switches it back. The `projectId` must be the one of the service account, or they are ignored.
-
-If you build the app yourself instead, you can bake the project in with its own `google-services.json` (see the
-[app's README](https://github.com/PostSink/postsink-app#notifications)), and leave `FCM_CLIENT_CONFIG` out.
-
-The app asks once after you sign in, and in its settings you choose what to hear about, which inboxes, and whether a
-notification shows the sender and subject (that text passes through Google). A phone stops being sent anything when it signs
-out, when the password is changed, or after 30 days without opening the app. Your five newest phones are kept. For alerts
-without Firebase, add an **ntfy** relay to an inbox.
+Changing the key makes every browser subscribe again: each one does so by itself the next time the dashboard is opened.
+For alerts outside a browser, add an **ntfy** relay to an inbox.
 
 ## Deploy
 

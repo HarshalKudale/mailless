@@ -10,7 +10,7 @@ import { takeRetries } from "./relay-queue";
 import { emptyTrash } from "./bodies";
 import { ensureSchema } from "./schema";
 import { plainHttp, withHsts } from "./transport";
-import { pushDevices, pushForget } from "./push";
+import { pushRoutes } from "./push";
 
 export function createApp(extension?: Extension): Hono<{ Bindings: Env }> {
   const app = new Hono<{ Bindings: Env }>();
@@ -25,11 +25,8 @@ export function createApp(extension?: Extension): Hono<{ Bindings: Env }> {
   app.route("/api/admin", admin);
   app.route("/v1", ingest);
   app.route("/v1/inbox", readApi);
-  // The phone app's notifications. With an extension, it brings its own. `/api/admin/push` is behind the admin sign-in.
-  if (!extension) {
-    app.route("/api/admin/push", pushDevices);
-    app.route("/api/push/forget", pushForget);
-  }
+  // Browser notifications, for the owner or each account. Behind the admin sign-in, like everything under `/api/admin`.
+  app.route("/api/admin/push", pushRoutes);
   extension?.routes?.(app);
 
   app.get("/v1/health", (c) => c.json({ ok: true }));

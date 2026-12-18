@@ -18,7 +18,7 @@ import type { Rule } from "../shared/rules";
 import { emailRecipients, emailTargets } from "../shared/targets";
 import type { Happened } from "./extension";
 import { queueRetry } from "./relay-queue";
-import { notifyPhones } from "./push";
+import { notifyBrowsers } from "./push";
 
 export const EMAIL_RELAY = "email";
 /** The wait before the next automatic try, by how many have been made. Nothing after the fourth. */
@@ -64,16 +64,12 @@ export interface RelayResult {
 }
 
 /**
- * Passes it to the extension, if there is one, and otherwise to the phone app of one's own deployment (push.ts). Whatever
+ * Passes it to the browsers that turned notifications on (push.ts), and to the extension if it wants to hear. Whatever
  * happens there never gets in the way of relaying.
  */
 export async function tell(env: Env, happened: Happened): Promise<void> {
-  try {
-    if (env.EXTENSION) await env.EXTENSION.notify?.(env, happened);
-    else await notifyPhones(env, happened);
-  } catch (e) {
-    console.error("notify failed", e);
-  }
+  await Promise.all([notifyBrowsers(env, happened), env.EXTENSION?.notify?.(env, happened)].map((job) =>
+    Promise.resolve(job).catch((e) => console.error("notify failed", e))));
 }
 
 /** Whether email goes through the extension's relay, from an address of its own, rather than a sender the inbox names. */

@@ -44,10 +44,14 @@ export interface Env {
   RESEND_API_KEY?: string;
   /** Optional: the address of a server that answers like Resend, for the key above. Without it the key goes to Resend. */
   RESEND_API_URL?: string;
-  /** Optional: the JSON key of a Firebase service account, which sends the phone app its notifications (push.ts). */
-  FCM_SERVICE_ACCOUNT?: string;
-  /** Optional: `{"apiKey", "appId", "messagingSenderId", "projectId"}` of that project's Android app. The phone app starts Firebase with it, so it needs no build of your own (fcm.ts). */
-  FCM_CLIENT_CONFIG?: string;
+  /**
+   * Optional: a VAPID key pair of your own for browser notifications, as `npx web-push generate-vapid-keys` prints it. Without
+   * them PostSink makes a key the first time a browser turns notifications on, and keeps it sealed in D1 (webpush.ts).
+   */
+  VAPID_PUBLIC_KEY?: string;
+  VAPID_PRIVATE_KEY?: string;
+  /** Optional: how a push service can reach you, `mailto:you@example.com` or an `https://` address. Defaults to the dashboard's address. */
+  VAPID_SUBJECT?: string;
 
   /** Set by `createWorker`, never configured: another project's accounts, plans and sign-in (extension.ts). */
   EXTENSION?: Extension;
