@@ -79,7 +79,7 @@ session.post("/logout", async (c) => {
 /** Signed-in routes about the password: mounted after the sign-in check (../admin.ts). */
 export const password = new Hono<{ Bindings: Env }>();
 
-// The web dashboard no longer calls this (it uses /recover), but the phone app's settings screen does.
+// Changing the password with the current one, over the API. The dashboard doesn't offer it: it uses /recover.
 password.post("/password", async (c) => {
   const state = await authState(c.env);
   if (state.mode !== "password") return err(c, 400, "not_password_mode", "This dashboard doesn't sign in with a password.");

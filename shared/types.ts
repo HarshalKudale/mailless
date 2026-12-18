@@ -42,7 +42,7 @@ export const DEFAULT_FILTERS: Filters = {
 };
 
 /**
- * What an inbox's `filters` reads as: they are rules now. Still in the answer for the phone app, which expects it,
+ * What an inbox's `filters` reads as: they are rules now. Still in the API's answer, for clients that read it,
  * along with the two settings that used to change messages, switched off.
  */
 export const NO_FILTERS: Filters & { allowedFields: string[]; stripHtml: boolean } = {
@@ -174,7 +174,7 @@ export interface Destination {
   enabled: boolean;
   /** `all`: every message unless a rule holds it back. `rule_only`: only what a relay rule sends it. */
   mode: "all" | "rule_only";
-  /** Conditions set over the API (the phone app does). Rules made in the dashboard are `inbox_rules`. */
+  /** Conditions set over the API. Rules made in the dashboard are `inbox_rules`. */
   rules: MatchRule[];
   last_status: "ok" | "failed" | null;
   last_error: string | null;
