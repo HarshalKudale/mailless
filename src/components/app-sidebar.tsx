@@ -1,19 +1,16 @@
 import { useEffect } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
-import { useQuery } from "@tanstack/react-query";
-import { AlertTriangle, Archive, BarChart3, ChevronsUpDown, Inbox, LogOut, PanelLeftClose, PanelLeftOpen, Plus, Settings, ShieldAlert, SlidersHorizontal, Star, Trash2, X, type LucideIcon } from "lucide-react";
-import { Sidebar, SidebarContent, SidebarFooter, SidebarHeader, SidebarMenu, SidebarMenuButton, SidebarMenuItem, SidebarRail, useSidebar } from "@/components/ui/sidebar";
+import { AlertTriangle, Archive, BarChart3, ChevronsUpDown, Inbox, PanelLeftClose, PanelLeftOpen, Plus, ShieldAlert, SlidersHorizontal, Star, Trash2, X, type LucideIcon } from "lucide-react";
+import { Sidebar, SidebarContent, SidebarHeader, SidebarMenu, SidebarMenuButton, SidebarMenuItem, SidebarRail, useSidebar } from "@/components/ui/sidebar";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
-import { Identicon } from "@/components/identicon";
-import { InstallControl, NotificationsControl, ThemeFlip, ThemeSwitch } from "@/components/device-controls";
+import { BrandLogo } from "@/components/brand-mark";
 import { InboxDot, inboxHue } from "@/components/inbox-dot";
-import { api, countLabel, useInboxes, useSession } from "@/lib/api";
+import { countLabel, useInboxes } from "@/lib/api";
 import { kindMeta } from "@/lib/kinds";
 import { pathFor, readPath, type View } from "@/lib/scope";
-import { useSignOut } from "@/lib/session";
 import { cn } from "@/lib/utils";
-import type { InboxWithStats, InstanceInfo } from "@shared/types";
+import type { InboxWithStats } from "@shared/types";
 
 export const BRAND = "PostSink";
 
@@ -50,35 +47,34 @@ function Switcher({ inboxes, inbox, rail, onPick }: { inboxes: InboxWithStats[];
           <ChevronsUpDown className="size-4 shrink-0 text-muted-foreground" />
         </button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" side={rail && !isMobile ? "right" : "bottom"} className="max-h-(--radix-dropdown-menu-content-available-height) w-56 min-w-56 rounded-[14px] p-1.5">
-        <DropdownMenuItem className={choice(!inbox)} onSelect={() => onPick()}>
-          <span className="size-2.5 shrink-0 rounded-full bg-foreground" /><span className="flex-1 truncate">All inboxes</span>
-        </DropdownMenuItem>
-        {inboxes.map((i) => (
-          <DropdownMenuItem key={i.id} className={choice(i.id === inbox?.id)} onSelect={() => onPick(i.id)}>
-            <InboxDot id={i.id} paused={i.status === "paused"} /><span className="flex-1 truncate">{i.name}</span>
-            {i.stats.unread > 0 && <span className="text-xs text-muted-foreground tabular-nums">{countLabel(i.stats.unread)}</span>}
-          </DropdownMenuItem>
-        ))}
-        <DropdownMenuSeparator />
+      <DropdownMenuContent align="start" side={rail && !isMobile ? "right" : "bottom"} className="flex max-h-(--radix-dropdown-menu-content-available-height) w-56 min-w-56 flex-col rounded-[14px] p-1.5">
+        {/* New inbox first, so it stays in reach however many inboxes there are: only the list below it scrolls. */}
         <DropdownMenuItem asChild className="h-11 cursor-pointer gap-2.5 rounded-[9px] px-2.5 font-semibold text-primary focus:text-primary">
           <Link to="/inboxes/new"><Plus className="text-primary" /> New inbox</Link>
         </DropdownMenuItem>
+        <DropdownMenuSeparator />
+        <div className="max-h-72 overflow-y-auto">
+          <DropdownMenuItem className={choice(!inbox)} onSelect={() => onPick()}>
+            <span className="size-2.5 shrink-0 rounded-full bg-foreground" /><span className="flex-1 truncate">All inboxes</span>
+          </DropdownMenuItem>
+          {inboxes.map((i) => (
+            <DropdownMenuItem key={i.id} className={choice(i.id === inbox?.id)} onSelect={() => onPick(i.id)}>
+              <InboxDot id={i.id} paused={i.status === "paused"} /><span className="flex-1 truncate">{i.name}</span>
+              {i.stats.unread > 0 && <span className="text-xs text-muted-foreground tabular-nums">{countLabel(i.stats.unread)}</span>}
+            </DropdownMenuItem>
+          ))}
+        </div>
       </DropdownMenuContent>
     </DropdownMenu>
   );
 }
 
 export function AppSidebar() {
-  const { data: session } = useSession();
   const { data } = useInboxes();
-  const logout = useSignOut();
   const navigate = useNavigate();
   const { pathname } = useLocation();
   const { state, isMobile, setOpenMobile, toggleSidebar } = useSidebar();
   const rail = state === "collapsed" && !isMobile;
-  // With accounts, the plan is shown under the name. Asked without Cloudflare lookups, which are slow and not needed.
-  const instance = useQuery<{ instance: InstanceInfo }>({ queryKey: ["instance", "local"], queryFn: () => api("/instance?local=1"), enabled: session?.mode === "accounts" });
 
   // On a phone the sidebar covers the page, so going somewhere closes it. A tapped link closes it at once: the address
   // only changes once the next page's code has arrived. The effect is for moving by other means, such as Back.
@@ -101,21 +97,13 @@ export function AppSidebar() {
     else if (pathname.startsWith("/inboxes/")) navigate(id ? `/inboxes/${id}` : "/mail");
     else navigate(pathFor("messages", id));
   };
-  const plan = instance.data?.instance.usage?.name;
-  const readOnly = !!instance.data?.instance.read_only;
-  const who = session?.email ?? (session?.mode === "access" ? "Cloudflare Access" : "Owner");
-  const whoSub = session?.mode === "accounts" ? (readOnly ? "Read only" : plan ? `${plan[0].toUpperCase()}${plan.slice(1)} plan` : " ") : `${window.location.host} · v${session?.version}`;
-  const settings = pathname.startsWith("/settings");
-  // This device's controls open their popovers beside the sidebar, or above themselves on a phone.
-  const side = isMobile ? "top" : "right";
-  const square = cn("h-11 shrink-0 rounded-[10px]", rail ? "w-full px-0" : "w-11");
 
   return (
     <Sidebar collapsible="icon">
       <div className="contents" onClick={closeOnLink}>
         <SidebarHeader className="gap-1.5 p-3">
           <div className="flex h-11 items-center">
-            <Link to="/mail" tabIndex={rail ? -1 : undefined} className={cn("min-w-0 overflow-hidden text-[15px] font-semibold tracking-tight whitespace-nowrap transition-opacity duration-250", rail ? "w-0 opacity-0" : "flex-1 pl-1.5")}>{BRAND}</Link>
+            <Link to="/mail" tabIndex={rail ? -1 : undefined} aria-label={`${BRAND}: messages`} className={cn("flex min-w-0 items-center gap-2.5 overflow-hidden text-[15px] font-semibold tracking-tight whitespace-nowrap transition-opacity duration-250", rail ? "w-0 opacity-0" : "flex-1 pl-1")}><BrandLogo />{BRAND}</Link>
             <Button variant="ghost" className="size-11 shrink-0 rounded-[10px] text-muted-foreground" onClick={toggleSidebar} aria-expanded={!rail} aria-label={isMobile ? "Close menu" : rail ? "Expand sidebar" : "Collapse sidebar"} title={isMobile ? "Close menu" : rail ? "Expand sidebar" : "Collapse sidebar"}>
               {isMobile ? <X /> : rail ? <PanelLeftOpen /> : <PanelLeftClose />}
             </Button>
@@ -158,30 +146,6 @@ export function AppSidebar() {
           </div>
         </SidebarContent>
 
-        <SidebarFooter className="gap-1.5 border-t p-3">
-          {/* This device: notifications and installing, each one tap away (components/device-controls.tsx). */}
-          <div className="flex flex-col gap-0.5">
-            <NotificationsControl rail={rail} side={side} />
-            <InstallControl rail={rail} side={side} />
-          </div>
-          <div className="mx-1 h-px bg-sidebar-border" />
-          <div className={cn("flex items-center gap-2.5 overflow-hidden", rail ? "px-0.5" : "px-1")}>
-            <Identicon seed={session?.email ?? window.location.host} className="size-10" />
-            <span className={cn("flex min-w-0 flex-1 flex-col whitespace-nowrap transition-opacity duration-250", rail && "opacity-0")}>
-              <span className="truncate font-semibold" title={who}>{who}</span>
-              <span className="truncate text-xs text-muted-foreground">{whoSub}</span>
-            </span>
-          </div>
-          <div className={cn("flex gap-1.5", rail && "flex-col")}>
-            {rail ? <ThemeFlip variant="outline" className={square} /> : <ThemeSwitch className="min-w-0 flex-1" />}
-            <Button asChild variant="outline" className={cn(square, settings && "bg-muted")}>
-              <Link to="/settings" aria-label="Account settings" title="Account settings"><Settings /></Link>
-            </Button>
-            {(session?.mode === "password" || session?.mode === "accounts") && (
-              <Button variant="outline" className={square} onClick={logout} aria-label="Sign out" title="Sign out"><LogOut /></Button>
-            )}
-          </div>
-        </SidebarFooter>
       </div>
       <SidebarRail />
     </Sidebar>

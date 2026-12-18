@@ -1,12 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, Navigate, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
-import { AlertTriangle, Archive, ArchiveRestore, BellRing, CheckCheck, Forward, Inbox as InboxIcon, ListChecks, Loader2, Mail, MailOpen, Pause, RefreshCw, RotateCcw, RotateCw, Search, ShieldAlert, ShieldCheck, Trash2, X } from "lucide-react";
+import { AlertTriangle, Archive, ArchiveRestore, BellRing, CheckCheck, Forward, Inbox as InboxIcon, ListChecks, Loader2, Mail, MailOpen, Pause, RefreshCw, RotateCcw, RotateCw, ShieldAlert, ShieldCheck, Trash2, X } from "lucide-react";
 import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
-import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
 import { MessageRow, MessageSkeletons } from "@/components/message-row";
 import { IconAction, MessageReader } from "@/components/message-reader";
 import { Segmented } from "@/components/segmented";
@@ -55,8 +54,9 @@ export default function MailPage() {
   const [stripFor, setStripFor] = useState(inbox);
   if (inbox && stripFor !== inbox) setStripFor(inbox);
 
-  const [search, setSearch] = useState("");
-  const [debounced, setDebounced] = useState("");
+  // Typed into the search box in the top bar (components/top-bar.tsx), which keeps it in `?q=`.
+  const search = params.get("q") ?? "";
+  const [debounced, setDebounced] = useState(search.trim());
   const unreadOnly = tabbed && tab === "unread";
   useEffect(() => { const t = setTimeout(() => setDebounced(search.trim()), 250); return () => clearTimeout(t); }, [search]);
   // A different folder or inbox starts from a clean slate (and no stale open message).
@@ -67,7 +67,7 @@ export default function MailPage() {
   // Emptying Trash asks twice, in the button itself: the first press turns it into the confirmation.
   const [armEmpty, setArmEmpty] = useState(false);
   const [retrying, setRetrying] = useState(false);
-  useEffect(() => { setSearch(""); setDebounced(""); setPicked(new Set()); setSelecting(false); setArmEmpty(false); }, [pathname]);
+  useEffect(() => { setPicked(new Set()); setSelecting(false); setArmEmpty(false); }, [pathname]);
   useEffect(() => { setPicked(new Set()); setSelecting(false); }, [tab]);
 
   const filters = useMemo(
@@ -93,7 +93,8 @@ export default function MailPage() {
   }, [newest, qc]);
   const unreadTotal = inbox ? inbox.stats.unread : inboxes.reduce((n, i) => n + i.stats.unread, 0);
 
-  const keep: Record<string, string> = tab === "inbox" ? {} : { view: tab };
+  // What stays in the address as a message is opened: the tab, and a search.
+  const keep: Record<string, string> = { ...(tab === "inbox" ? {} : { view: tab }), ...(search ? { q: search } : {}) };
   const open = (id: string | null) => setParams(id ? { ...keep, m: id } : keep, { replace: !id });
   // Beside the list there is room to read, so the first message is open already rather than an empty pane. (On a phone the
   // list is the whole screen, and stays so until one is picked.)
@@ -212,11 +213,7 @@ export default function MailPage() {
               <IconAction className={onDark} label="Clear selection" onClick={clear}><X /></IconAction>
             </div>
           </div>
-          <Fold open={tabbed}><Segmented label="View" value={tab} onChange={(v) => setParams(v === "inbox" ? {} : { view: v })} options={TABS} /></Fold>
-          <InputGroup className="mt-2.5">
-            <InputGroupAddon><Search /></InputGroupAddon>
-            <InputGroupInput placeholder={`Search ${(inbox?.name ?? (view === "messages" ? "all inboxes" : title)).toLowerCase()}`} value={search} onChange={(e) => setSearch(e.target.value)} aria-label="Search messages" />
-          </InputGroup>
+          <Fold open={tabbed}><Segmented label="View" value={tab} onChange={(v) => setParams({ ...(v === "inbox" ? {} : { view: v }), ...(search ? { q: search } : {}) })} options={TABS} /></Fold>
           <Fold open={!!inbox}>{stripFor && <InboxStrip inbox={stripFor} />}</Fold>
           {(view === "trash" || view === "spam") && (
             <div className="mt-2.5 flex items-center gap-2">
