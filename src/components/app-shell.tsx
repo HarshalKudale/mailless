@@ -5,7 +5,7 @@ import { SidebarInset, SidebarProvider, useSidebar } from "@/components/ui/sideb
 import { Button } from "@/components/ui/button";
 import { AppSidebar, BRAND } from "@/components/app-sidebar";
 import { InstallOffer } from "@/components/install-offer";
-import { ThemeToggle } from "@/components/theme-toggle";
+import { ThemeFlip } from "@/components/device-controls";
 import { refreshSubscription } from "@/lib/push";
 import { useInboxes, useInstance } from "@/lib/api";
 import { readPath } from "@/lib/scope";
@@ -28,7 +28,7 @@ function PhoneBar() {
     <header className="sticky top-0 z-20 flex h-14 shrink-0 items-center gap-2 border-b bg-sidebar px-2 md:hidden">
       <Button variant="ghost" className="size-11" onClick={() => setOpenMobile(true)} aria-label="Open menu" aria-expanded={openMobile}><Menu className="size-5" /></Button>
       <span className="min-w-0 flex-1 truncate font-semibold">{title}</span>
-      <ThemeToggle className="size-11" />
+      <ThemeFlip className="size-11" />
     </header>
   );
 }

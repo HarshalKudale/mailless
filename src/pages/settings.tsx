@@ -11,7 +11,6 @@ import { CloudflareProvider, EmailDestinations } from "@/components/email-setup"
 import { ResendConnect } from "@/components/resend-connect";
 import { StorageCard } from "@/components/storage-card";
 import { ExportPanel } from "@/components/export-card";
-import { AppAndNotifications } from "@/components/notifications-settings";
 import { Identicon } from "@/components/identicon";
 import { useTween } from "@/hooks/use-tween";
 import { api, countLabel, useApiMutation, useInboxTotals, useInboxes, useInstanceSoon, useSession } from "@/lib/api";
@@ -265,7 +264,7 @@ function Defaults({ instance }: { instance: InstanceInfo }) {
 
 // ---- the page --------------------------------------------------------------------------------
 
-type Section = "account" | "plan" | "usage" | "device" | "defaults" | "export" | "providers" | "destinations";
+type Section = "account" | "plan" | "usage" | "defaults" | "export" | "providers" | "destinations";
 
 interface Item { id: Section; label: string; note?: string; connected?: boolean }
 
@@ -346,7 +345,6 @@ export default function SettingsPage() {
       ...(Plan ? [{ id: "plan", label: "Plan and billing", note: i.read_only ? undefined : capital(usage!.name) } as Item] : []),
       ...(usage ? [{ id: "usage", label: "Usage" } as Item] : []),
     ]],
-    ["This device", [{ id: "device", label: "App and notifications" }]],
     ["All inboxes", [
       { id: "defaults", label: "Inbox defaults" },
       { id: "export", label: "Data export", note: i.export_refused ? extension?.paidNote : undefined },
@@ -365,7 +363,6 @@ export default function SettingsPage() {
     account: accounts ? ["Just you", "Profile and sign-in", "Who you are here and how you get in."] : ["This instance", "Dashboard access", "How you get into this PostSink."],
     plan: ["Your account", "Plan and billing", "What you pay for, and where your receipts are."],
     usage: ["Your account", "Usage", `What you have used of your ${capital(usage?.name ?? "")} plan.`],
-    device: ["This device", "App and notifications", "Install PostSink as an app, and choose what this browser notifies you about."],
     defaults: ["Every inbox", "Inbox defaults", "Applies to all inboxes unless one says otherwise."],
     export: ["Every inbox", "Data export", "Download your messages to keep, or to open in a spreadsheet."],
     providers: ["Shared by all inboxes", "Email providers", "What email copies are sent with. Add the domains each one sends from and test them; optional."],
@@ -377,7 +374,6 @@ export default function SettingsPage() {
     account: () => <>{accounts ? <Profile plan={i.read_only ? undefined : usage?.name} everywhere={i.sign_out_everywhere} /> : <Access instance={i} />}</>,
     plan: () => Plan && <Plan usage={usage!} inboxes={i.inboxes} maxBytes={i.storage.max_message_bytes} />,
     usage: () => <Usage usage={usage!} inboxes={i.inboxes} maxBytes={i.storage.max_message_bytes} />,
-    device: () => <AppAndNotifications />,
     defaults: () => <Defaults instance={i} />,
     export: () => <ExportPanel refused={i.export_refused} />,
     providers: () => <><CloudflareProvider /><ResendConnect returnTo={returnTo} /></>,
