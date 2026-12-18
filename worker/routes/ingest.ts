@@ -120,7 +120,7 @@ const receive = async (c: Ctx) => {
   // Whatever happens next (storing, relaying) happens on behalf of the inbox's owner.
   const env = envFor(c.env, inbox._owner);
   /** With accounts: whether the owner's allowance has room to keep one more. */
-  const room = (kind: "message" | "spam") => (env.TENANT && env.EXTENSION ? env.EXTENSION.allowance(env, env.TENANT, kind) : Promise.resolve(true));
+  const room = (kind: "message" | "spam") => (env.TENANT && env.EXTENSION ? env.EXTENSION.allowance(env, env.TENANT, kind, (work) => c.executionCtx.waitUntil(work)) : Promise.resolve(true));
   if (env.TENANT && (await env.EXTENSION?.readOnly?.(env, env.TENANT))) return reply(c, { status: 410, code: "inbox_closed", message: "This inbox no longer takes messages." });
   const quotaExceeded: Reply = { status: 429, code: "quota_exceeded", message: "This inbox has used up its messages for the month." };
   // An account this isolate already found out of allowance is turned away before anything else is read or counted.
@@ -229,7 +229,8 @@ const receive = async (c: Ctx) => {
 
   // An account whose allowance is used up (as its plan read above shows) is turned away before anything is counted.
   const usage = account?.usage;
-  if (env.TENANT && usage?.messages_limit != null && usage.messages_used >= usage.messages_limit) {
+  const cutoff = usage?.messages_cutoff ?? usage?.messages_limit;
+  if (env.TENANT && cutoff != null && usage!.messages_used >= cutoff) {
     markSpent(env, env.TENANT);
     return withCors(quotaExceeded);
   }

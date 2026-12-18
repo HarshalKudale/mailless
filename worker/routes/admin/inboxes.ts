@@ -6,7 +6,8 @@ import { Hono } from "hono";
 import type { Env } from "../../env";
 import type { DestinationType } from "../../../shared/types";
 import { uuid } from "../../crypto";
-import { ValidationError, forgetMissing, getInboxById, listInboxesWithStats, ownedBy, ownedMessages, parseInboxInput, publicInbox, rowToKey } from "../../inboxes";
+import { ValidationError, forgetMissing, getInboxById, listInboxesWithStats, ownedBy, ownedMessages, parseInboxInput, publicInbox, rowToKey, type InboxInput } from "../../inboxes";
+import { forwardingProblem } from "../../forwarding";
 import { saveFilterRules } from "../../filters";
 import { forgetTarget, setSpamTrap } from "../../rules";
 import { emailTargetId } from "../../../shared/targets";
@@ -15,6 +16,19 @@ import { sealTurnstile } from "../../secret-box";
 import { err, notIncluded, checkForwarding, createKey, tooManyTests } from "./shared";
 
 export const inboxes = new Hono<{ Bindings: Env }>();
+
+/**
+ * A new website form made with no email copies gets them, to the address the extension offers (`defaultEmail`), so its first
+ * message reaches its owner's mail with nothing set up. Only when that address passes the same check a chosen one would: if it
+ * doesn't (the plan has no email, the address is failing), the inbox is made without, as asked.
+ */
+async function withDefaultEmail(env: Env, input: InboxInput): Promise<InboxInput> {
+  if (input.kind !== "form" || input.forward_enabled || input.forward_to.length || env.TENANT === undefined || !env.EXTENSION?.defaultEmail) return input;
+  const to = await env.EXTENSION.defaultEmail(env, env.TENANT).catch(() => null);
+  if (!to) return input;
+  const offered: InboxInput = { ...input, forward_enabled: true, forward_to: [to.toLowerCase()] };
+  return (await forwardingProblem(env, offered)) ? input : offered;
+}
 
 inboxes.get("/inboxes", async (c) => {
   return c.json({ ok: true, inboxes: await listInboxesWithStats(c.env, { totals: c.req.query("totals") === "1" }) });
@@ -35,6 +49,7 @@ inboxes.post("/inboxes", async (c) => {
     const have = await c.env.DB.prepare(`SELECT COUNT(*) AS n FROM mappings WHERE ${mine.sql}`).bind(...mine.args).first<{ n: number }>();
     if ((have?.n ?? 0) >= plan.inboxes) return err(c, 403, "plan_limit", `Your plan allows ${plan.inboxes} inboxes. Delete one you don't use to make another.`);
   }
+  input = await withDefaultEmail(c.env, input);
   const blocked = await checkForwarding(c, input);
   if (blocked) return blocked;
   const id = uuid();

@@ -147,6 +147,17 @@ function when(ms: number | null): string {
   return at.toLocaleDateString("en-GB", { day: "numeric", month: "short" });
 }
 
+/** Past the allowance, while the service still keeps a margin of messages: how many it kept, and how many more it will. */
+function overText(usage: PlanUsage): string | null {
+  const { messages_used: used, messages_limit: limit, messages_cutoff: cutoff } = usage;
+  if (limit === null || cutoff == null || used <= limit) return null;
+  const left = Math.max(0, cutoff - used);
+  const extra = used - limit;
+  return left
+    ? `Over your limit: ${extra.toLocaleString("en-US")} extra ${extra === 1 ? "message" : "messages"} kept, ${left.toLocaleString("en-US")} left before new ones are turned away.`
+    : "Over your limit: new messages are being turned away until the allowance starts again.";
+}
+
 function Usage({ usage, inboxes: count, maxBytes }: { usage: PlanUsage; inboxes: number; maxBytes: number }) {
   const { data } = useInboxTotals();
   const used = useTween(usage.messages_used);
@@ -172,6 +183,7 @@ function Usage({ usage, inboxes: count, maxBytes }: { usage: PlanUsage; inboxes:
               <div role="img" aria-label={`${Math.round(share * 100)} percent used`} className="h-3.5 overflow-hidden rounded-full bg-muted">
                 <div className={cn("h-full rounded-full transition-[width] duration-800 ease-fluid starting:w-0!", share >= 1 ? "bg-destructive" : "bg-primary")} style={{ width: `${usage.messages_used ? Math.max(1.5, share * 100) : 0}%` }} />
               </div>
+              {overText(usage) && <p className="mt-2.5 text-[13px] text-destructive">{overText(usage)}</p>}
               <p className="mt-2.5 text-[13px] text-muted-foreground">Spam is counted apart, up to the same number.</p>
             </>
           )}
