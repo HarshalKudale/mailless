@@ -1,3 +1,4 @@
+import { SPAM } from "./spam-status";
 import type { Env } from "./env";
 import { splitStatements } from "./sql";
 import init from "../migrations/0001_init.sql";
@@ -39,6 +40,7 @@ export const MIGRATIONS: { version: number; run: (db: D1Database) => Promise<voi
   { version: 18, run: addSenderTests },
   { version: 19, run: addSenderTests },
   { version: 20, run: addTrash },
+  { version: 21, run: addHeldMessages },
 ];
 
 const VERSION_KEY = "schema_version";
@@ -477,6 +479,20 @@ export async function addSenderTests(db: D1Database): Promise<void> {
 }
 
 /** Runs every migration newer than the recorded version. Exported so tests can run it against a real SQLite. */
+/**
+ * Messages an account's service holds past its allowance (`held`, see Extension.allowance): Spam is now the two spam statuses by
+ * name, so a held message is in no folder, and `kept_from` says when a message's retention starts if not when it arrived (the
+ * service sets it when it releases one).
+ */
+export async function addHeldMessages(db: D1Database): Promise<void> {
+  const columns = new Set((await db.prepare("PRAGMA table_info(messages)").all<{ name: string }>()).results.map((c) => c.name));
+  if (!columns.has("kept_from")) await db.prepare("ALTER TABLE messages ADD COLUMN kept_from INTEGER").run();
+  await db.batch([
+    db.prepare("DROP INDEX IF EXISTS idx_messages_spam"),
+    db.prepare(`CREATE INDEX IF NOT EXISTS idx_messages_spam ON messages(mapping_id, created_at DESC) WHERE ${SPAM}`),
+  ]);
+}
+
 export async function migrate(db: D1Database, migrations = MIGRATIONS, versionKey = VERSION_KEY): Promise<void> {
   let version = await currentVersion(db, versionKey);
   for (const m of migrations) {

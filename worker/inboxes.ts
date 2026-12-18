@@ -1,3 +1,4 @@
+import { spamOf } from "./spam-status";
 import { isSealed } from "./secret-box";
 import type { Env } from "./env";
 import type { ApiKey, Filters, ForwardProvider, Inbox, InboxKind, InboxMode, InboxWithStats, MatchMode, MatchRule } from "../shared/types";
@@ -200,7 +201,7 @@ export async function listInboxesWithStats(env: Env, opts: { totals?: boolean } 
       `SELECT mp.*,
          ${total} AS stat_total,
          ${capped("idx_messages_unread_inbox", "m.read_at IS NULL AND m.status = 'received' AND m.archived_at IS NULL AND m.trashed_at IS NULL")} AS stat_unread,
-         ${capped("idx_messages_spam", "m.status <> 'received' AND m.trashed_at IS NULL")} AS stat_spam,
+         ${capped("idx_messages_spam", `${spamOf("m")} AND m.trashed_at IS NULL`)} AS stat_spam,
          ${capped("idx_messages_failed", `m.relay_failed = 1 AND m.status = 'received' AND m.trashed_at IS NULL AND ${emailStateSql("m")} = 'failed'`)} AS stat_forward_failed,
          ${capped("idx_messages_failed", "m.relay_failed = 1 AND m.status = 'received' AND m.trashed_at IS NULL")} AS stat_relay_failed,
          (SELECT m.created_at FROM messages m INDEXED BY idx_messages_mapping_created WHERE m.mapping_id = mp.id AND m.status = 'received' AND m.trashed_at IS NULL ORDER BY m.created_at DESC LIMIT 1) AS stat_last_at

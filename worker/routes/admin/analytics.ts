@@ -1,5 +1,6 @@
 // Insights.
 
+import { notHeld } from "./../../spam-status";
 import { Hono } from "hono";
 import type { Env } from "../../env";
 import type { Analytics, AnalyticsPoint, MessageRecord, RelayHealth } from "../../../shared/types";
@@ -19,7 +20,8 @@ analytics.get("/analytics", async (c) => {
   const since = Date.now() - days * DAY;
   const theirs = ownedMessages(c.env);
   const mine = ownedBy(c.env, "mp.user_id");
-  const mw = ` AND ${theirs.sql}${inboxId ? " AND mapping_id = ?" : ""}`;
+  // Held messages (past an account's allowance) aren't counted until they are released.
+  const mw = ` AND ${theirs.sql}${inboxId ? " AND mapping_id = ?" : ""} AND ${notHeld("messages")}`;
   const mArgs = [...theirs.args, ...(inboxId ? [inboxId] : [])];
 
   const fmt = granularity === "hour" ? "%Y-%m-%dT%H:00" : "%Y-%m-%d";
@@ -53,7 +55,7 @@ analytics.get("/analytics", async (c) => {
     c.env.DB.prepare(
       `SELECT mp.id AS inbox_id, mp.name, mp.slug,
          SUM(m.status='received') AS received, SUM(m.status='filtered') AS filtered, SUM(m.status='honeypot') AS honeypot
-       FROM mappings mp LEFT JOIN messages m ON m.mapping_id = mp.id AND m.created_at >= ?
+       FROM mappings mp LEFT JOIN messages m ON m.mapping_id = mp.id AND m.created_at >= ? AND ${notHeld("m")}
        WHERE ${mine.sql}${inboxId ? " AND mp.id = ?" : ""} GROUP BY mp.id ORDER BY (COUNT(m.id)) DESC LIMIT 50`,
     ).bind(since, ...mine.args, ...(inboxId ? [inboxId] : [])).all<Analytics["by_inbox"][number]>(),
     c.env.DB.prepare(`SELECT origin, COUNT(*) AS count FROM messages WHERE created_at >= ? AND origin IS NOT NULL${mw} GROUP BY origin ORDER BY count DESC LIMIT 8`)

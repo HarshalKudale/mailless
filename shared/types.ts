@@ -248,6 +248,13 @@ export interface PlanUsage {
   inboxes_limit: number | null;
   messages_limit: number | null;
   messages_used: number;
+  /** Messages kept past the allowance, out of sight until the service releases them (`held`, Extension.allowance). */
+  messages_held?: number;
+  /**
+   * Where new messages are turned away, counting those used and held, when the service holds some past `messages_limit`.
+   * Absent: at `messages_limit`.
+   */
+  messages_cutoff?: number | null;
   retention_limit_days: number | null;
   /** When the message allowance starts again (ms): the account's own cycle, not a calendar month. Absent when the service doesn't say. */
   resets_at?: number | null;

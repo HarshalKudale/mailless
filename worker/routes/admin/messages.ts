@@ -1,5 +1,6 @@
 // Messages: listing, reading, changing, exporting and relaying them again.
 
+import { notHeld, spamOf } from "../../spam-status";
 import { deliveryLogs } from "../../delivery-log";
 import { Hono } from "hono";
 import type { Env } from "../../env";
@@ -82,7 +83,7 @@ function folderOf(folder: string, unread: boolean): { index: string; where: (m: 
   const received = (m: string) => [`${m}.status = 'received'`, live(m)];
   const read = (m: string) => (unread ? [`${m}.read_at IS NULL`] : []);
   switch (folder) {
-    case "spam": return { index: "idx_messages_spam", where: (m) => [`${m}.status <> 'received'`, live(m), ...read(m)] };
+    case "spam": return { index: "idx_messages_spam", where: (m) => [spamOf(m), live(m), ...read(m)] };
     case "starred": return { index: "idx_messages_starred", where: (m) => [...received(m), `${m}.starred = 1`, ...read(m)] };
     case "failed": return { index: "idx_messages_failed", where: (m) => [...received(m), `${m}.relay_failed = 1`, ...read(m)] };
     case "archived": return { index: "idx_messages_mapping_created", where: (m) => [...received(m), `${m}.archived_at IS NOT NULL`, ...read(m)] };
@@ -136,7 +137,7 @@ messages.get("/messages", async (c) => {
 
 messages.get("/messages/:id", async (c) => {
   const mine = ownedBy(c.env, "mp.user_id");
-  const r = await c.env.DB.prepare(`SELECT ${MESSAGE_COLUMNS}, m.payload_gz ${MESSAGE_FROM} WHERE m.id = ? AND ${mine.sql}`).bind(c.req.param("id"), ...mine.args).first<MessageRow>();
+  const r = await c.env.DB.prepare(`SELECT ${MESSAGE_COLUMNS}, m.payload_gz ${MESSAGE_FROM} WHERE m.id = ? AND ${notHeld("m")} AND ${mine.sql}`).bind(c.req.param("id"), ...mine.args).first<MessageRow>();
   if (!r) return err(c, 404, "not_found", "Message not found");
   const [message] = await toRecords(c.env, [r], { headers: true });
   return c.json({ ok: true, message, delivery_log: await deliveryLogs(c.env, r.id) });
@@ -168,7 +169,7 @@ messages.patch("/messages/:id", async (c) => {
   if (sets.length === 0 && body?.spam === undefined && body?.trashed === undefined) return err(c, 400, "nothing_to_save", "Nothing to change.");
   // Each write here carries its own owner clause as well as the route's check in ../admin.ts: a second lock on the same door.
   const mine = ownedMessages(c.env);
-  const row = await c.env.DB.prepare(`SELECT status, error_code FROM messages WHERE id = ? AND ${mine.sql}`).bind(id, ...mine.args).first<{ status: string; error_code: string | null }>();
+  const row = await c.env.DB.prepare(`SELECT status, error_code FROM messages WHERE id = ? AND ${notHeld("messages")} AND ${mine.sql}`).bind(id, ...mine.args).first<{ status: string; error_code: string | null }>();
   if (!row) return err(c, 404, "not_found", "Message not found");
   if (body?.spam === false && row.error_code === "invalid_signature") {
     return err(c, 400, "not_rescuable", "This request failed its signature check, so its content can't be trusted. It stays in Spam.", "spam");
@@ -223,8 +224,9 @@ messages.get("/export", async (c) => {
   const args: unknown[] = [...mine.args];
   const folder = q.folder ?? "inbox";
   if (folder === "inbox") where.push("m.status = 'received'");
-  else if (folder === "spam") where.push("m.status <> 'received'");
-  else if (folder !== "all") return err(c, 400, "validation", "folder must be inbox, spam or all.", "folder");
+  else if (folder === "spam") where.push(spamOf("m"));
+  else if (folder === "all") where.push(notHeld("m"));
+  else return err(c, 400, "validation", "folder must be inbox, spam or all.", "folder");
   if (q.inbox) { where.push("m.mapping_id = ?"); args.push(q.inbox); }
   let total: number | undefined;
   if (!q.before) {
@@ -279,7 +281,7 @@ messages.post("/messages/empty-trash", async (c) => {
 
 messages.delete("/messages/:id", async (c) => {
   const mine = ownedMessages(c.env);
-  await c.env.DB.prepare(`DELETE FROM messages WHERE id = ? AND ${mine.sql}`).bind(c.req.param("id"), ...mine.args).run();
+  await c.env.DB.prepare(`DELETE FROM messages WHERE id = ? AND ${notHeld("messages")} AND ${mine.sql}`).bind(c.req.param("id"), ...mine.args).run();
   return c.json({ ok: true });
 });
 

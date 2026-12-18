@@ -114,9 +114,12 @@ export default function InboxWizard() {
             <div className="flex flex-col gap-3 rounded-lg border p-4 sm:flex-row sm:items-center sm:justify-between">
               <div className="flex items-start gap-3">
                 <span className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary"><MailPlus className="size-5" /></span>
-                <div><div className="font-medium">Also email me a copy?</div><p className="text-sm text-muted-foreground">Optional. Messages are already saved in this inbox.</p></div>
+                {/* With accounts, a new form may already email its owner (the service's `defaultEmail`). */}
+                {done.inbox.forward_enabled && done.inbox.forward_to.length
+                  ? <div><div className="font-medium">Each message is also emailed to {done.inbox.forward_to.join(", ")}</div><p className="text-sm text-muted-foreground">Change the address or switch it off under Relays.</p></div>
+                  : <div><div className="font-medium">Also email me a copy?</div><p className="text-sm text-muted-foreground">Optional. Messages are already saved in this inbox.</p></div>}
               </div>
-              <Button variant="outline" size="lg" className="shrink-0" onClick={() => navigate(`/inboxes/${done.inbox.id}?tab=relays`)}>Yes, set up email</Button>
+              <Button variant="outline" size="lg" className="shrink-0" onClick={() => navigate(`/inboxes/${done.inbox.id}?tab=relays`)}>{done.inbox.forward_enabled && done.inbox.forward_to.length ? "Email settings" : "Yes, set up email"}</Button>
             </div>
           </div>
         </>

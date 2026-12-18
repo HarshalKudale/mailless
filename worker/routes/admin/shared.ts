@@ -1,5 +1,6 @@
 // Helpers more than one part of the dashboard API uses.
 
+import { notHeld } from "../../spam-status";
 import { type Context } from "hono";
 import type { Env } from "../../env";
 import type { KeyScope } from "../../../shared/types";
@@ -62,7 +63,7 @@ export async function ownMessageIds(env: Env, ids: string[]): Promise<string[]> 
   if (mine.args.length === 0) return ids;
   const out: string[] = [];
   for (const part of slices(ids)) {
-    const rows = (await env.DB.prepare(`SELECT id FROM messages WHERE id IN (${part.map(() => "?").join(",")}) AND ${mine.sql}`).bind(...part, ...mine.args).all<{ id: string }>()).results;
+    const rows = (await env.DB.prepare(`SELECT id FROM messages WHERE id IN (${part.map(() => "?").join(",")}) AND ${notHeld("messages")} AND ${mine.sql}`).bind(...part, ...mine.args).all<{ id: string }>()).results;
     out.push(...rows.map((r) => r.id));
   }
   return out;

@@ -244,6 +244,52 @@ describe("email goes out only through the extension's relay", () => {
     expect((await alice.api("/instance")).body.instance).toMatchObject({ email: { managed: true }, refused: { email: "Email is part of the Pro plan." } });
   });
 
+  describe("a new website form's default email copies", () => {
+    // As the dashboard sends it: email copies off and no addresses.
+    const form = { name: "Contact", mode: "browser", kind: "form", allowed_origins: ["https://site.example"], forward_enabled: false, forward_to: [] };
+    const made = async (who: Someone, body: Record<string, unknown> = form) => {
+      const r = await who.api("/inboxes", "POST", body);
+      expect(r.status, r.text).toBe(201);
+      return r.body.inbox as { id: string; slug: string; forward_enabled: boolean; forward_to: string[] };
+    };
+
+    it("go to the address the extension offers, and the first submission is emailed there", async () => {
+      const w = await accounts();
+      const alice = w.user("alice-id");
+      verify(w, "alice-id", "alice-id@example.com");
+      w.extension.defaultEmail = async (_env, id) => `${id}@example.com`;
+      const inbox = await made(alice);
+      expect(inbox).toMatchObject({ forward_enabled: true, forward_to: ["alice-id@example.com"] });
+      const r = await w.request(`/v1/send/${inbox.slug}`, { method: "POST", headers: { origin: "https://site.example", "content-type": "application/json" }, body: JSON.stringify({ email: "ada@example.com", message: "hello" }) });
+      expect(r.status, await r.clone().text()).toBeLessThan(300);
+      expect(w.relayed).toEqual([{ account: "alice-id", to: ["alice-id@example.com"], fromName: "Contact" }]);
+    });
+
+    it("are left out where they couldn't be sent, and the inbox is still made", async () => {
+      const w = await accounts();
+      const alice = w.user("alice-id");
+      w.extension.defaultEmail = async (_env, id) => `${id}@example.com`;
+      // Not an address the relay will send to.
+      expect(await made(alice)).toMatchObject({ forward_enabled: false, forward_to: [] });
+      // A plan without email.
+      verify(w, "alice-id", "alice-id@example.com");
+      w.setRefusal("Email is part of the Pro plan.");
+      expect(await made(alice)).toMatchObject({ forward_enabled: false, forward_to: [] });
+    });
+
+    it("only for a form made with none, and never without the hook", async () => {
+      const w = await accounts();
+      const alice = w.user("alice-id");
+      verify(w, "alice-id", "alice-id@example.com", "other@example.com");
+      expect(await made(alice)).toMatchObject({ forward_enabled: false, forward_to: [] });
+      w.extension.defaultEmail = async (_env, id) => `${id}@example.com`;
+      expect(await made(alice, { ...form, forward_enabled: true, forward_to: ["other@example.com"] })).toMatchObject({ forward_to: ["other@example.com"] });
+      expect(await made(alice, { ...form, forward_to: ["other@example.com"] })).toMatchObject({ forward_enabled: false, forward_to: ["other@example.com"] });
+      expect((await inboxFor(alice, { kind: "webhook" }))).toBeTruthy();
+      expect(w.raw.prepare("SELECT forward_enabled FROM mappings WHERE kind = 'webhook'").get()).toEqual({ forward_enabled: 0 });
+    });
+  });
+
   it("without a relay an account sends nothing, even though the operator has keys", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     const w = await accounts();
@@ -283,6 +329,58 @@ describe("the extension's limits are kept", () => {
     expect(((await over.json()) as { error: { code: string } }).error.code).toBe("quota_exceeded");
     expect((await alice.api("/settings", "PUT", { default_retention_days: 30 })).status).toBe(400);
     expect((await alice.api("/instance")).body.instance).toMatchObject({ auth_mode: "accounts", inboxes: 1, usage: { name: "test" }, default_retention_days: 7 });
+  });
+
+  it("keeps a message the extension holds out of every folder, export and count, and relays nothing", async () => {
+    const w = await accounts();
+    const alice = w.user("alice-id");
+    w.verified.set("alice-id", new Set(["me@example.com"]));
+    const notified = vi.fn(async () => {});
+    w.extension.notify = notified;
+    const inbox = await inboxFor(alice, { forward_enabled: true, forward_to: ["me@example.com"] });
+    expect((await alice.api(`/inboxes/${inbox.id}/destinations`, "POST", { type: "webhook", config: { url: "https://hooks.example.com/in" } })).status).toBe(201);
+    w.extension.allowance = async (_env, _id, kind) => (kind === "message" ? "hold" : true);
+    const r = await w.send(inbox.slug, inbox.key, { message: "kept for later" });
+    expect(r.status).toBe(201);
+    const { id } = (await r.json()) as { id: string };
+    expect(w.raw.prepare("SELECT status, error_code FROM messages WHERE id = ?").get(id)).toEqual({ status: "filtered", error_code: "held" });
+    expect(w.raw.prepare("SELECT COUNT(*) AS n FROM relay_jobs").get()).toEqual({ n: 0 });
+    expect(w.relayed).toEqual([]);
+    expect(notified).not.toHaveBeenCalled();
+    for (const folder of ["inbox", "spam", "all", "archived", "starred", "trash"]) {
+      expect((await alice.api(`/messages?folder=${folder}`)).body.messages, folder).toEqual([]);
+    }
+    for (const folder of ["inbox", "spam", "all"]) expect((await alice.api(`/export?folder=${folder}&format=json`)).text, folder).not.toContain("kept for later");
+    expect((await alice.api("/inboxes?totals=1")).body.inboxes[0].stats).toMatchObject({ total: 0, unread: 0, spam: 0 });
+    expect((await alice.api("/analytics?days=7")).body.analytics?.totals ?? (await alice.api("/analytics?days=7")).body.totals).toMatchObject({ total: 0 });
+    // Nor can it be read, changed or deleted by its id, which its sender was given.
+    expect((await alice.api(`/messages/${id}`)).status).toBe(404);
+    expect((await alice.api(`/messages/${id}`, "PATCH", { status: "received" })).status).toBe(404);
+    await alice.api(`/messages/${id}`, "DELETE");
+    await alice.api("/messages/bulk", "POST", { ids: [id], action: "not_spam" });
+    expect(w.raw.prepare("SELECT status, error_code FROM messages WHERE id = ?").get(id)).toEqual({ status: "filtered", error_code: "held" });
+    // Released by the service, it is an ordinary message.
+    w.raw.prepare("UPDATE messages SET status = 'received', error_code = NULL, error_message = NULL WHERE id = ?").run(id);
+    expect((await alice.api("/messages?folder=inbox")).body.messages.map((m: { id: string }) => m.id)).toEqual([id]);
+  });
+
+  it("past the allowance, up to the margin the extension keeps, and hands it the request's waitUntil", async () => {
+    const w = await accounts();
+    const used = () => w.used.get("alice-id") ?? 0;
+    const later: unknown[] = [];
+    // The extension keeps one more than the allowance of 2, and says so.
+    w.extension.limits = async () => ({ inboxes: 5, messageBytes: 64 * 1024, usage: { name: "test", inboxes_limit: 5, messages_limit: 2, messages_cutoff: 3, messages_used: used(), retention_limit_days: 7 } });
+    w.extension.allowance = async (_env, id, _kind, after) => {
+      after?.(Promise.resolve("told"));
+      later.push(after);
+      w.used.set(id, used() + 1);
+      return used() <= 3;
+    };
+    const alice = w.user("alice-id");
+    const inbox = await inboxFor(alice);
+    for (const n of [1, 2, 3]) expect((await w.send(inbox.slug, inbox.key, { n })).status).toBe(201);
+    expect((await w.send(inbox.slug, inbox.key, { n: 4 })).status).toBe(429);
+    expect(later.every((f) => typeof f === "function")).toBe(true);
   });
 
   it("turns a used-up account's senders away before counting anything, and stops asking D1 for a while", async () => {
@@ -491,7 +589,7 @@ describe("an extension's own pieces", () => {
     await ensureSchema({ DB: d1, EXTENSION: extension } as unknown as Env);
     expect(raw.prepare("SELECT key, value FROM settings WHERE key LIKE '%schema_version' ORDER BY key").all()).toEqual([
       { key: "extension_schema_version", value: "1" },
-      { key: "schema_version", value: "20" },
+      { key: "schema_version", value: "21" },
     ]);
   });
 });

@@ -65,8 +65,12 @@ export interface Extension {
   sessionInfo?(env: Env): Record<string, unknown>;
 
   limits(env: Env, accountId: string): Promise<AccountLimits>;
-  /** Counts one message against the account's allowance; false once it is used up. */
-  allowance(env: Env, accountId: string, kind: "message" | "spam"): Promise<boolean>;
+  /**
+   * Counts one message against the account's allowance; false once it is used up. "hold" (for a message, not spam): keep it, but
+   * out of sight and not relayed (`held`), for the service to release later, such as when the allowance starts again. `later` runs work after the sender is answered
+   * (the request's `waitUntil`), such as telling the owner the allowance is nearly used.
+   */
+  allowance(env: Env, accountId: string, kind: "message" | "spam", later?: (work: Promise<unknown>) => void): Promise<boolean | "hold">;
   /** Deletes the messages each account's retention no longer covers. True if it stopped with more still to delete. */
   purge(env: Env): Promise<boolean | void>;
   /** Why the account's plan doesn't include a feature, or null if it does. Without this, every account has them all. */
@@ -86,6 +90,11 @@ export interface Extension {
   bucket?: BucketRule;
 
   email?: EmailRelay;
+  /**
+   * Where a new website form's copies go when it is made with none: an address the account can already be sent email at (the
+   * one it signs in with), or null for none. Without this, a new inbox has no email copies until its owner adds them.
+   */
+  defaultEmail?(env: Env, accountId: string): Promise<string | null>;
   /** Routes of its own. Anything under `/api/admin/` is behind the same sign-in check as the dashboard's routes. */
   routes?(app: Hono<{ Bindings: Env }>): void;
   /** Tables of its own, versioned apart from core's. */

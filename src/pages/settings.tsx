@@ -147,6 +147,17 @@ function when(ms: number | null): string {
   return at.toLocaleDateString("en-GB", { day: "numeric", month: "short" });
 }
 
+/** Past the allowance, while the service holds messages for later: how many it holds, and how many more it will. */
+function overText(usage: PlanUsage): string | null {
+  const { messages_used: used, messages_limit: limit, messages_cutoff: cutoff, messages_held: held = 0 } = usage;
+  if (limit === null || cutoff == null || (!held && used < limit)) return null;
+  const left = Math.max(0, cutoff - used - held);
+  const kept = `${held.toLocaleString("en-US")} ${held === 1 ? "message has" : "messages have"} arrived since. ${held === 1 ? "It is" : "They are"} kept, out of sight and not relayed, until the allowance starts again or you upgrade, and count toward that month.`;
+  return left
+    ? `You've used this month's messages. ${held ? kept : "New ones are kept for you, out of sight, until the allowance starts again or you upgrade."} ${left.toLocaleString("en-US")} more can be kept, then new ones are turned away.`
+    : `You've used this month's messages. ${kept} New ones are turned away until then.`;
+}
+
 function Usage({ usage, inboxes: count, maxBytes }: { usage: PlanUsage; inboxes: number; maxBytes: number }) {
   const { data } = useInboxTotals();
   const used = useTween(usage.messages_used);
@@ -172,6 +183,7 @@ function Usage({ usage, inboxes: count, maxBytes }: { usage: PlanUsage; inboxes:
               <div role="img" aria-label={`${Math.round(share * 100)} percent used`} className="h-3.5 overflow-hidden rounded-full bg-muted">
                 <div className={cn("h-full rounded-full transition-[width] duration-800 ease-fluid starting:w-0!", share >= 1 ? "bg-destructive" : "bg-primary")} style={{ width: `${usage.messages_used ? Math.max(1.5, share * 100) : 0}%` }} />
               </div>
+              {overText(usage) && <p className="mt-2.5 text-[13px] text-destructive">{overText(usage)}</p>}
               <p className="mt-2.5 text-[13px] text-muted-foreground">Spam is counted apart, up to the same number.</p>
             </>
           )}
