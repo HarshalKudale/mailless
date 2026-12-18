@@ -163,7 +163,7 @@ to make and nothing to set up: your Worker makes a VAPID key the first time a br
 On an iPhone or iPad, install PostSink to the Home Screen first and turn them on from there (iOS 16.4 or later).
 
 A browser stops being sent anything when it signs out, when you **Sign out everywhere**, or after 30 days without opening the
-dashboard; your ten newest are kept. The notification text goes through the browser maker's push service (Google, Apple,
+dashboard; your five newest are kept. The notification text goes through the browser maker's push service (Google, Apple,
 Mozilla or Microsoft), encrypted so only that browser can read it.
 
 To use a VAPID key of your own instead (optional), set both as Worker secrets, in the form `npx web-push generate-vapid-keys`

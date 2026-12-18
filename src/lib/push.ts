@@ -55,10 +55,20 @@ const b64urlBytes = (s: string) => Uint8Array.from(atob(s.replace(/-/g, "+").rep
 
 const sameKey = (a: ArrayBuffer | null, b: Uint8Array) => !!a && a.byteLength === b.length && new Uint8Array(a).every((x, i) => x === b[i]);
 
+/**
+ * The deployment's key, asked for once. Settings asks before the switch is tapped: Safari wants `subscribe` to follow the tap
+ * with nothing in between that waits on the network.
+ */
+let serverKey: Promise<string> | null = null;
+export function prefetchKey(): Promise<string> {
+  serverKey ??= api<{ key: string }>("/push").then((r) => r.key);
+  serverKey.catch(() => { serverKey = null; });
+  return serverKey;
+}
+
 /** A subscription made with this deployment's key: the one there is, or a new one (the key changed, or there was none). */
 async function subscribe(reg: ServiceWorkerRegistration): Promise<PushSubscription> {
-  const { key } = await api<{ key: string }>("/push");
-  const wanted = b64urlBytes(key);
+  const wanted = b64urlBytes(await prefetchKey());
   const existing = await reg.pushManager.getSubscription();
   if (existing && sameKey(existing.options.applicationServerKey, wanted)) return existing;
   await existing?.unsubscribe();
@@ -72,6 +82,7 @@ async function register(sub: PushSubscription, choices: PushChoices) {
 
 /** Asks for permission (call it from a tap) and turns notifications on in this browser. False if permission was refused. */
 export async function turnOn(): Promise<boolean> {
+  void prefetchKey().catch(() => {}); // already on its way from the settings page, normally
   if ((await Notification.requestPermission()) !== "granted") return false;
   const reg = await registerWorker();
   if (!reg) return false;

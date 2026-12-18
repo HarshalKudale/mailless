@@ -9,7 +9,7 @@ import { InboxDot } from "@/components/inbox-dot";
 import { About, Panel, phoneSwitch, Row, settingsButton } from "@/components/settings-panel";
 import { useInboxes } from "@/lib/api";
 import { INSTALL_STEPS, isPhone, promptInstall, useInstallWay } from "@/lib/install";
-import { currentSubscription, pushSupport, savedChoices, sendTest, turnOff, turnOn, updateChoices, type PushChoices } from "@/lib/push";
+import { currentSubscription, prefetchKey, pushSupport, savedChoices, sendTest, turnOff, turnOn, updateChoices, type PushChoices } from "@/lib/push";
 
 function Install() {
   const way = useInstallWay();
@@ -42,6 +42,7 @@ function Notifications() {
 
   useEffect(() => {
     if (support !== "ready") return;
+    void prefetchKey().catch(() => {});
     void currentSubscription().then((s) => setOn(!!s && Notification.permission === "granted")).catch(() => setOn(false));
   }, [support]);
 

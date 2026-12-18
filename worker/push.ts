@@ -6,12 +6,12 @@ import { Hono } from "hono";
 import type { Env } from "./env";
 import type { Happened } from "./extension";
 import { clip } from "./destinations";
-import { isPushEndpoint, isPushKeys, sendPush, vapidKey, type Notice } from "./webpush";
+import { isPushEndpoint, isPushKeys, sendPush, vapidKey, type Notice, type Vapid } from "./webpush";
 
 /** A browser that hasn't opened the dashboard for this long hears nothing more until it does. */
 export const FORGET_AFTER_MS = 30 * 86_400_000;
 /** The newest this many browsers of an account. Each costs a request, and Workers Free rations those. */
-export const DEVICES = 10;
+export const DEVICES = 5;
 
 interface Row { endpoint: string; p256dh: string; auth: string; origin: string; new_messages: number; relay_failures: number; previews: number; muted: string }
 
@@ -34,8 +34,8 @@ export function notice(h: Happened, previews: boolean): Notice {
 /** How a push service can reach whoever runs this: the `VAPID_SUBJECT` secret, or the dashboard's own address. */
 const contact = (env: Env, origin: string) => env.VAPID_SUBJECT?.trim() || (origin.startsWith("https://") ? origin : "mailto:postsink@example.com");
 
-async function send(env: Env, row: Row, n: Notice): Promise<"sent" | "gone" | "failed"> {
-  const result = await sendPush(env, row, n, contact(env, row.origin));
+async function send(env: Env, key: Vapid, row: Row, n: Notice): Promise<"sent" | "gone" | "failed"> {
+  const result = await sendPush(key, row, n, contact(env, row.origin));
   if (result === "gone") await env.DB.prepare("DELETE FROM push_subscriptions WHERE endpoint = ?").bind(row.endpoint).run();
   return result;
 }
@@ -47,7 +47,9 @@ export async function notifyBrowsers(env: Env, happened: Happened): Promise<void
     "SELECT endpoint, p256dh, auth, origin, new_messages, relay_failures, previews, muted FROM push_subscriptions WHERE user_id = ? AND seen_at > ? ORDER BY seen_at DESC LIMIT ?",
   ).bind(owner(env), Date.now() - FORGET_AFTER_MS, DEVICES).all<Row>();
   const wanting = results.filter((d) => (happened.kind === "message" ? d.new_messages : d.relay_failures) && !(JSON.parse(d.muted) as string[]).includes(happened.inbox.id));
-  await Promise.all(wanting.map((d) => send(env, d, notice(happened, !!d.previews))));
+  if (!wanting.length) return;
+  const key = await vapidKey(env);
+  await Promise.all(wanting.map((d) => send(env, key, d, notice(happened, !!d.previews))));
 }
 
 const invalid = { ok: false, error: { code: "invalid_request", message: "That isn't a browser's push subscription." } };
@@ -91,7 +93,7 @@ export const pushRoutes = new Hono<{ Bindings: Env }>()
   .post("/test", async (c) => {
     const row = await mine(c.env, await c.req.json().catch(() => null));
     if (!row) return c.json({ ok: false, error: { code: "not_found", message: "Notifications aren't on in this browser." } }, 404);
-    const result = await send(c.env, row, { title: "PostSink", body: "Notifications work in this browser.", tag: "test", url: "/settings?tab=device" });
+    const result = await send(c.env, await vapidKey(c.env), row, { title: "PostSink", body: "Notifications work in this browser.", tag: "test", url: "/settings?tab=device" });
     if (result === "sent") return c.json({ ok: true });
     return c.json({ ok: false, error: { code: "push_failed", message: result === "gone" ? "This browser stopped taking notifications. Turn them on again." : "The browser's push service didn't take it. Try again in a minute." } }, 502);
   });

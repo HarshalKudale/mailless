@@ -40,7 +40,7 @@ export function isPushKeys(p256dh: unknown, auth: unknown): p256dh is string {
 /** One key for the whole deployment (with accounts too): browsers tie a subscription to the key it was made with. */
 const VAPID_KEY = "webpush_vapid";
 
-interface Vapid { privateKey: CryptoKey; publicKey: string }
+export interface Vapid { privateKey: CryptoKey; publicKey: string }
 
 let vapid: { sealed: string; key: Vapid } | null = null;
 
@@ -170,8 +170,8 @@ export interface Notice {
 }
 
 /** `gone`: the browser unsubscribed, or was reset, so this subscription will never work again. */
-export async function sendPush(env: Env, sub: Subscription, notice: Notice, contact: string): Promise<"sent" | "gone" | "failed"> {
-  const key = await vapidKey(env);
+/** `key` is `vapidKey`'s, looked up once for a batch of pushes rather than for each. */
+export async function sendPush(key: Vapid, sub: Subscription, notice: Notice, contact: string): Promise<"sent" | "gone" | "failed"> {
   const body = await encryptPush(enc.encode(JSON.stringify(notice)), sub.p256dh, sub.auth);
   // A push service collapses waiting pushes with the same topic (at most 32 URL-safe characters).
   const topic = b64url(new Uint8Array(await crypto.subtle.digest("SHA-256", enc.encode(notice.tag)))).slice(0, 32);

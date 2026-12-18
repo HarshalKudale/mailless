@@ -16,7 +16,6 @@ self.addEventListener("push", (event) => {
       body: n.body || "New message",
       tag: n.tag,
       icon: "/icon-192.png",
-      badge: "/icon-192.png",
       data: { url: typeof n.url === "string" && n.url.startsWith("/") ? n.url : "/mail" },
     }),
   );
