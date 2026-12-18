@@ -1,16 +1,13 @@
 import { useState } from "react";
-import { useLocation } from "react-router-dom";
 import { X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { INSTALL_STEPS, isPhone, promptInstall, putAwayOffer, shouldOffer, useInstallWay } from "@/lib/install";
 
-/** Offers to install PostSink as an app, once a visit, until "Don't show again". Account settings keeps the same offer. */
+/** Offers to install PostSink as an app, once a visit, until "Don't show again". The sidebar keeps the same offer. */
 export function InstallOffer() {
   const way = useInstallWay();
   const [away, setAway] = useState(false);
-  const { pathname, search } = useLocation();
-  // The settings page with the same offer on it doesn't need this one over it.
-  if (away || !shouldOffer(way) || (pathname === "/settings" && new URLSearchParams(search).get("tab") === "device")) return null;
+  if (away || !shouldOffer(way)) return null;
   const close = (forGood: boolean) => { putAwayOffer(forGood); setAway(true); };
   const where = isPhone() ? "your Home Screen" : "your Dock or Start menu";
   return (

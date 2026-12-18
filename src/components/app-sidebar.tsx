@@ -6,7 +6,7 @@ import { Sidebar, SidebarContent, SidebarFooter, SidebarHeader, SidebarMenu, Sid
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Identicon } from "@/components/identicon";
-import { ThemeToggle } from "@/components/theme-toggle";
+import { InstallControl, NotificationsControl, ThemeFlip, ThemeSwitch } from "@/components/device-controls";
 import { InboxDot, inboxHue } from "@/components/inbox-dot";
 import { api, countLabel, useInboxes, useSession } from "@/lib/api";
 import { kindMeta } from "@/lib/kinds";
@@ -106,8 +106,9 @@ export function AppSidebar() {
   const who = session?.email ?? (session?.mode === "access" ? "Cloudflare Access" : "Owner");
   const whoSub = session?.mode === "accounts" ? (readOnly ? "Read only" : plan ? `${plan[0].toUpperCase()}${plan.slice(1)} plan` : " ") : `${window.location.host} · v${session?.version}`;
   const settings = pathname.startsWith("/settings");
-  // On a phone the theme is in the bar at the top (app-shell.tsx), one tap away.
-  const theme = !isMobile && <ThemeToggle variant="outline" side={rail ? "right" : "top"} className={cn("h-11 shrink-0 rounded-[10px]", rail ? "w-full px-0" : "w-11")} />;
+  // This device's controls open their popovers beside the sidebar, or above themselves on a phone.
+  const side = isMobile ? "top" : "right";
+  const square = cn("h-11 shrink-0 rounded-[10px]", rail ? "w-full px-0" : "w-11");
 
   return (
     <Sidebar collapsible="icon">
@@ -158,21 +159,26 @@ export function AppSidebar() {
         </SidebarContent>
 
         <SidebarFooter className="gap-1.5 border-t p-3">
+          {/* This device: notifications and installing, each one tap away (components/device-controls.tsx). */}
+          <div className="flex flex-col gap-0.5">
+            <NotificationsControl rail={rail} side={side} />
+            <InstallControl rail={rail} side={side} />
+          </div>
+          <div className="mx-1 h-px bg-sidebar-border" />
           <div className={cn("flex items-center gap-2.5 overflow-hidden", rail ? "px-0.5" : "px-1")}>
             <Identicon seed={session?.email ?? window.location.host} className="size-10" />
             <span className={cn("flex min-w-0 flex-1 flex-col whitespace-nowrap transition-opacity duration-250", rail && "opacity-0")}>
               <span className="truncate font-semibold" title={who}>{who}</span>
               <span className="truncate text-xs text-muted-foreground">{whoSub}</span>
             </span>
-            {!rail && theme}
           </div>
           <div className={cn("flex gap-1.5", rail && "flex-col")}>
-            {rail && theme}
-            <Button asChild variant="outline" className={cn("h-11 rounded-[10px] text-[13px]", rail ? "w-full px-0" : "min-w-0 flex-1", settings && "bg-muted font-semibold")}>
-              <Link to="/settings" aria-label="Account settings" title="Account settings">{rail ? <Settings /> : "Account settings"}</Link>
+            {rail ? <ThemeFlip variant="outline" className={square} /> : <ThemeSwitch className="min-w-0 flex-1" />}
+            <Button asChild variant="outline" className={cn(square, settings && "bg-muted")}>
+              <Link to="/settings" aria-label="Account settings" title="Account settings"><Settings /></Link>
             </Button>
             {(session?.mode === "password" || session?.mode === "accounts") && (
-              <Button variant="outline" className={cn("h-11 shrink-0 rounded-[10px]", rail ? "w-full px-0" : "w-11")} onClick={logout} aria-label="Sign out" title="Sign out"><LogOut /></Button>
+              <Button variant="outline" className={square} onClick={logout} aria-label="Sign out" title="Sign out"><LogOut /></Button>
             )}
           </div>
         </SidebarFooter>

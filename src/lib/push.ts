@@ -20,8 +20,32 @@ const saveChoices = (c: PushChoices) => { try { localStorage.setItem(CHOICES_KEY
 /** An iPhone or iPad, whatever the browser (they all run Safari's engine). iPadOS says it is a Mac, but has a touch screen. */
 export const isIos = () => /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.userAgent.includes("Macintosh") && navigator.maxTouchPoints > 1);
 
+// The installed app starts at /?source=app (public/site.webmanifest's start_url). That is noted for the life of this window,
+// and taken off the address, so that the app is known as the app even where the browser doesn't say so: Firefox on Android
+// before 116 answers "browser" to `display-mode` inside an installed app. Read once, before the router moves to /mail.
+const APP_KEY = "postsink.app";
+if (typeof window !== "undefined") {
+  try {
+    const url = new URL(window.location.href);
+    if (url.searchParams.get("source") === "app") {
+      sessionStorage.setItem(APP_KEY, "1");
+      url.searchParams.delete("source");
+      window.history.replaceState(window.history.state, "", `${url.pathname}${url.search}${url.hash}`);
+    }
+  } catch { /* storage unavailable: display-mode still tells most browsers */ }
+}
+
+/** The display modes of an installed app. A browser tab is "browser". */
+export const APP_DISPLAY_MODES = ["standalone", "fullscreen", "minimal-ui", "window-controls-overlay"] as const;
+
+const startedAsApp = () => { try { return sessionStorage.getItem(APP_KEY) === "1"; } catch { return false; } };
+
 /** Opened from the Home Screen, the Dock or as an installed app, rather than in a browser tab. */
-export const isStandalone = () => window.matchMedia("(display-mode: standalone)").matches || (navigator as { standalone?: boolean }).standalone === true;
+export const isStandalone = () =>
+  APP_DISPLAY_MODES.some((mode) => window.matchMedia(`(display-mode: ${mode})`).matches) ||
+  (navigator as { standalone?: boolean }).standalone === true || // Safari on iOS
+  document.referrer.startsWith("android-app://") || // a Trusted Web Activity
+  startedAsApp();
 
 /**
  * `ready`: notifications can be turned on here. `install`: an iPhone or iPad, which only allows them once PostSink is on the Home

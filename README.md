@@ -153,12 +153,16 @@ Each message is stored **once**: the request body as it arrived, and its headers
 
 ## As an app, with notifications
 
-The dashboard installs as an app (a PWA) wherever you use it: Chrome or Edge on a computer or Android phone, Safari on a Mac
-(**File → Add to Dock**), and on an iPhone or iPad with **Share → Add to Home Screen**. It offers this once on a phone or a
-browser that can install it, with **Don't show again**; **Account settings → App and notifications** keeps the offer.
+The dashboard installs as an app (a PWA) wherever you use it: Chrome or Edge on a computer or Android phone, Firefox on Android
+(**⋮ → Add app to Home screen**), Safari on a Mac (**File → Add to Dock**), and on an iPhone or iPad with **Share → Add to Home
+Screen**. It offers this once where the browser has an install button of its own, or on an iPhone or iPad, with **Don't show
+again**; **Install app** at the foot of the sidebar keeps the offer, and goes away once PostSink is open as the app. The app
+starts at `/?source=app` (`public/site.webmanifest`), so it is known as the app even in browsers that don't report
+`display-mode: standalone`.
 
-There, each browser can also turn on **notifications** for new messages and for relays that failed for good, with which
-inboxes, and whether a notification shows the sender and subject. They use the browser's own Web Push, so there is no account
+The foot of the sidebar also has the theme and each browser's **notifications**: one switch to turn them on, and **Notifications**
+beside it for new messages and relays that failed for good, which inboxes, and whether a notification shows the sender and
+subject. They use the browser's own Web Push, so there is no account
 to make and nothing to set up: your Worker makes a VAPID key the first time a browser turns them on, and keeps it sealed in D1.
 On an iPhone or iPad, install PostSink to the Home Screen first and turn them on from there (iOS 16.4 or later).
 
