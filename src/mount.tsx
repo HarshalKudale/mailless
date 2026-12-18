@@ -7,9 +7,13 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { Toaster } from "@/components/ui/sonner";
 import { UiExtensionContext, type UiExtension } from "@/lib/extension";
 import App from "./App";
+import { registerWorker } from "@/lib/push";
+import "@/lib/install"; // listens for the browser's install offer from the start
 import "./index.css";
 
 export function mount(extension?: UiExtension) {
+  // Shows notifications, and lets the dashboard be installed as an app.
+  void registerWorker()?.catch(() => {});
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: 1, refetchOnWindowFocus: false, staleTime: 10_000 } },
   });

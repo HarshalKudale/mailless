@@ -41,6 +41,7 @@ export const MIGRATIONS: { version: number; run: (db: D1Database) => Promise<voi
   { version: 19, run: addSenderTests },
   { version: 20, run: addTrash },
   { version: 21, run: addHeldMessages },
+  { version: 22, run: addBrowserPush },
 ];
 
 const VERSION_KEY = "schema_version";
@@ -490,6 +491,29 @@ export async function addHeldMessages(db: D1Database): Promise<void> {
   await db.batch([
     db.prepare("DROP INDEX IF EXISTS idx_messages_spam"),
     db.prepare(`CREATE INDEX IF NOT EXISTS idx_messages_spam ON messages(mapping_id, created_at DESC) WHERE ${SPAM}`),
+  ]);
+}
+
+/**
+ * Version 22: the browsers that hear about new messages (push.ts), and what each wants to hear; `muted` is a JSON list of inbox
+ * ids. `user_id` is the account with an extension, '' without. Replaces the phone app's Firebase tokens, which no longer work.
+ */
+export async function addBrowserPush(db: D1Database): Promise<void> {
+  await db.batch([
+    db.prepare(`CREATE TABLE IF NOT EXISTS push_subscriptions (
+      endpoint       TEXT PRIMARY KEY,
+      user_id        TEXT NOT NULL DEFAULT '',
+      p256dh         TEXT NOT NULL,
+      auth           TEXT NOT NULL,
+      origin         TEXT NOT NULL,
+      new_messages   INTEGER NOT NULL,
+      relay_failures INTEGER NOT NULL,
+      previews       INTEGER NOT NULL,
+      muted          TEXT NOT NULL,
+      seen_at        INTEGER NOT NULL
+    )`),
+    db.prepare("CREATE INDEX IF NOT EXISTS idx_push_user_seen ON push_subscriptions(user_id, seen_at)"),
+    db.prepare("DROP TABLE IF EXISTS phone_devices"),
   ]);
 }
 

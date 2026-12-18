@@ -1,6 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { Link, useSearchParams } from "react-router-dom";
-import { useTheme } from "next-themes";
 import { ChevronDown, Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -12,6 +11,7 @@ import { CloudflareProvider, EmailDestinations } from "@/components/email-setup"
 import { ResendConnect } from "@/components/resend-connect";
 import { StorageCard } from "@/components/storage-card";
 import { ExportPanel } from "@/components/export-card";
+import { AppAndNotifications } from "@/components/notifications-settings";
 import { Identicon } from "@/components/identicon";
 import { useTween } from "@/hooks/use-tween";
 import { api, countLabel, useApiMutation, useInboxTotals, useInboxes, useInstanceSoon, useSession } from "@/lib/api";
@@ -107,29 +107,6 @@ function Access({ instance }: { instance: InstanceInfo }) {
       <Row>
         <About title="Single sign-on" className="flex-[1_1_18rem]">Put the dashboard behind Cloudflare Access and password sign-in turns off.</About>
         <Button asChild variant="outline" className={settingsButton}><a href="https://github.com/PostSink/postsink#gate-the-dashboard-with-zero-trust" target="_blank" rel="noreferrer">Read how</a></Button>
-      </Row>
-    </Panel>
-  );
-}
-
-const THEMES = [["light", "Light", "#fbfaf8", "#fbfaf8"], ["dark", "Dark", "#1c1b1a", "#1c1b1a"], ["system", "System", "#fbfaf8", "#1c1b1a"]] as const;
-
-function Appearance() {
-  const { theme, setTheme } = useTheme();
-  return (
-    <Panel>
-      <Row>
-        <About heading title="Appearance">Only on this device.</About>
-        <div role="group" aria-label="Theme" className="flex gap-2.5">
-          {THEMES.map(([id, label, left, right]) => (
-            <button key={id} type="button" aria-pressed={theme === id} onClick={() => setTheme(id)} className={cn("flex cursor-pointer flex-col items-center gap-1.5 rounded-xl border-2 p-1.5 text-[13px] font-medium outline-none focus-visible:ring-3 focus-visible:ring-ring/50", theme === id ? "border-primary" : "border-transparent")}>
-              <span aria-hidden className="flex h-12 w-[68px] overflow-hidden rounded-[7px] border @[720px]:w-[76px]">
-                <span className="flex-1" style={{ background: left }} /><span className="flex-1" style={{ background: right }} />
-              </span>
-              {label}
-            </button>
-          ))}
-        </div>
       </Row>
     </Panel>
   );
@@ -288,7 +265,7 @@ function Defaults({ instance }: { instance: InstanceInfo }) {
 
 // ---- the page --------------------------------------------------------------------------------
 
-type Section = "account" | "plan" | "usage" | "defaults" | "export" | "providers" | "destinations";
+type Section = "account" | "plan" | "usage" | "device" | "defaults" | "export" | "providers" | "destinations";
 
 interface Item { id: Section; label: string; note?: string; connected?: boolean }
 
@@ -369,6 +346,7 @@ export default function SettingsPage() {
       ...(Plan ? [{ id: "plan", label: "Plan and billing", note: i.read_only ? undefined : capital(usage!.name) } as Item] : []),
       ...(usage ? [{ id: "usage", label: "Usage" } as Item] : []),
     ]],
+    ["This device", [{ id: "device", label: "App and notifications" }]],
     ["All inboxes", [
       { id: "defaults", label: "Inbox defaults" },
       { id: "export", label: "Data export", note: i.export_refused ? extension?.paidNote : undefined },
@@ -387,6 +365,7 @@ export default function SettingsPage() {
     account: accounts ? ["Just you", "Profile and sign-in", "Who you are here and how you get in."] : ["This instance", "Dashboard access", "How you get into this PostSink."],
     plan: ["Your account", "Plan and billing", "What you pay for, and where your receipts are."],
     usage: ["Your account", "Usage", `What you have used of your ${capital(usage?.name ?? "")} plan.`],
+    device: ["This device", "App and notifications", "Install PostSink as an app, and choose what this browser notifies you about."],
     defaults: ["Every inbox", "Inbox defaults", "Applies to all inboxes unless one says otherwise."],
     export: ["Every inbox", "Data export", "Download your messages to keep, or to open in a spreadsheet."],
     providers: ["Shared by all inboxes", "Email providers", "What email copies are sent with. Add the domains each one sends from and test them; optional."],
@@ -395,9 +374,10 @@ export default function SettingsPage() {
   const [scope, title, lead] = heads[section];
 
   const body: Record<Section, () => ReactNode> = {
-    account: () => <>{accounts ? <Profile plan={i.read_only ? undefined : usage?.name} everywhere={i.sign_out_everywhere} /> : <Access instance={i} />}<Appearance /></>,
+    account: () => <>{accounts ? <Profile plan={i.read_only ? undefined : usage?.name} everywhere={i.sign_out_everywhere} /> : <Access instance={i} />}</>,
     plan: () => Plan && <Plan usage={usage!} inboxes={i.inboxes} maxBytes={i.storage.max_message_bytes} />,
     usage: () => <Usage usage={usage!} inboxes={i.inboxes} maxBytes={i.storage.max_message_bytes} />,
+    device: () => <AppAndNotifications />,
     defaults: () => <Defaults instance={i} />,
     export: () => <ExportPanel refused={i.export_refused} />,
     providers: () => <><CloudflareProvider /><ResendConnect returnTo={returnTo} /></>,
