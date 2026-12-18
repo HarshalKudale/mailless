@@ -353,6 +353,12 @@ describe("the extension's limits are kept", () => {
     for (const folder of ["inbox", "spam", "all"]) expect((await alice.api(`/export?folder=${folder}&format=json`)).text, folder).not.toContain("kept for later");
     expect((await alice.api("/inboxes?totals=1")).body.inboxes[0].stats).toMatchObject({ total: 0, unread: 0, spam: 0 });
     expect((await alice.api("/analytics?days=7")).body.analytics?.totals ?? (await alice.api("/analytics?days=7")).body.totals).toMatchObject({ total: 0 });
+    // Nor can it be read, changed or deleted by its id, which its sender was given.
+    expect((await alice.api(`/messages/${id}`)).status).toBe(404);
+    expect((await alice.api(`/messages/${id}`, "PATCH", { status: "received" })).status).toBe(404);
+    await alice.api(`/messages/${id}`, "DELETE");
+    await alice.api("/messages/bulk", "POST", { ids: [id], action: "not_spam" });
+    expect(w.raw.prepare("SELECT status, error_code FROM messages WHERE id = ?").get(id)).toEqual({ status: "filtered", error_code: "held" });
     // Released by the service, it is an ordinary message.
     w.raw.prepare("UPDATE messages SET status = 'received', error_code = NULL, error_message = NULL WHERE id = ?").run(id);
     expect((await alice.api("/messages?folder=inbox")).body.messages.map((m: { id: string }) => m.id)).toEqual([id]);

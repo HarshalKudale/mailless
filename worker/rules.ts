@@ -2,6 +2,7 @@
 // Four stages, in order: drop (never saved), check (turned away, told why), categorize (saved as spam or archived, not
 // relayed), relay (who gets it). How a sender gets in at all (keys, signatures, websites) is settled before any of them.
 
+import { HELD } from "./spam-status";
 import type { Env } from "./env";
 import {
   ANY_FIELD, MAX_CONDITIONS, MAX_MESSAGE, RULE_STAGES, conditionProblem, holds, matches, readField, valued, asText,
@@ -220,7 +221,7 @@ function whyNot(conditions: Condition[], env: Envelope): string {
 export async function testRule(env: Env, inbox: ViewInbox & { id: string }, draft: { match_type: MatchType; conditions: Condition[] }): Promise<RuleTest> {
   const rows = (await env.DB.prepare(
     `SELECT id, created_at, country, ${SOURCE_COLUMNS.join(", ")} FROM messages
-     WHERE mapping_id = ? AND (body IS NOT NULL OR body_key IS NOT NULL) AND COALESCE(error_code, '') <> 'invalid_signature'
+     WHERE mapping_id = ? AND (body IS NOT NULL OR body_key IS NOT NULL) AND COALESCE(error_code, '') NOT IN ('invalid_signature', '${HELD}')
      ORDER BY created_at DESC LIMIT ?`,
   ).bind(inbox.id, RECENT).all<SourceRow & { id: string; created_at: number; country: string | null }>()).results;
   const fields = new Map<string, string>();

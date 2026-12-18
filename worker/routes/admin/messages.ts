@@ -137,7 +137,7 @@ messages.get("/messages", async (c) => {
 
 messages.get("/messages/:id", async (c) => {
   const mine = ownedBy(c.env, "mp.user_id");
-  const r = await c.env.DB.prepare(`SELECT ${MESSAGE_COLUMNS}, m.payload_gz ${MESSAGE_FROM} WHERE m.id = ? AND ${mine.sql}`).bind(c.req.param("id"), ...mine.args).first<MessageRow>();
+  const r = await c.env.DB.prepare(`SELECT ${MESSAGE_COLUMNS}, m.payload_gz ${MESSAGE_FROM} WHERE m.id = ? AND ${notHeld("m")} AND ${mine.sql}`).bind(c.req.param("id"), ...mine.args).first<MessageRow>();
   if (!r) return err(c, 404, "not_found", "Message not found");
   const [message] = await toRecords(c.env, [r], { headers: true });
   return c.json({ ok: true, message, delivery_log: await deliveryLogs(c.env, r.id) });
@@ -169,7 +169,7 @@ messages.patch("/messages/:id", async (c) => {
   if (sets.length === 0 && body?.spam === undefined && body?.trashed === undefined) return err(c, 400, "nothing_to_save", "Nothing to change.");
   // Each write here carries its own owner clause as well as the route's check in ../admin.ts: a second lock on the same door.
   const mine = ownedMessages(c.env);
-  const row = await c.env.DB.prepare(`SELECT status, error_code FROM messages WHERE id = ? AND ${mine.sql}`).bind(id, ...mine.args).first<{ status: string; error_code: string | null }>();
+  const row = await c.env.DB.prepare(`SELECT status, error_code FROM messages WHERE id = ? AND ${notHeld("messages")} AND ${mine.sql}`).bind(id, ...mine.args).first<{ status: string; error_code: string | null }>();
   if (!row) return err(c, 404, "not_found", "Message not found");
   if (body?.spam === false && row.error_code === "invalid_signature") {
     return err(c, 400, "not_rescuable", "This request failed its signature check, so its content can't be trusted. It stays in Spam.", "spam");
@@ -281,7 +281,7 @@ messages.post("/messages/empty-trash", async (c) => {
 
 messages.delete("/messages/:id", async (c) => {
   const mine = ownedMessages(c.env);
-  await c.env.DB.prepare(`DELETE FROM messages WHERE id = ? AND ${mine.sql}`).bind(c.req.param("id"), ...mine.args).run();
+  await c.env.DB.prepare(`DELETE FROM messages WHERE id = ? AND ${notHeld("messages")} AND ${mine.sql}`).bind(c.req.param("id"), ...mine.args).run();
   return c.json({ ok: true });
 });
 
