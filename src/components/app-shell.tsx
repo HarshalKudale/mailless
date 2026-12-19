@@ -1,36 +1,17 @@
 import { Suspense, useEffect } from "react";
 import { Outlet, useLocation } from "react-router-dom";
-import { Loader2, Menu } from "lucide-react";
-import { SidebarInset, SidebarProvider, useSidebar } from "@/components/ui/sidebar";
-import { Button } from "@/components/ui/button";
-import { AppSidebar, BRAND } from "@/components/app-sidebar";
-import { InstallOffer } from "@/components/install-offer";
-import { ThemeFlip } from "@/components/device-controls";
+import { Loader2 } from "lucide-react";
+import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
+import { AppSidebar } from "@/components/app-sidebar";
+import { TopBar } from "@/components/top-bar";
 import { refreshSubscription } from "@/lib/push";
-import { useInboxes, useInstance } from "@/lib/api";
-import { readPath } from "@/lib/scope";
+import { useInstance } from "@/lib/api";
 import { cn } from "@/lib/utils";
 
 /** What the sidebar was last left as; a window too narrow for a sidebar and two columns starts with the rail. */
 function sidebarOpen(): boolean {
   const left = document.cookie.match(/(?:^|; )sidebar_state=(true|false)/)?.[1];
   return left ? left === "true" : window.innerWidth >= 1100;
-}
-
-/** On a phone: the button that brings the sidebar in, and which inbox you are in. */
-function PhoneBar() {
-  const { setOpenMobile, openMobile } = useSidebar();
-  const { pathname } = useLocation();
-  const { data } = useInboxes();
-  const here = readPath(pathname);
-  const title = here.view || here.inbox ? (data?.inboxes.find((i) => i.id === here.inbox)?.name ?? "All inboxes") : BRAND;
-  return (
-    <header className="sticky top-0 z-20 flex h-14 shrink-0 items-center gap-2 border-b bg-sidebar px-2 md:hidden">
-      <Button variant="ghost" className="size-11" onClick={() => setOpenMobile(true)} aria-label="Open menu" aria-expanded={openMobile}><Menu className="size-5" /></Button>
-      <span className="min-w-0 flex-1 truncate font-semibold">{title}</span>
-      <ThemeFlip className="size-11" />
-    </header>
-  );
 }
 
 export function AppShell() {
@@ -53,14 +34,13 @@ export function AppShell() {
     <SidebarProvider defaultOpen={sidebarOpen()} style={{ "--sidebar-width": "15.5rem", "--sidebar-width-icon": "4.3125rem" } as React.CSSProperties}>
       <AppSidebar />
       <SidebarInset className={cn("min-w-0", mail && "h-svh overflow-hidden")}>
-        <PhoneBar />
+        <TopBar />
         {readOnly && <p role="status" className="shrink-0 border-b bg-tint px-4 py-2.5 text-sm text-pretty md:px-7"><strong className="font-semibold">Read only.</strong> {readOnly}</p>}
         {mail
           ? <div className="min-h-0 flex-1">{page}</div>
           : bare ? <div className="flex min-w-0 flex-1 flex-col">{page}</div>
           : <div className="mx-auto w-full max-w-[1500px] flex-1 space-y-5 p-4 md:p-7">{page}</div>}
       </SidebarInset>
-      <InstallOffer />
     </SidebarProvider>
   );
 }

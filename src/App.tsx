@@ -13,6 +13,7 @@ const InboxWizard = lazy(() => import("@/pages/inbox-wizard"));
 const InboxSettings = lazy(() => import("@/pages/inbox-settings"));
 const Insights = lazy(() => import("@/pages/insights"));
 const SettingsPage = lazy(() => import("@/pages/settings"));
+const NotificationsPage = lazy(() => import("@/pages/notifications"));
 
 function Splash() {
   return <div className="grid min-h-svh place-items-center"><Loader2 className="size-6 animate-spin text-muted-foreground" /></div>;
@@ -62,6 +63,7 @@ export default function App() {
           <Route path="/inboxes/:id" element={<InboxSettings />} />
           <Route path="/insights/:inboxId?" element={<Insights />} />
           <Route path="/settings" element={<SettingsPage />} />
+          <Route path="/notifications" element={<NotificationsPage />} />
           {extension?.Pricing && <Route path="/pricing" element={<extension.Pricing />} />}
           <Route path="*" element={<Navigate to="/" replace />} />
         </Route>
